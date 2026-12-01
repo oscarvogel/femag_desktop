@@ -1,10 +1,11 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from pytest import approx
 
 from app.models.accounting import ClientAccountMovement
 from app.models.payments import ClientPayment, ClientPaymentDetail, PaymentMethod
+from app.services.account_date_rules import MAX_FUTURE_DAYS
 from app.services.client_payment_service import ClientPaymentError, ClientPaymentService
 
 
@@ -187,3 +188,76 @@ def test_payment_preserves_cents_in_receipt_detail_and_ledger(db):
     assert payment.amount == approx(898220.62)
     assert detail.amount == approx(898220.62)
     assert movement.total_amount == approx(-898220.62)
+
+
+def test_register_payment_rejects_far_future_date(db):
+    """Una fecha imposible no puede quedar guardada como un recibo (#1000)."""
+    client = _make_client()
+    service = ClientPaymentService(current_user="admin")
+    future = date.today() + timedelta(days=MAX_FUTURE_DAYS + 1)
+
+    with pytest.raises(ClientPaymentError):
+        service.register_payment(client=client, amount=100, payment_date=future)
+
+    assert ClientPayment.select().count() == 0
+    assert ClientAccountMovement.select().count() == 0
+
+
+def test_register_payment_rejects_tomorrow(db):
+    """Un recibo es dinero ya recibido: mañana todavia no se puede registrar."""
+    client = _make_client()
+    service = ClientPaymentService(current_user="admin")
+
+    with pytest.raises(ClientPaymentError) as excinfo:
+        service.register_payment(
+            client=client, amount=100, payment_date=date.today() + timedelta(days=1)
+        )
+
+    assert "no puede ser posterior al" in str(excinfo.value)
+    assert ClientPayment.select().count() == 0
+    assert ClientAccountMovement.select().count() == 0
+
+
+def test_register_payment_rejects_wrong_year_date(db):
+    """El caso real: el REC-00000514 quedo con 25/11/2028 (#1000)."""
+    client = _make_client()
+    service = ClientPaymentService(current_user="admin")
+
+    with pytest.raises(ClientPaymentError) as excinfo:
+        service.register_payment(
+            client=client,
+            amount=21120000,
+            payment_date=date(2028, 11, 25),
+            method=ClientPayment.METHOD_OTHER,
+            reference="CERTALDO PAGO FC 2246 C/COM",
+        )
+
+    assert "no puede ser posterior al" in str(excinfo.value)
+    assert ClientPayment.select().count() == 0
+    assert ClientAccountMovement.select().count() == 0
+
+
+def test_register_payment_accepts_today(db):
+    client = _make_client()
+    service = ClientPaymentService(current_user="admin")
+    today = date.today()
+
+    payment = service.register_payment(client=client, amount=100, payment_date=today)
+
+    assert payment.payment_date == today
+    movement = ClientAccountMovement.get(
+        ClientAccountMovement.payment == payment,
+        ClientAccountMovement.movement_type == ClientAccountMovement.TYPE_PAYMENT,
+    )
+    assert movement.movement_date == today
+
+
+def test_register_payment_keeps_past_date(db):
+    client = _make_client()
+    service = ClientPaymentService(current_user="admin")
+
+    payment = service.register_payment(
+        client=client, amount=10, payment_date=date(2026, 7, 1)
+    )
+
+    assert payment.payment_date == date(2026, 7, 1)

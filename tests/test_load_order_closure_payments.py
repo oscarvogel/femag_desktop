@@ -275,6 +275,39 @@ def test_closure_dialog_lists_lines_and_registers_payment(db):
     assert dialog.closure().payments.get().reference == "TRF-UI-220"
 
 
+def test_closure_dialog_caps_future_date(db):
+    """El pago del cierre tampoco puede llevar un anio imposible (#1000)."""
+    from PyQt5.QtCore import QDate
+    from PyQt5.QtWidgets import QApplication
+
+    from app.ui.load_order_closure_dialog import LoadOrderClosureDialog
+
+    app = QApplication.instance() or QApplication([])
+    order, _clients, _totals = _issued_order()
+    dialog = LoadOrderClosureDialog(order=order, current_user="caja_220")
+
+    assert dialog.date_input.maximumDate() == QDate.currentDate()
+
+
+def test_closure_dialog_calendar_popup_cannot_reach_a_future_year(db):
+    """El anio del popup del calendario no puede pasar del anio actual (#1000)."""
+    from PyQt5.QtCore import QDate
+    from PyQt5.QtWidgets import QApplication, QSpinBox
+
+    from app.ui.load_order_closure_dialog import LoadOrderClosureDialog
+
+    app = QApplication.instance() or QApplication([])
+    order, _clients, _totals = _issued_order()
+    dialog = LoadOrderClosureDialog(order=order, current_user="caja_220")
+
+    calendario = dialog.date_input.calendarWidget()
+    assert calendario.maximumDate() == QDate.currentDate()
+
+    spin_anio = calendario.findChild(QSpinBox, "qt_calendar_yearedit")
+    if spin_anio is not None:
+        assert spin_anio.maximum() == QDate.currentDate().year()
+
+
 def test_closure_dialog_keeps_data_open_on_database_error(db, monkeypatch):
     from PyQt5.QtWidgets import QApplication, QMessageBox
 

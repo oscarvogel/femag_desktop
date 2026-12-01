@@ -81,6 +81,10 @@ class ClientPaymentDialog(QDialog):
         self.date_input = QDateEdit(QDate.currentDate())
         self.date_input.setObjectName("clientPaymentDateInput")
         self.date_input.setCalendarPopup(True)
+        # Un recibo es dinero recibido: no puede tener fecha futura. El tope
+        # tambien acota el anio del popup del calendario, que es de donde sale
+        # el salto al 2028 (#1000).
+        self.date_input.setMaximumDate(QDate.currentDate())
         form.addRow("Fecha", self.date_input)
         layout.addLayout(form)
 

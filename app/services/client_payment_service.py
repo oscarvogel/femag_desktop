@@ -9,6 +9,11 @@ from app.models.payments import ClientPayment, ClientPaymentDetail, PaymentMetho
 from app.models.security import User
 from app.models.base import utc_now
 from app.models.system import NumberSequence
+from app.services.account_date_rules import (
+    MAX_PAYMENT_FUTURE_DAYS,
+    AccountDateError,
+    validate_movement_date,
+)
 from app.services.audit_service import AuditService
 from app.services.permission_service import PermissionService
 
@@ -133,6 +138,18 @@ class ClientPaymentService:
         if total <= 0:
             raise ClientPaymentError("El monto total del pago debe ser mayor a cero.")
 
+        # Un recibo es dinero ya recibido: no puede tener fecha futura. Sin esta
+        # regla, el año imposible del REC-00000514 (25/11/2028) queda guardado
+        # como si fuera real y arrastra al movimiento contable (#1000).
+        try:
+            normalized_payment_date = validate_movement_date(
+                payment_date or date.today(),
+                max_future_days=MAX_PAYMENT_FUTURE_DAYS,
+                subject="recibo",
+            )
+        except AccountDateError as exc:
+            raise ClientPaymentError(str(exc)) from exc
+
         first = normalized[0]
         database = ClientPayment._meta.database
         try:
@@ -147,7 +164,7 @@ class ClientPaymentService:
                     idempotency_key=idempotency_key,
                     client=client,
                     closure=closure,
-                    payment_date=payment_date or date.today(),
+                    payment_date=normalized_payment_date,
                     amount=total,
                     method=(first["method"].code if len(normalized) == 1 else "multiple"),
                     reference=(first["reference"] if len(normalized) == 1 else None),
