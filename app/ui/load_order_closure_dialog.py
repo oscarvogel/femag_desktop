@@ -24,6 +24,7 @@ from app.models.masters import Client
 from app.models.payments import ClientPayment
 from app.services.load_order_closure_service import LoadOrderClosureService
 from app.ui.combo_autocomplete import enable_combo_autocomplete
+from app.ui.date_limits import limit_to_today
 
 
 METHOD_LABELS = {
@@ -108,10 +109,10 @@ class LoadOrderClosureDialog(QDialog):
         self.date_input = QDateEdit(QDate.currentDate())
         self.date_input.setObjectName("loadOrderClosurePaymentDateInput")
         self.date_input.setCalendarPopup(True)
-        # El pago es dinero recibido: sin fecha futura, y con el anio del popup
-        # del calendario acotado (#1000).
-        self.date_input.setMaximumDate(QDate.currentDate())
+        # Dinero recibido: sin fecha futura, y con el tope a la vista (#1000).
+        date_hint = limit_to_today(self.date_input, "pago")
         payment_form.addRow("Fecha", self.date_input)
+        payment_form.addRow("", date_hint)
 
         self.method_combo = QComboBox()
         self.method_combo.setObjectName("loadOrderClosureMethodCombo")
