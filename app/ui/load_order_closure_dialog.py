@@ -108,6 +108,9 @@ class LoadOrderClosureDialog(QDialog):
         self.date_input = QDateEdit(QDate.currentDate())
         self.date_input.setObjectName("loadOrderClosurePaymentDateInput")
         self.date_input.setCalendarPopup(True)
+        # El pago es dinero recibido: sin fecha futura, y con el anio del popup
+        # del calendario acotado (#1000).
+        self.date_input.setMaximumDate(QDate.currentDate())
         payment_form.addRow("Fecha", self.date_input)
 
         self.method_combo = QComboBox()

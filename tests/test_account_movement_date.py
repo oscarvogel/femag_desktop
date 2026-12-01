@@ -149,3 +149,39 @@ def test_manual_debit_dialog_caps_future_date(db):
     dialog = ClientManualDebitDialog(current_user="admin")
 
     assert dialog.date_input.maximumDate() == QDate.currentDate().addDays(MAX_FUTURE_DAYS)
+
+
+def test_client_payment_dialog_caps_future_date(db):
+    """El recibo no debe dejar cargar un anio imposible (#1000)."""
+    from PyQt5.QtCore import QDate
+    from PyQt5.QtWidgets import QApplication
+
+    from app.ui.customer_payment_dialog import ClientPaymentDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ClientPaymentDialog(current_user="admin")
+
+    assert dialog.date_input.maximumDate() == QDate.currentDate()
+
+
+def test_client_payment_dialog_calendar_popup_cannot_reach_a_future_year(db):
+    """El anio del popup del calendario no puede pasar del anio actual (#1000).
+
+    El popup tiene su propio spinbox de anio y hereda el rango del QDateEdit.
+    Sin tope, ese spinbox llegaba a 2028/2029: de ahi salia la fecha imposible
+    que el operador guardo sin notar.
+    """
+    from PyQt5.QtCore import QDate
+    from PyQt5.QtWidgets import QApplication, QSpinBox
+
+    from app.ui.customer_payment_dialog import ClientPaymentDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ClientPaymentDialog(current_user="admin")
+
+    calendario = dialog.date_input.calendarWidget()
+    assert calendario.maximumDate() == QDate.currentDate()
+
+    spin_anio = calendario.findChild(QSpinBox, "qt_calendar_yearedit")
+    if spin_anio is not None:
+        assert spin_anio.maximum() == QDate.currentDate().year()

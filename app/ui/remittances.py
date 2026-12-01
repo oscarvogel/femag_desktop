@@ -3,6 +3,7 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from peewee import prefetch
 from PyQt5.QtCore import QDate, QUrl, Qt
 from PyQt5.QtGui import QDesktopServices, QDoubleValidator
 from PyQt5.QtWidgets import (
@@ -32,12 +33,19 @@ from PyQt5.QtWidgets import (
 
 from app.models.load_orders import LoadOrder
 from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, Truck
-from app.models.remittances import Remittance, RemittanceSeries
+from app.models.remittances import Remittance, RemittanceItem, RemittanceSeries
 from app.services.f150_batch_service import F150BatchService
 from app.services.money import ZERO_MONEY, money_sum, quantize_money
 from app.services.pricing import price_for_client_list
 from app.services.remittance_print_service import RemittancePrintService
-from app.services.remittance_service import RemittanceSeriesService, RemittanceService
+from app.services.remittance_service import (
+    RemittanceAlreadyIssued,
+    RemittanceChangedElsewhere,
+    RemittanceEditConflict,
+    RemittanceIssueBlocked,
+    RemittanceSeriesService,
+    RemittanceService,
+)
 from app.ui.audit_reason_dialog import AuditReasonDialog
 from app.ui.combo_autocomplete import (
     SEARCH_COLUMNS_ROLE,
@@ -62,6 +70,7 @@ class RemittanceDialog(QDialog):
         super().__init__(parent)
         self.current_user = current_user
         self.remittance = remittance
+        self._loaded_version: tuple | None = None
         self.setWindowTitle("Remito")
         self.resize(1080, 720)
         self.setMinimumSize(920, 650)
@@ -636,6 +645,7 @@ class RemittanceDialog(QDialog):
         self.driver_combo.setEnabled(editable)
         self.items.setEnabled(editable)
         self._refresh_number_availability()
+        self._loaded_version = RemittanceService.edit_version(r)
 
     def _payload_items(self) -> list[dict]:
         payload = []
@@ -721,6 +731,7 @@ class RemittanceDialog(QDialog):
             else:
                 self.remittance = service.update_draft(
                     self.remittance,
+                    expected_version=self._loaded_version,
                     client=client,
                     delivery_address=address,
                     items=items,
@@ -734,6 +745,9 @@ class RemittanceDialog(QDialog):
                     physical_point_of_sale=point,
                     physical_number=number,
                 )
+        except RemittanceEditConflict as exc:
+            QMessageBox.warning(self, "Remito no guardado", str(exc))
+            return
         except Exception as exc:
             QMessageBox.warning(self, "Remito", str(exc))
             return
@@ -1020,7 +1034,13 @@ class RemittancesPage(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        rows = list(Remittance.select().order_by(Remittance.id.desc()))
+        query = Remittance.select().order_by(Remittance.id.desc())
+        rows = prefetch(query, RemittanceItem.select())
+        versions = {
+            row.id: RemittanceService.edit_version(row)
+            for row in rows
+            if row.status == Remittance.STATUS_DRAFT
+        }
         self.table.setRowCount(len(rows))
         for row, remittance in enumerate(rows):
             physical = ""
@@ -1039,6 +1059,7 @@ class RemittancesPage(QWidget):
                 item = QTableWidgetItem(str(value))
                 if col == 0:
                     item.setData(Qt.UserRole, remittance.id)
+                    item.setData(Qt.UserRole + 1, versions.get(remittance.id))
                 self.table.setItem(row, col, item)
 
     def _selected(self) -> Remittance | None:
@@ -1047,6 +1068,13 @@ class RemittancesPage(QWidget):
             return None
         item = self.table.item(row, 0)
         return Remittance.get_by_id(item.data(Qt.UserRole)) if item else None
+
+    def _selected_version(self) -> tuple | None:
+        row = self.table.currentRow()
+        if row < 0:
+            return None
+        item = self.table.item(row, 0)
+        return item.data(Qt.UserRole + 1) if item else None
 
     def _new(self) -> None:
         if RemittanceDialog(current_user=self.current_user, parent=self).exec_() == QDialog.Accepted:
@@ -1090,8 +1118,36 @@ class RemittancesPage(QWidget):
         if remittance is None:
             QMessageBox.information(self, "Remitos", "Seleccione un remito.")
             return
+        expected_version = self._selected_version()
         try:
-            emitted = RemittanceService(self.current_user).issue(remittance)
+            emitted = RemittanceService(self.current_user).issue(
+                remittance, expected_version=expected_version
+            )
+        except RemittanceChangedElsewhere as exc:
+            QMessageBox.warning(self, "Remito desactualizado", str(exc))
+            self.refresh()
+            return
+        except RemittanceAlreadyIssued as exc:
+            title = (
+                "Remito ya emitido"
+                if exc.status == Remittance.STATUS_ISSUED
+                else "Remito no disponible"
+            )
+            QMessageBox.information(
+                self,
+                title,
+                str(exc),
+            )
+            self.refresh()
+            return
+        except RemittanceIssueBlocked as exc:
+            QMessageBox.warning(
+                self,
+                "No se puede emitir el remito",
+                exc.operator_message(),
+            )
+            self.refresh()
+            return
         except Exception as exc:
             QMessageBox.warning(self, "Emitir remito", str(exc))
             return
@@ -1106,10 +1162,12 @@ class RemittancesPage(QWidget):
     def _generate_f150_after_emit(self, remittance: Remittance) -> None:
         """Genera el F150 del remito emitido en la ubicacion elegida.
 
-        Cargar el remito con sus datos y que el F150 aparezca es el flujo normal.
-        Si falta un dato del formato no se cae la emision: el remito queda
-        pendiente y aparece en la pantalla de F150 con el motivo, para
-        generarlo mas tarde una vez completados los datos.
+        La emision ya valido los datos obligatorios del F150 (#975). Aca solo
+        quedan los casos posteriores a la emision: cancelar el selector de
+        archivo o fallar la escritura. En esos casos el remito sigue emitido y
+        el F150 queda pendiente y recuperable desde la pantalla de F150 (#931).
+        Si un dato se invalido entre la emision y este punto, tambien se avisa
+        sin revertir el remito.
         """
         if not remittance.physical_point_of_sale or not remittance.physical_number:
             return
