@@ -6,7 +6,8 @@ PyQt5>=5.15
 pyqt5libs @ git+https://github.com/oscarvogel/pyqt5libs.git@master
 Pillow>=10.4,<11
 reportlab>=4.0
-pypdf>=5.0
+# pypdf 7 extrae el texto de los PDF de otra forma (#977).
+pypdf>=5.0,<7
 # Render de PDFs para la precarga con IA desde el escritorio (#913). Rueda
 # autonoma, sin poppler ni binarios externos; se importa solo al elegir un PDF.
 pypdfium2>=4.30,<6
