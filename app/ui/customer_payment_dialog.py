@@ -29,6 +29,7 @@ from app.services.client_payment_service import (
     ClientPaymentService,
 )
 from app.ui.combo_autocomplete import enable_combo_autocomplete
+from app.ui.date_limits import limit_to_today
 from app.ui.money import configure_money_input
 
 
@@ -81,11 +82,10 @@ class ClientPaymentDialog(QDialog):
         self.date_input = QDateEdit(QDate.currentDate())
         self.date_input.setObjectName("clientPaymentDateInput")
         self.date_input.setCalendarPopup(True)
-        # Un recibo es dinero recibido: no puede tener fecha futura. El tope
-        # tambien acota el anio del popup del calendario, que es de donde sale
-        # el salto al 2028 (#1000).
-        self.date_input.setMaximumDate(QDate.currentDate())
+        # Dinero recibido: sin fecha futura, y con el tope a la vista (#1000).
+        date_hint = limit_to_today(self.date_input, "recibo")
         form.addRow("Fecha", self.date_input)
+        form.addRow("", date_hint)
         layout.addLayout(form)
 
         toolbar = QHBoxLayout()
