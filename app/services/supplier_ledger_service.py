@@ -28,6 +28,7 @@ from app.models.security import User
 from app.models.suppliers import (
     Supplier,
     SupplierAccountMovement,
+    SupplierDiscount,
     SupplierDocument,
     SupplierPayment,
     SupplierPaymentAllocation,
@@ -55,6 +56,20 @@ class AllocationRequest:
 
     document: SupplierDocument
     amount: Decimal
+
+
+@dataclass(frozen=True)
+class DiscountRequest:
+    """La retencion que se aplica a un ticket junto con el pago (#1006).
+
+    No sale plata de la caja: la deuda del ticket baja igual. El motivo lo
+    escribe el operador (el legacy guarda el texto ``Descuento aplicado`` y no
+    dice mas).
+    """
+
+    document: SupplierDocument
+    amount: Decimal
+    reason: str | None = None
 
 
 def _money(value, *, field: str) -> Decimal:
@@ -225,12 +240,28 @@ class SupplierLedgerService:
             )
         )
 
+    @staticmethod
+    def discounted_amount(document: SupplierDocument) -> Decimal:
+        """Lo retenido del documento (#1006).
+
+        Una retencion baja la deuda del ticket sin que salga plata de la caja.
+        """
+        from app.models.suppliers import SupplierDiscount
+
+        return _sum(
+            SupplierDiscount.select(fn.SUM(SupplierDiscount.amount))
+            .where(
+                SupplierDiscount.status == SupplierDiscount.STATUS_ACTIVE,
+                SupplierDiscount.ticket == document,
+            )
+        )
+
     @classmethod
     def document_pending(cls, document: SupplierDocument) -> Decimal:
         """Saldo pendiente del documento: importado menos lo que ya se uso.
 
         ```
-        pendiente = saldo − Σ(pagos activos) − Σ(compensaciones activas)
+        pendiente = saldo − Σ(pagos) − Σ(compensaciones) − Σ(retenciones)
         ```
 
         Un documento anulado no tiene pendiente: no es deuda (#1004).
@@ -238,7 +269,12 @@ class SupplierLedgerService:
         if not document.is_active:
             return ZERO
         balance = Decimal(str(document.balance)).quantize(CENT)
-        return balance - cls.allocated_amount(document) - cls.compensated_amount(document)
+        return (
+            balance
+            - cls.allocated_amount(document)
+            - cls.compensated_amount(document)
+            - cls.discounted_amount(document)
+        )
 
     @staticmethod
     def balance(supplier: Supplier, at: date | None = None) -> Decimal:
@@ -278,6 +314,7 @@ class SupplierLedgerService:
         reference: str | None = None,
         observations: str | None = None,
         idempotency_key: str | None = None,
+        discounts: list[DiscountRequest] | None = None,
     ) -> SupplierPayment:
         if supplier is None or not isinstance(supplier, Supplier):
             raise SupplierLedgerError("Debe seleccionar un proveedor.")
@@ -293,6 +330,7 @@ class SupplierLedgerService:
         reference = (reference or "").strip() or None
         observations = (observations or "").strip() or None
         normalized = self._normalize_allocations(supplier, allocations, total)
+        normalized_discounts = self._normalize_discounts(supplier, discounts or [])
 
         database = SupplierPayment._meta.database
         try:
@@ -301,13 +339,23 @@ class SupplierLedgerService:
                     existing = self._payment_for_key(idempotency_key)
                     if existing is not None:
                         return self._resolve_idempotent(existing, supplier, total)
+                # La retencion se valida contra el pendiente **despues** de la
+                # imputacion del propio pago: el ticket nunca queda en
+                # negativo (#1006).
+                por_document: dict[int, Decimal] = {}
+                for document, allocation in normalized:
+                    por_document[document.id] = por_document.get(document.id, ZERO) + allocation
+                for document, discount, _reason in normalized_discounts:
+                    por_document[document.id] = por_document.get(document.id, ZERO) + discount
                 for document, allocation in normalized:
                     pending = self.document_pending(document)
-                    if allocation > pending:
+                    cubierto = por_document.get(document.id, ZERO)
+                    if cubierto > pending:
                         raise SupplierLedgerError(
                             f"El {document.kind_label.lower()} {document.source_code} "
-                            f"tiene un saldo pendiente de {pending:,.2f}: imputarle "
-                            f"{allocation:,.2f} lo dejaria en negativo."
+                            f"tiene un saldo pendiente de {pending:,.2f}: "
+                            f"imputar y retener {cubierto:,.2f} lo dejaria en "
+                            "negativo."
                         )
                 payment = SupplierPayment.create(
                     number=self._next_payment_number(),
@@ -345,6 +393,41 @@ class SupplierLedgerService:
                         source_ref=f"SupplierPayment:{payment.id}:document:{document.id}",
                         created_by=self.current_user,
                     )
+                # Las retenciones van con su propio registro y su propio
+                # movimiento: no son caja, pero la deuda del ticket baja.
+                for document, discount, reason in normalized_discounts:
+                    retencion = SupplierDiscount.create(
+                        supplier=supplier,
+                        ticket=document,
+                        amount=discount,
+                        currency=payment.currency,
+                        discount_date=payment.payment_date,
+                        reason=reason,
+                        payment=payment,
+                        created_by=self.current_user,
+                        status=SupplierDiscount.STATUS_ACTIVE,
+                    )
+                    SupplierAccountMovement.create(
+                        supplier=supplier,
+                        document=document,
+                        payment=payment,
+                        discount=retencion,
+                        movement_type=SupplierAccountMovement.TYPE_DISCOUNT,
+                        amount=-discount,
+                        currency=payment.currency,
+                        movement_date=payment.payment_date,
+                        description=(
+                            f"Retencion sobre {document.kind_label.lower()} "
+                            f"{document.source_code}"
+                        )[:200],
+                        observations=reason
+                        or (
+                            f"Retencion registrada por {self.current_user}. No "
+                            "sale plata de la caja."
+                        ),
+                        source_ref=f"SupplierDiscount:{retencion.id}:movement",
+                        created_by=self.current_user,
+                    )
                 self.audit_service.record(
                     user=self.current_user,
                     module=AUDIT_MODULE,
@@ -360,6 +443,14 @@ class SupplierLedgerService:
                         "allocations": [
                             {"document_id": document.id, "amount": str(allocation)}
                             for document, allocation in normalized
+                        ],
+                        "discounts": [
+                            {
+                                "document_id": document.id,
+                                "amount": str(discount),
+                                "reason": reason,
+                            }
+                            for document, discount, reason in normalized_discounts
                         ],
                     },
                 )
@@ -412,6 +503,35 @@ class SupplierLedgerService:
                 f"Las imputaciones suman {allocated:,.2f} y el pago es de "
                 f"{total:,.2f}: tienen que coincidir."
             )
+        return normalized
+
+    @staticmethod
+    def _normalize_discounts(
+        supplier: Supplier, discounts: list[DiscountRequest]
+    ) -> list[tuple[SupplierDocument, Decimal, str | None]]:
+        """Valida las retenciones (#1006) y las deja listas para registrar."""
+        normalized: list[tuple[SupplierDocument, Decimal, str | None]] = []
+        for index, request in enumerate(discounts, start=1):
+            document = getattr(request, "document", None)
+            if document is None or not isinstance(document, SupplierDocument):
+                raise SupplierLedgerError(f"La retencion {index} no tiene documento.")
+            document = SupplierDocument.get_by_id(document.id)
+            if document.supplier_id != supplier.id:
+                raise SupplierLedgerError(
+                    f"El documento {document.source_code} no es de este proveedor."
+                )
+            if document.kind != SupplierDocument.KIND_TICKET:
+                raise SupplierLedgerError(
+                    f"La retencion {index} no es sobre un ticket de materia prima: "
+                    "solo los tickets se retienen."
+                )
+            amount = _money(request.amount, field=f"la retencion {index}")
+            if amount <= ZERO:
+                raise SupplierLedgerError(
+                    f"La retencion {index} debe ser mayor a cero."
+                )
+            reason = (getattr(request, "reason", "") or "").strip() or None
+            normalized.append((document, amount, reason))
         return normalized
 
     @staticmethod
@@ -527,3 +647,90 @@ class SupplierLedgerService:
                 },
             )
         return payment
+
+    # ------------------------------------------------------------------
+    # Anulacion de una retencion (#1006)
+    # ------------------------------------------------------------------
+    def annul_discount(
+        self,
+        discount: SupplierDiscount,
+        *,
+        authorized_by: User,
+        reason: str | None = None,
+    ) -> SupplierDiscount:
+        """Anula una retencion: el pendiente del ticket vuelve."""
+        if discount is None or not isinstance(discount, SupplierDiscount):
+            raise SupplierLedgerError("Debe seleccionar una retencion.")
+        if authorized_by is None or not isinstance(authorized_by, User) or not authorized_by.active:
+            raise PermissionError("La anulacion requiere un usuario habilitado.")
+        if authorized_by.username != self.current_user:
+            raise PermissionError(
+                "La anulacion debe realizarse con la sesion del usuario autorizado."
+            )
+        if not can_annul_payments(authorized_by):
+            raise PermissionError("No tiene permiso para anular pagos a productores.")
+        reason = (reason or "").strip()
+        if not reason:
+            raise SupplierLedgerError("Debe indicar el motivo de la anulacion.")
+
+        database = SupplierDiscount._meta.database
+        with database.atomic():
+            discount = SupplierDiscount.get_by_id(discount.id)
+            if discount.status == SupplierDiscount.STATUS_ANNULLED:
+                raise SupplierLedgerError("La retencion ya esta anulada.")
+            originales = list(
+                SupplierAccountMovement.select()
+                .where(
+                    SupplierAccountMovement.discount == discount,
+                    SupplierAccountMovement.movement_type
+                    == SupplierAccountMovement.TYPE_DISCOUNT,
+                )
+                .order_by(SupplierAccountMovement.id)
+            )
+            if not originales:
+                raise SupplierLedgerError(
+                    "No se encontraron los movimientos de la retencion."
+                )
+            annulled_at = utc_now()
+            reversal_ids = []
+            for original in originales:
+                reversal = SupplierAccountMovement.create(
+                    supplier=original.supplier_id,
+                    document=original.document_id,
+                    payment=original.payment_id,
+                    discount=discount,
+                    movement_type=SupplierAccountMovement.TYPE_DISCOUNT_REVERSAL,
+                    amount=-Decimal(str(original.amount)),
+                    currency=original.currency,
+                    movement_date=annulled_at.date(),
+                    description="Anulacion retencion"[:200],
+                    observations=reason,
+                    source_ref=f"{original.source_ref}:annulment",
+                    is_reversal=True,
+                    reverses=original,
+                    created_by=self.current_user,
+                )
+                reversal_ids.append(reversal.id)
+            discount.status = SupplierDiscount.STATUS_ANNULLED
+            discount.annulled_at = annulled_at
+            discount.annulled_by = authorized_by.username
+            discount.annulment_reason = reason
+            discount.save()
+            self.audit_service.record(
+                user=self.current_user,
+                module=AUDIT_MODULE,
+                action="anular_retencion_proveedor",
+                record_ref=f"SupplierDiscount:{discount.id}",
+                old_value={
+                    "status": SupplierDiscount.STATUS_ACTIVE,
+                    "amount": str(discount.amount),
+                },
+                new_value={
+                    "status": discount.status,
+                    "annulled_at": annulled_at.isoformat(timespec="seconds"),
+                    "annulled_by": authorized_by.username,
+                    "annulment_reason": reason,
+                    "reversal_movement_ids": reversal_ids,
+                },
+            )
+        return discount

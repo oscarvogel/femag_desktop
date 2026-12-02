@@ -52,6 +52,7 @@ from app.models.suppliers import (
     Supplier,
     SupplierAccountMovement,
     SupplierCompensation,
+    SupplierDiscount,
     SupplierDocument,
     SupplierDocumentExclusion,
     SupplierLegacyCode,
@@ -129,6 +130,7 @@ ALL_MODELS = [
     SupplierPaymentAllocation,
     SupplierAccountMovement,
     SupplierCompensation,
+    SupplierDiscount,
 ]
 from app.models.sync import (
     SyncConflict,

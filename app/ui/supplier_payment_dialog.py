@@ -47,18 +47,20 @@ def format_money(value) -> str:
 
 
 class SupplierPaymentDialog(QDialog):
-    HEADERS = ("Ticket", "Fecha", "Pendiente", "Imputar")
+    HEADERS = ("Ticket", "Fecha", "Pendiente", "Imputar", "Retención", "Motivo")
 
     def __init__(self, supplier_name: str, tickets: list[SupplierDocumentRow], parent=None):
         super().__init__(parent)
         self.setObjectName("supplierPaymentDialog")
         self.setWindowTitle(f"Registrar pago - {supplier_name}")
-        self.resize(760, 560)
+        self.resize(880, 560)
         self.tickets = [ticket for ticket in tickets if ticket.pending > 0]
         # Una clave por dialogo: si el guardado se dispara dos veces, el libro
         # devuelve el mismo pago en vez de registrar otro.
         self.idempotency_key = uuid.uuid4().hex
         self._spins: list[QDoubleSpinBox] = []
+        self._discount_spins: list[QDoubleSpinBox] = []
+        self._reason_edits: list[QLineEdit] = []
         self._build_ui(supplier_name)
         self._update_total()
 
@@ -73,6 +75,16 @@ class SupplierPaymentDialog(QDialog):
         hint.setStyleSheet("color:#64748b;")
         hint.setWordWrap(True)
         root.addWidget(hint)
+
+        retention_hint = QLabel(
+            "Retención: la parte de la deuda que la empresa no paga y no sale de "
+            "la caja (el legacy lo llama «Descuento aplicado»). Se descuenta del "
+            "pendiente del ticket, pero no es parte del pago."
+        )
+        retention_hint.setObjectName("supplierPaymentRetentionHint")
+        retention_hint.setStyleSheet("color:#64748b;")
+        retention_hint.setWordWrap(True)
+        root.addWidget(retention_hint)
 
         form = QFormLayout()
         self.date_edit = QDateEdit(calendarPopup=True)
@@ -113,15 +125,40 @@ class SupplierPaymentDialog(QDialog):
             spin.valueChanged.connect(self._update_total)
             self.table.setCellWidget(row, 3, spin)
             self._spins.append(spin)
-        for column, width in enumerate((140, 100, 150)):
+
+            # Retencion: el tope es lo que queda del pendiente despues de la
+            # imputacion de la misma fila (#1006).
+            discount_spin = QDoubleSpinBox()
+            discount_spin.setObjectName(f"supplierPaymentRetention_{row}")
+            discount_spin.setDecimals(2)
+            discount_spin.setRange(0, float(ticket.pending))
+            discount_spin.setGroupSeparatorShown(True)
+            discount_spin.setAlignment(Qt.AlignRight)
+            discount_spin.setToolTip(
+                "La deuda del ticket que no se paga. No sale plata de la caja."
+            )
+            discount_spin.valueChanged.connect(self._update_total)
+            self.table.setCellWidget(row, 4, discount_spin)
+            self._discount_spins.append(discount_spin)
+
+            reason = QLineEdit()
+            reason.setObjectName(f"supplierPaymentRetentionReason_{row}")
+            reason.setMaxLength(120)
+            reason.setPlaceholderText("Motivo de la retención")
+            reason.textChanged.connect(self._update_total)
+            self.table.setCellWidget(row, 5, reason)
+            self._reason_edits.append(reason)
+        for column, width in enumerate((130, 90, 120, 110, 110)):
             self.table.setColumnWidth(column, width)
+        self.table.setColumnWidth(5, 180)
         root.addWidget(self.table, 1)
 
         tools = QHBoxLayout()
         fill = QPushButton("Saldar seleccionados")
         fill.setToolTip("Completa la imputación de los tickets seleccionados con todo su pendiente.")
         fill.clicked.connect(self.fill_selected)
-        clear = QPushButton("Limpiar imputaciones")
+        clear = QPushButton("Limpiar todo")
+        clear.setToolTip("Limpia las imputaciones, las retenciones y sus motivos.")
         clear.clicked.connect(self.clear_allocations)
         tools.addWidget(fill)
         tools.addWidget(clear)
@@ -130,6 +167,10 @@ class SupplierPaymentDialog(QDialog):
         self.total_label.setObjectName("supplierPaymentTotal")
         self.total_label.setStyleSheet("font-size:16px;font-weight:700;")
         tools.addWidget(self.total_label)
+        self.discount_total_label = QLabel()
+        self.discount_total_label.setObjectName("supplierPaymentRetentionTotal")
+        self.discount_total_label.setStyleSheet("color:#b45309;")
+        tools.addWidget(self.discount_total_label)
         root.addLayout(tools)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -149,6 +190,10 @@ class SupplierPaymentDialog(QDialog):
     def clear_allocations(self) -> None:
         for spin in self._spins:
             spin.setValue(0)
+        for discount_spin in self._discount_spins:
+            discount_spin.setValue(0)
+        for reason in self._reason_edits:
+            reason.clear()
 
     def allocations(self) -> list[tuple[SupplierDocumentRow, Decimal]]:
         result = []
@@ -158,12 +203,41 @@ class SupplierPaymentDialog(QDialog):
                 result.append((ticket, amount))
         return result
 
+    def discounts(self) -> list[tuple[SupplierDocumentRow, Decimal, str]]:
+        """Las retenciones por ticket, con su motivo."""
+        result = []
+        for ticket, spin, reason_edit in zip(
+            self.tickets, self._discount_spins, self._reason_edits
+        ):
+            amount = Decimal(str(round(spin.value(), 2))).quantize(Decimal("0.01"))
+            if amount > 0:
+                result.append((ticket, amount, reason_edit.text().strip()))
+        return result
+
     def total(self) -> Decimal:
         return sum((amount for _, amount in self.allocations()), Decimal("0.00"))
 
+    def total_discounts(self) -> Decimal:
+        return sum(
+            (amount for _, amount, _reason in self.discounts()), Decimal("0.00")
+        )
+
     def _update_total(self, *_args) -> None:
+        # El tope de la retencion es lo que queda del pendiente despues de la
+        # imputacion de la misma fila: el ticket nunca puede quedar en
+        # negativo (#1006).
+        for ticket, spin, discount_spin in zip(
+            self.tickets, self._spins, self._discount_spins
+        ):
+            imputado = Decimal(str(round(spin.value(), 2)))
+            disponible = max(Decimal("0.00"), Decimal(str(ticket.pending)) - imputado)
+            discount_spin.setMaximum(float(disponible))
         total = self.total()
+        retenido = self.total_discounts()
         self.total_label.setText(f"Total del pago: $ {format_money(total)}")
+        self.discount_total_label.setText(
+            f"Total retenido: $ {format_money(retenido)} (no sale de la caja)"
+        )
         self.buttons.button(QDialogButtonBox.Save).setEnabled(total > 0)
 
     def payment_date(self) -> date:
