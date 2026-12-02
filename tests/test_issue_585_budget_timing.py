@@ -138,10 +138,11 @@ def test_same_client_and_order_accepts_one_budget_per_timing(db):
 def test_still_rejects_two_budgets_with_the_same_timing(db):
     from app.models.budgets import Budget
 
-    order, client, _line = _order_with_line()
+    order, client, line = _order_with_line()
     common = {
         "client": client,
         "load_order": order,
+        "delivery_address": line.destination.delivery_address,
         "origin": Budget.ORIGIN_LOAD_ORDER,
         "timing": Budget.TIMING_IMMEDIATE,
     }
@@ -249,6 +250,9 @@ def test_legacy_unique_index_is_replaced_by_the_timing_index(db):
     db.execute_sql(f"DROP INDEX IF EXISTS `{legacy}`")
     db.execute_sql("DROP INDEX IF EXISTS `budget_load_order_client_origin_timing`")
     db.execute_sql(
+        "DROP INDEX IF EXISTS `budget_load_order_client_delivery_address_origin_timing`"
+    )
+    db.execute_sql(
         f"CREATE UNIQUE INDEX `{legacy}` "
         "ON `budget` (`load_order_id`, `client_id`, `origin`)"
     )
@@ -259,7 +263,14 @@ def test_legacy_unique_index_is_replaced_by_the_timing_index(db):
         frozenset(index.columns) for index in db.get_indexes("budget") if index.unique
     }
     assert frozenset({"load_order_id", "client_id", "origin"}) not in unique_sets
-    assert frozenset({"load_order_id", "client_id", "origin", "timing"}) in unique_sets
+    # Desde #1009 el índice vigente también distingue el lugar de entrega.
+    assert frozenset({"load_order_id", "client_id", "origin", "timing"}) not in unique_sets
+    assert (
+        frozenset(
+            {"load_order_id", "client_id", "delivery_address_id", "origin", "timing"}
+        )
+        in unique_sets
+    )
     validate_runtime_schema(db)
 
 

@@ -173,14 +173,18 @@ class EnvelopePrintService:
     ) -> tuple[list[str], list[str]]:
         """Domicilio de destino del presupuesto.
 
-        Para un presupuesto de orden de carga manda el domicilio del destino de
-        esa orden, que es adónde va la mercadería. Para un presupuesto manual
-        se usa el domicilio principal del cliente, y si no hay, se avisa.
+        Para un presupuesto de orden de carga manda su lugar de entrega, que es
+        adónde va la mercadería (#1009: un cliente con varias direcciones en la
+        orden tiene un presupuesto y un sobre por cada una). Un presupuesto
+        heredado sin lugar de entrega usa el primer destino del cliente. Para un
+        presupuesto manual se usa el domicilio principal del cliente, y si no
+        hay, se avisa.
         """
         warnings: list[str] = []
         if budget.load_order_id is not None:
             order = LoadOrder.get_by_id(budget.load_order_id)
-            destination = self._destination_for_client(order, client.id)
+            destinations = self._destinations_for_budget(order, budget)
+            destination = destinations[0] if destinations else None
             if destination is None:
                 warnings.append(
                     "La orden de carga no tiene un destino para este cliente: "
@@ -203,11 +207,21 @@ class EnvelopePrintService:
         return self._address_lines(address), warnings
 
     @staticmethod
-    def _destination_for_client(order: LoadOrder, client_id: int):
-        for destination in order.destinations.order_by(LoadOrderDestination.sequence):
-            if destination.client_id == client_id:
-                return destination
-        return None
+    def _destinations_for_budget(order: LoadOrder, budget: Budget) -> list:
+        """Destinos de la orden que cubre el presupuesto.
+
+        Con lugar de entrega, solo ese destino; sin él (presupuesto heredado),
+        todos los destinos del cliente.
+        """
+        return [
+            destination
+            for destination in order.destinations.order_by(LoadOrderDestination.sequence)
+            if destination.client_id == budget.client_id
+            and (
+                budget.delivery_address_id is None
+                or destination.delivery_address_id == budget.delivery_address_id
+            )
+        ]
 
     @staticmethod
     def _primary_address(client: Client) -> ClientAddress | None:
@@ -255,11 +269,7 @@ class EnvelopePrintService:
             return [], None, warnings
 
         order = LoadOrder.get_by_id(budget.load_order_id)
-        destinations = [
-            destination
-            for destination in order.destinations
-            if destination.client_id == budget.client_id
-        ]
+        destinations = self._destinations_for_budget(order, budget)
         if not destinations:
             warnings.append(
                 "La orden de carga no tiene un destino para este cliente: "
@@ -292,11 +302,13 @@ class EnvelopePrintService:
             for allocation in destination.pallet_allocations:
                 pallet_ids.add(allocation.pallet_id)
 
-        shared = self._shared_pallet_ids(order, budget.client_id, pallet_ids)
+        shared = self._shared_pallet_ids(
+            order, {destination.id for destination in destinations}, pallet_ids
+        )
         if shared:
             warnings.append(
-                f"{len(shared)} pallet(s) comparten mercadería con otro cliente: "
-                "el total por cliente puede sumar más que los pallets físicos."
+                f"{len(shared)} pallet(s) comparten mercadería con otro destino: "
+                "el total por sobre puede sumar más que los pallets físicos."
             )
         if not pallet_ids and lines:
             # Cero pallets es un dato real, pero puede significar que la
@@ -330,26 +342,22 @@ class EnvelopePrintService:
 
     @staticmethod
     def _shared_pallet_ids(
-        order: LoadOrder, client_id: int, pallet_ids: set[int]
+        order: LoadOrder, destination_ids: set[int], pallet_ids: set[int]
     ) -> set[int]:
-        """Pallets de este cliente que además tienen mercadería de otro."""
+        """Pallets de este sobre que además tienen mercadería de otro destino."""
         if not pallet_ids:
             return set()
-        other_clients = {
-            destination.client_id
+        other_destinations = {
+            destination.id
             for destination in order.destinations
-            if destination.client_id != client_id
+            if destination.id not in destination_ids
         }
-        if not other_clients:
+        if not other_destinations:
             return set()
         rows = (
             LoadOrderPalletAllocation.select(LoadOrderPalletAllocation.pallet_id)
-            .join(
-                LoadOrderDestination,
-                on=LoadOrderPalletAllocation.destination,
-            )
             .where(LoadOrderPalletAllocation.pallet_id.in_(pallet_ids))
-            .where(LoadOrderDestination.client_id.in_(other_clients))
+            .where(LoadOrderPalletAllocation.destination.in_(other_destinations))
             .distinct()
         )
         return {row.pallet_id for row in rows}

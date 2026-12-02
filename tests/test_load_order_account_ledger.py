@@ -94,7 +94,7 @@ def test_issued_load_order_movement_amount_matches_client_total_single_client(db
     assert movement.vat_amount == approx(50 * 20000 * 0.9 * 0.21)
 
 
-def test_multi_client_load_order_generates_one_valued_movement_per_client(db):
+def test_multi_client_load_order_generates_one_valued_movement_per_destination(db):
     from app.models.accounting import ClientAccountMovement
     from app.services.load_order_operation_service import LoadOrderOperationService
     from app.services.load_order_service import LoadOrderService
@@ -127,10 +127,12 @@ def test_multi_client_load_order_generates_one_valued_movement_per_client(db):
     _issue_complete(LoadOrderOperationService(current_user="admin"), order)
 
     movements = list(ClientAccountMovement.select().order_by(ClientAccountMovement.client))
-    assert len(movements) == 2
+    # #1009: un movimiento por presupuesto, y un presupuesto por lugar de entrega.
+    assert len(movements) == 3
     names = [m.client.name for m in movements]
-    assert "Cliente FEMAG" in names
+    assert names.count("Cliente FEMAG") == 2
     assert "Cliente Sur" in names
+    assert len({m.budget_id for m in movements}) == 3
     for m in movements:
         assert m.load_order.id == order.id
         assert m.budget_id is not None
@@ -191,7 +193,8 @@ def test_multi_client_movement_amounts_match_consolidated_totals(db):
     assert m_b.discount_amount == 0
 
 
-def test_same_client_multiple_destinations_one_consolidated_movement(db):
+def test_same_client_multiple_destinations_one_movement_per_delivery_address(db):
+    """#1009: cada lugar de entrega tiene su presupuesto y su movimiento."""
     from app.models.accounting import ClientAccountMovement
     from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, Truck
     from app.services.load_order_operation_service import LoadOrderOperationService
@@ -220,9 +223,14 @@ def test_same_client_multiple_destinations_one_consolidated_movement(db):
 
     _issue_complete(LoadOrderOperationService(current_user="admin"), order)
 
-    assert ClientAccountMovement.select().count() == 1
-    movement = ClientAccountMovement.get()
-    assert movement.client == client
+    movements = list(ClientAccountMovement.select().order_by(ClientAccountMovement.id))
+    assert len(movements) == 2
+    assert {m.client_id for m in movements} == {client.id}
+    by_address = {m.budget.delivery_address_id: m for m in movements}
+    assert set(by_address) == {addr1.id, addr2.id}
+    assert [item.quantity for item in by_address[addr1.id].budget.items] == [10]
+    assert [item.quantity for item in by_address[addr2.id].budget.items] == [20]
+    assert len({m.budget.budget_number for m in movements}) == 2
 
 
 def test_issuing_twice_does_not_duplicate_account_movements(db):

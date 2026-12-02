@@ -9,7 +9,7 @@ from app.models.load_orders import (
     LoadOrderDestination,
     LoadOrderProduct,
 )
-from app.models.masters import Client, Product
+from app.models.masters import Client, ClientAddress, Product
 from app.models.system import NumberSequence
 from app.services.audit_service import AuditService
 from app.services.budget_stock_service import BudgetStockService, BudgetStockShortfallError
@@ -25,6 +25,12 @@ from app.services.money import (
     totals_from_persisted_items,
     to_decimal,
 )
+
+
+#: Marca de "lugar de entrega no indicado": se resuelve con los destinos de la
+#: orden. ``None`` no sirve para eso porque es un valor real: el presupuesto
+#: heredado que agrupa todos los destinos del cliente.
+ANY_ADDRESS = object()
 
 
 class BudgetService:
@@ -44,21 +50,101 @@ class BudgetService:
         return sequence.current_number
 
     def ensure_for_load_order(self, order: LoadOrder) -> list[Budget]:
-        """Emite los presupuestos de cada cliente, uno por parte de facturacion.
+        """Emite los presupuestos de cada destino, uno por parte de facturacion.
 
-        Una orden puede repartir la cantidad de un renglon entre la parte que se
-        factura al contado y la que queda pendiente, asi que cada cliente puede
-        tener hasta dos presupuestos. Devuelve solo los que se emitieron: si un
-        renglon esta totalmente diferido no hay nada que facture hoy.
+        Un destino es un cliente en un lugar de entrega (#1009): un distribuidor
+        con tres direcciones en la misma orden tiene tres presupuestos, cada uno
+        con su mercaderia y su sobre. Una orden puede repartir la cantidad de un
+        renglon entre la parte que se factura al contado y la que queda
+        pendiente, asi que cada destino puede tener hasta dos presupuestos.
+        Devuelve solo los que se emitieron: si un renglon esta totalmente
+        diferido no hay nada que facture hoy.
         """
         order = LoadOrder.get_by_id(order.id)
         budgets = []
-        for client in self._clients_for_order(order):
+        for client, address in self.billing_targets(order):
             for timing in BILLING_TIMINGS:
-                budget = self.ensure_for_load_order_client(order, client, timing=timing)
+                budget = self.ensure_for_load_order_client(
+                    order, client, timing=timing, delivery_address=address
+                )
                 if budget is not None:
                     budgets.append(budget)
         return budgets
+
+    def billing_targets(
+        self, order: LoadOrder
+    ) -> list[tuple[Client, ClientAddress | None]]:
+        """Destinos que llevan presupuesto propio, en el orden de la orden.
+
+        Cada par es ``(cliente, lugar de entrega)``. El lugar es ``None`` en dos
+        casos heredados que se siguen leyendo como antes de #1009:
+
+        - la orden vieja sin destinos, con cliente en la cabecera;
+        - un presupuesto ya emitido que agrupa todos los destinos de un cliente
+          en una orden que ya no se puede editar. No se reescribe un documento
+          emitido: ese cliente sigue con un solo presupuesto.
+
+        En una orden pendiente, un presupuesto agrupado heredado lo adopta el
+        primer destino del cliente al emitirse (ver
+        :meth:`ensure_for_load_order_client`).
+        """
+        grouped_clients: set[int] = set()
+        if not order.is_unissued:
+            grouped_clients = {
+                budget.client_id
+                for budget in Budget.select(Budget.client).where(
+                    (Budget.load_order == order)
+                    & (Budget.origin == Budget.ORIGIN_LOAD_ORDER)
+                    & (Budget.delivery_address.is_null(True))
+                )
+            }
+        targets: list[tuple[Client, ClientAddress | None]] = []
+        seen: set[tuple[int, int | None]] = set()
+        for destination in order.destinations.order_by(LoadOrderDestination.sequence):
+            if destination.client_id in grouped_clients:
+                key = (destination.client_id, None)
+                address = None
+            else:
+                key = (destination.client_id, destination.delivery_address_id)
+                address = destination.delivery_address
+            if key not in seen:
+                seen.add(key)
+                targets.append((destination.client, address))
+        if not targets and order.client_id is not None:
+            targets.append((order.client, None))
+        return targets
+
+    def _resolve_address(self, order: LoadOrder, client: Client, delivery_address):
+        """Lugar de entrega indicado, o el unico que el cliente tiene en la orden."""
+        if delivery_address is not ANY_ADDRESS:
+            return delivery_address
+        addresses = [
+            address
+            for target_client, address in self.billing_targets(order)
+            if target_client.id == client.id
+        ]
+        if len(addresses) > 1:
+            raise ValueError(
+                f"{client.name} tiene {len(addresses)} lugares de entrega en la "
+                f"OC-{order.order_number:06d}: hay un presupuesto por cada uno."
+            )
+        return addresses[0] if addresses else None
+
+    @staticmethod
+    def _existing_budget(
+        order: LoadOrder, client: Client, address: ClientAddress | None, timing: str
+    ) -> Budget | None:
+        query = Budget.select().where(
+            (Budget.load_order == order)
+            & (Budget.client == client)
+            & (Budget.origin == Budget.ORIGIN_LOAD_ORDER)
+            & (Budget.timing == timing)
+        )
+        if address is None:
+            query = query.where(Budget.delivery_address.is_null(True))
+        else:
+            query = query.where(Budget.delivery_address == address)
+        return query.first()
 
     def find_stale_load_order_budgets(self, order: LoadOrder | None = None) -> list[Budget]:
         """Presupuestos activos de clientes que ya no tienen mercadería en la orden."""
@@ -71,10 +157,27 @@ class BudgetService:
             query = query.where(Budget.load_order == order)
         stale = []
         for budget in query.order_by(Budget.load_order_id, Budget.id):
-            clients = {client.id for client in self._clients_for_order(budget.load_order)}
-            if budget.client_id not in clients:
+            if self._budget_is_stale(budget):
                 stale.append(budget)
         return stale
+
+    def _budget_is_stale(self, budget: Budget) -> bool:
+        """El presupuesto ya no tiene destino en su orden.
+
+        Sin lugar de entrega (heredado) alcanza con que el cliente siga en la
+        orden; con lugar de entrega, tiene que seguir ese mismo destino.
+        """
+        order = budget.load_order
+        clients = {client.id for client in self._clients_for_order(order)}
+        if budget.client_id not in clients:
+            return True
+        if budget.delivery_address_id is None:
+            return False
+        keys = {
+            (destination.client_id, destination.delivery_address_id)
+            for destination in order.destinations
+        }
+        return (budget.client_id, budget.delivery_address_id) not in keys
 
     def annul_stale_load_order_budgets(
         self,
@@ -125,14 +228,18 @@ class BudgetService:
         return stale
 
     def _observations_for_order_client(
-        self, order: LoadOrder, client: Client, timing: str = Budget.TIMING_IMMEDIATE
+        self,
+        order: LoadOrder,
+        client: Client,
+        timing: str = Budget.TIMING_IMMEDIATE,
+        delivery_address: ClientAddress | None = None,
     ) -> str | None:
-        """Condiciones comerciales del cliente dentro de la orden.
+        """Condiciones comerciales del destino dentro de la orden.
 
-        Une las observaciones de los destinos de ese cliente (y, como
-        respaldo, las observaciones de sus renglones), sin duplicados,
-        para que el PDF separado por cliente conserve la información
-        comercial que antes mostraba el presupuesto combinado.
+        Une las observaciones de los destinos de ese cliente (solo el del lugar
+        de entrega, si se indica) y, como respaldo, las observaciones de sus
+        renglones, sin duplicados, para que el PDF separado conserve la
+        información comercial que antes mostraba el presupuesto combinado.
         """
         seen: list[str] = []
 
@@ -142,9 +249,15 @@ class BudgetService:
                 seen.append(cleaned)
 
         for destination in order.destinations.order_by(LoadOrderDestination.sequence):
-            if destination.client_id == client.id:
-                _remember(destination.observations)
-        for row in self._load_order_rows_for_client(order, client):
+            if destination.client_id != client.id:
+                continue
+            if (
+                delivery_address is not None
+                and destination.delivery_address_id != delivery_address.id
+            ):
+                continue
+            _remember(destination.observations)
+        for row in self._load_order_rows_for_client(order, client, delivery_address):
             _remember(row.observations)
         base = " / ".join(seen) if seen else None
         if timing == Budget.TIMING_DEFERRED:
@@ -153,17 +266,17 @@ class BudgetService:
         return base
 
     @staticmethod
-    def _salesperson_for_order_client(order: LoadOrder, client: Client):
+    def _salesperson_for_order_client(
+        order: LoadOrder, client: Client, delivery_address: ClientAddress | None = None
+    ):
         """Vendedor snapshot del destino; fallback al actual en operaciones legacy."""
-        destination = (
-            LoadOrderDestination.select()
-            .where(
-                (LoadOrderDestination.order == order)
-                & (LoadOrderDestination.client == client)
-            )
-            .order_by(LoadOrderDestination.sequence)
-            .first()
+        query = LoadOrderDestination.select().where(
+            (LoadOrderDestination.order == order)
+            & (LoadOrderDestination.client == client)
         )
+        if delivery_address is not None:
+            query = query.where(LoadOrderDestination.delivery_address == delivery_address)
+        destination = query.order_by(LoadOrderDestination.sequence).first()
         if destination is not None and destination.salesperson_id is not None:
             return destination.salesperson
         return client.salesperson
@@ -174,27 +287,43 @@ class BudgetService:
         client: Client,
         *,
         timing: str = Budget.TIMING_IMMEDIATE,
+        delivery_address=ANY_ADDRESS,
     ) -> Budget | None:
-        """Emite, o devuelve, el presupuesto de una parte de facturacion del cliente.
+        """Emite, o devuelve, el presupuesto de una parte de facturacion del destino.
+
+        El destino es el cliente en ``delivery_address``. Sin indicarlo se usa el
+        unico lugar de entrega del cliente en la orden; si tiene varios, hay que
+        decir cual (#1009). ``None`` es el presupuesto heredado que agrupa todos
+        los destinos del cliente.
 
         Devuelve ``None`` cuando esa parte no tiene mercaderia: un renglon
         totalmente diferido no genera presupuesto de la parte facturada hoy.
         """
         order = LoadOrder.get_by_id(order.id)
         client = Client.get_by_id(client.id)
-        existing = Budget.get_or_none(
-            (Budget.load_order == order)
-            & (Budget.client == client)
-            & (Budget.origin == Budget.ORIGIN_LOAD_ORDER)
-            & (Budget.timing == timing)
-        )
-        rows = self._load_order_rows_for_client(order, client)
+        address = self._resolve_address(order, client, delivery_address)
+        existing = self._existing_budget(order, client, address, timing)
+        rows = self._load_order_rows_for_client(order, client, address)
         if not rows:
             raise ValueError("El cliente no tiene mercadería en la orden de carga.")
 
+        if existing is None and address is not None and order.is_unissued:
+            # Presupuesto heredado que agrupaba todos los destinos del cliente
+            # (antes de #1009): mientras la orden se puede editar, lo adopta el
+            # primer destino, conserva su numero y se rehace con su mercaderia.
+            # Los demas destinos reciben numeros nuevos.
+            grouped = self._existing_budget(order, client, None, timing)
+            if grouped is not None:
+                grouped.delivery_address = address
+                grouped.save(only=[Budget.delivery_address])
+                self._record("asignar_lugar_de_entrega", grouped)
+                existing = grouped
+
         if existing is not None:
             if self._budget_matches_order(existing, rows, timing):
-                backfill = self._observations_for_order_client(order, client, timing)
+                backfill = self._observations_for_order_client(
+                    order, client, timing, address
+                )
                 if backfill and not (existing.observations or "").strip():
                     existing.observations = backfill
                     existing.save(only=[Budget.observations])
@@ -231,11 +360,14 @@ class BudgetService:
                 budget_number=self._next_budget_number(),
                 client=client,
                 load_order=order,
-                salesperson=self._salesperson_for_order_client(order, client),
+                delivery_address=address,
+                salesperson=self._salesperson_for_order_client(order, client, address),
                 origin=Budget.ORIGIN_LOAD_ORDER,
                 timing=timing,
                 issue_date=order.date,
-                observations=self._observations_for_order_client(order, client, timing),
+                observations=self._observations_for_order_client(
+                    order, client, timing, address
+                ),
                 net_amount=money_to_float(totals.net_amount),
                 discount_amount=money_to_float(totals.discount_amount),
                 vat_amount=money_to_float(totals.vat_amount),
@@ -412,19 +544,27 @@ class BudgetService:
             self._record("anular_manual", budget, reason=reason)
         return budget
 
-    def _load_order_rows_for_client(self, order: LoadOrder, client: Client) -> list[LoadOrderProduct]:
-        rows = list(
+    def _load_order_rows_for_client(
+        self,
+        order: LoadOrder,
+        client: Client,
+        delivery_address: ClientAddress | None = None,
+    ) -> list[LoadOrderProduct]:
+        """Renglones del cliente en la orden; solo los de un lugar, si se indica."""
+        query = (
             LoadOrderProduct.select(LoadOrderProduct)
             .join(LoadOrderDestination, on=LoadOrderProduct.destination)
             .where(
                 (LoadOrderProduct.order == order)
                 & (LoadOrderDestination.client == client)
             )
-            .order_by(LoadOrderProduct.id)
         )
+        if delivery_address is not None:
+            query = query.where(LoadOrderDestination.delivery_address == delivery_address)
+        rows = list(query.order_by(LoadOrderProduct.id))
         if rows:
             return rows
-        if order.client_id == client.id:
+        if delivery_address is None and order.client_id == client.id:
             return list(
                 LoadOrderProduct.select()
                 .where(
@@ -516,7 +656,9 @@ class BudgetService:
             budget.discount_amount = 0.0
             budget.vat_amount = 0.0
             budget.total_amount = 0.0
-            budget.observations = self._observations_for_order_client(order, budget.client, timing)
+            budget.observations = self._observations_for_order_client(
+                order, budget.client, timing, budget.delivery_address
+            )
             budget.save()
             self._record("anular_parte_sin_mercaderia", budget)
             return
@@ -527,7 +669,9 @@ class BudgetService:
         budget.vat_amount = money_to_float(totals.vat_amount)
         budget.total_amount = money_to_float(totals.total_amount)
         budget.status = Budget.STATUS_ACTIVE
-        budget.observations = self._observations_for_order_client(order, budget.client, timing)
+        budget.observations = self._observations_for_order_client(
+            order, budget.client, timing, budget.delivery_address
+        )
         budget.save()
         for row, amounts in lines:
             BudgetItem.create(
@@ -588,13 +732,15 @@ class BudgetService:
         client: Client,
         *,
         timing: str = Budget.TIMING_IMMEDIATE,
+        delivery_address=ANY_ADDRESS,
     ) -> BudgetTotals:
         """Totales derivados de los renglones de la orden, sin persistir.
 
         Usa la misma rutina de cálculo que la emisión del presupuesto para que
         ningún consumidor pueda obtener un importe por otra vía.
         """
-        rows = self._load_order_rows_for_client(order, client)
+        address = self._resolve_address(order, client, delivery_address)
+        rows = self._load_order_rows_for_client(order, client, address)
         return compute_totals(
             amounts
             for amounts in (
@@ -700,6 +846,7 @@ class BudgetService:
                 "budget_number": budget.budget_number,
                 "client_id": budget.client_id,
                 "load_order_id": budget.load_order_id,
+                "delivery_address_id": budget.delivery_address_id,
                 "origin": budget.origin,
                 "status": budget.status,
                 "total_amount": budget.total_amount,

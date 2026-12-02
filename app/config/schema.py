@@ -207,6 +207,7 @@ def ensure_runtime_schema(database) -> None:
         _consolidate_shared_client_addresses(database)
         _repair_payment_movement_amounts(database)
         _backfill_audit_user_ids(database)
+        _backfill_budget_delivery_address(database)
     if hasattr(database, "get_indexes"):
         _ensure_pallet_sequence_index(database)
         _ensure_account_movement_source_index(database)
@@ -598,21 +599,30 @@ def _ensure_client_payment_idempotency_index(database) -> None:
 
 
 def _ensure_budget_timing_index(database) -> None:
-    """Reemplaza el índice único de presupuesto por su versión con momento de facturación.
+    """Deja el índice único de presupuesto en su versión por lugar de entrega.
 
-    El índice legacy de tres columnas impide emitir dos presupuestos para el mismo
-    cliente de la misma orden. Sin este paso, la parte facturada al contado y la
-    diferida chocarían en tiempo de ejecución en vez de en el desarrollo.
+    El índice de tres columnas impedía emitir la parte al contado y la diferida
+    del mismo cliente; el de cuatro (con momento de facturación) impide emitir un
+    presupuesto por cada dirección del cliente en la misma orden (#1009). Los
+    dos se bajan antes de decidir nada: `create_tables` ya puede haber creado el
+    nuevo, y quedarse con uno viejo bloquearía el segundo destino en tiempo de
+    ejecución.
     """
     table_name = "budget"
-    legacy_columns = {"load_order_id", "client_id", "origin"}
-    expected_columns = {"load_order_id", "client_id", "origin", "timing"}
+    legacy_column_sets = (
+        {"load_order_id", "client_id", "origin"},
+        {"load_order_id", "client_id", "origin", "timing"},
+    )
+    expected_columns = {
+        "load_order_id",
+        "client_id",
+        "delivery_address_id",
+        "origin",
+        "timing",
+    }
     indexes = database.get_indexes(table_name)
-    # El índice legacy se baja antes de decidir nada: `create_tables` ya puede haber
-    # creado el nuevo, y quedarse con los dos dejaría el legacy bloqueando la parte
-    # diferida en tiempo de ejecución.
     for index in indexes:
-        if index.unique and set(index.columns) == legacy_columns:
+        if index.unique and set(index.columns) in legacy_column_sets:
             escaped_name = _escape_identifier(index.name)
             if _is_mysql_database(database):
                 database.execute_sql(
@@ -624,8 +634,39 @@ def _ensure_budget_timing_index(database) -> None:
         return
     _execute_schema_statement(
         database,
-        "CREATE UNIQUE INDEX `budget_load_order_client_origin_timing` "
-        "ON `budget` (`load_order_id`, `client_id`, `origin`, `timing`)"
+        "CREATE UNIQUE INDEX `budget_load_order_client_delivery_address_origin_timing` "
+        "ON `budget` (`load_order_id`, `client_id`, `delivery_address_id`, `origin`, `timing`)"
+    )
+
+
+def _backfill_budget_delivery_address(database) -> None:
+    """Asigna el lugar de entrega a los presupuestos de orden que no lo tienen (#1009).
+
+    Solo cuando no hay ambigüedad: el cliente tiene un único destino en esa
+    orden. Un presupuesto heredado que agrupa varios destinos del mismo cliente
+    queda en NULL y se sigue leyendo como "todos los destinos del cliente"; no
+    se reescriben documentos ya emitidos. Es una sola sentencia y, una vez
+    hecha, no vuelve a encontrar filas que tocar.
+    """
+    tables = set(database.get_tables())
+    if not {"budget", "loadorderdestination"} <= tables:
+        return
+    columns = {column.name for column in database.get_columns("budget")}
+    if "delivery_address_id" not in columns:
+        return
+    database.execute_sql(
+        "UPDATE `budget` SET `delivery_address_id` = ("
+        " SELECT MIN(d.`delivery_address_id`) FROM `loadorderdestination` d"
+        " WHERE d.`order_id` = `budget`.`load_order_id`"
+        " AND d.`client_id` = `budget`.`client_id`"
+        ") WHERE `origin` = 'load_order'"
+        " AND `delivery_address_id` IS NULL"
+        " AND `load_order_id` IS NOT NULL"
+        " AND ("
+        " SELECT COUNT(*) FROM `loadorderdestination` d"
+        " WHERE d.`order_id` = `budget`.`load_order_id`"
+        " AND d.`client_id` = `budget`.`client_id`"
+        ") = 1"
     )
 
 
