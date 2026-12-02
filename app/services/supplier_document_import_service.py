@@ -329,6 +329,30 @@ class SupplierDocumentImportService:
             report.already_imported += 1
             return
 
+        # Un pagaré con el mismo numero emitido en FEMAG Desktop (#1004) manda:
+        # el del legacy no se importa, para que no queden dos pagarés con el
+        # mismo numero y el mismo importe.
+        nativo = SupplierDocument.get_or_none(
+            SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE,
+            SupplierDocument.source_code == note.code,
+            SupplierDocument.source_instance == SupplierDocument.SOURCE_INSTANCE_NATIVE,
+        )
+        if nativo is not None:
+            self._exclude(
+                report,
+                kind=SupplierDocument.KIND_PROMISSORY_NOTE,
+                source_key=source_key,
+                source_code=note.code,
+                supplier_code=note.supplier_code,
+                amount=note.balance,
+                reason=SupplierDocumentExclusion.REASON_NATIVE_NUMBER,
+                detail=(
+                    f"el pagaré {note.code} ya fue emitido en FEMAG Desktop: "
+                    "no se importa el del legacy"
+                ),
+            )
+            return
+
         if note.balance == 0:
             report.already_paid += 1
             return

@@ -110,6 +110,15 @@ class SupplierDocument(BaseModel):
     KIND_PROMISSORY_NOTE = "promissory_note"
     KINDS = (KIND_TICKET, KIND_PROMISSORY_NOTE)
 
+    STATUS_ACTIVE = "activo"
+    STATUS_ANNULLED = "anulado"
+    STATUSES = (STATUS_ACTIVE, STATUS_ANNULLED)
+
+    # `source_instance` del documento emitido por FEMAG Desktop (#1004). Los
+    # importados del legacy usan "femagfab": es lo que permite que un pagare
+    # emitido aca y uno importado del legacy nunca se confundan.
+    SOURCE_INSTANCE_NATIVE = "femag_desktop"
+
     supplier = ForeignKeyField(
         Supplier, backref="documents", on_delete="CASCADE"
     )
@@ -138,6 +147,9 @@ class SupplierDocument(BaseModel):
     description = CharField(max_length=120, null=True)
     source_hash = CharField(max_length=64)
     imported_at = DateTimeField(default=utc_now)
+    # Un documento anulado no es deuda: no cuenta para el pendiente ni aparece
+    # en la posicion (#1004, anulacion de un pagare emitido).
+    status = CharField(max_length=16, default=STATUS_ACTIVE)
 
     class Meta:
         table_name = "supplier_document"
@@ -152,6 +164,15 @@ class SupplierDocument(BaseModel):
             return "Ticket de materia prima"
         return "Pagare"
 
+    @property
+    def is_active(self) -> bool:
+        return self.status != SupplierDocument.STATUS_ANNULLED
+
+    @property
+    def is_native(self) -> bool:
+        """True si el documento lo emitio FEMAG Desktop (no viene del legacy)."""
+        return self.source_instance == SupplierDocument.SOURCE_INSTANCE_NATIVE
+
 
 class SupplierDocumentExclusion(BaseModel):
     """Documento del legacy que **no** se importo, con el motivo (#939).
@@ -165,6 +186,7 @@ class SupplierDocumentExclusion(BaseModel):
     REASON_BALANCE_OUT_OF_RANGE = "saldo_fuera_de_rango"
     REASON_WITHOUT_SUPPLIER = "sin_proveedor"
     REASON_ALREADY_IMPORTED = "ya_importado"
+    REASON_NATIVE_NUMBER = "numero_emitido_en_femag"
 
     kind = CharField(max_length=32)
     source_key = CharField(max_length=180, unique=True)
@@ -266,7 +288,13 @@ class SupplierAccountMovement(BaseModel):
     TYPE_OPENING_BALANCE = "opening_balance"
     TYPE_PAYMENT = "payment"
     TYPE_PAYMENT_REVERSAL = "payment_reversal"
-    TYPES = (TYPE_OPENING_BALANCE, TYPE_PAYMENT, TYPE_PAYMENT_REVERSAL)
+    TYPE_NOTE_ANNULMENT = "note_annulment"
+    TYPES = (
+        TYPE_OPENING_BALANCE,
+        TYPE_PAYMENT,
+        TYPE_PAYMENT_REVERSAL,
+        TYPE_NOTE_ANNULMENT,
+    )
 
     supplier = ForeignKeyField(Supplier, backref="account_movements")
     document = ForeignKeyField(

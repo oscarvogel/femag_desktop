@@ -1,0 +1,217 @@
+"""Impresion del pagaré con el formato del legacy (#1004).
+
+El legacy imprime un formulario con un texto legal fijo y los datos del
+pagare. La planta lo tiene impreso y firmado en la planta: este modulo
+reproduce ese formulario para que FEMAG Desktop pueda emitir el pagaré sin
+depender del legacy.
+
+La referencia es el pagaré 0636 del 01/12/2026, que la planta tiene firmado
+(`docs/analisis/pagare_legacy/pagare_legacy_firmado_0914_0636_20261201.jpg`).
+El texto legal se copia tal cual: si legal lo cambia, se cambia acá.
+
+Formato (A4 apaisado, monoespaciado como el formulario del legacy)::
+
+    Sr.: [0914] GONZALEZ OLIVERA DAMIAN              N°: 0636
+    Fecha Emision: 01/12/2026                  Por $ 1500000.00
+    ===========================================================
+    | Puerto Rico, Mnes.:Martes 01 de Diciembre de 2026        |
+    | Pagare sin protesto (ART. 50 LEY 5965/63)                |
+    | A GRAEF HNOS. S.R.L. o a su orden la cantidad de Pesos   |
+    | UN MILLON QUINIENTOS MIL CON CERO CENTAVOS.              |
+    | En concepto de ........................................  |
+    | a          entera satisfaccion, pagaremos en Puerto Rico, Mnes |
+    |                        DNI: 30 973 565      Firma ______ |
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.units import mm
+from reportlab.pdfgen import canvas
+
+from app.services.spanish_amount_to_words import amount_plain, amount_to_words
+
+#: Datos de la empresa que imprime el pagaré. Salen del legacy
+#: (`femagfab.param`: EMPRESA = GRAEF HNOS S.R.L.) y del formulario impreso.
+EMPRESA = "GRAEF HNOS. S.R.L."
+LOCALIDAD = "Puerto Rico, Mnes"
+TEXTO_LEGAL = "Pagare sin protesto (ART. 50 LEY 5965/63)"
+
+MESES = (
+    "Enero",
+    "Febrero",
+    "Marzo",
+    "Abril",
+    "Mayo",
+    "Junio",
+    "Julio",
+    "Agosto",
+    "Septiembre",
+    "Octubre",
+    "Noviembre",
+    "Diciembre",
+)
+
+DIAS = (
+    "Lunes",
+    "Martes",
+    "Miercoles",
+    "Jueves",
+    "Viernes",
+    "Sabado",
+    "Domingo",
+)
+
+
+def fecha_en_letras(valor: date) -> str:
+    """``Martes 01 de Diciembre de 2026``, como lo escribe el legacy."""
+    return (
+        f"{DIAS[valor.weekday()]} {valor.day:02d} de "
+        f"{MESES[valor.month - 1]} de {valor.year}"
+    )
+
+
+def _dni_legible(dni: str | None) -> str:
+    """El DNI se imprime como lo escribe el productor a mano: 30 973 565."""
+    digitos = "".join(ch for ch in str(dni or "") if ch.isdigit())
+    if not digitos:
+        return ""
+    grupos = []
+    while len(digitos) > 3:
+        grupos.insert(0, digitos[-3:])
+        digitos = digitos[:-3]
+    grupos.insert(0, digitos)
+    return " ".join(grupos)
+
+
+def export_promissory_note_pdf(
+    document,
+    supplier,
+    path: str,
+    *,
+    legacy_code: str | None = None,
+) -> str:
+    """Escribe el pagaré en PDF y devuelve la ruta del archivo.
+
+    ``document`` es el `SupplierDocument` emitido (#1004) y ``supplier`` el
+    productor. El código del legacy y el DNI se imprimen si están conocidos:
+    el legacy los deja a mano cuando no los tiene.
+    """
+    destino = Path(path)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    ancho, alto = landscape(A4)
+    pdf = canvas.Canvas(str(destino), pagesize=(ancho, alto))
+
+    margen = 12 * mm
+    numero = str(document.source_code or "")
+    nombre = str(getattr(supplier, "name", "") or "")
+    importe = Decimal(str(document.amount or 0))
+    emitido = document.issued_at or date.today()
+    dni = _dni_legible(getattr(supplier, "tax_id", None))
+
+    # ------------------------------------------------------------------
+    # Cabecera
+    # ------------------------------------------------------------------
+    y = alto - 20 * mm
+    pdf.setFont("Courier-Bold", 13)
+    izquierda = f"Sr.: [{legacy_code}] {nombre}" if legacy_code else f"Sr.: {nombre}"
+    pdf.drawString(margen, y, izquierda)
+    pdf.drawRightString(ancho - margen, y, f"N°: {numero}")
+
+    y -= 8 * mm
+    pdf.setFont("Courier-Bold", 13)
+    pdf.drawString(margen, y, f"Fecha Emision: {emitido.strftime('%d/%m/%Y')}")
+    pdf.drawRightString(ancho - margen, y, f"Por $ {amount_plain(importe)}")
+
+    # Doble regla, como en el formulario del legacy.
+    y -= 4 * mm
+    pdf.setLineWidth(0.8)
+    pdf.line(margen, y, ancho - margen, y)
+    y -= 2 * mm
+    pdf.setLineWidth(0.4)
+    pdf.line(margen, y, ancho - margen, y)
+
+    # ------------------------------------------------------------------
+    # Recuadro
+    # ------------------------------------------------------------------
+    borde_sup = alto - 36 * mm
+    borde_inf = 12 * mm
+    pdf.setLineWidth(1.2)
+    pdf.roundRect(
+        margen,
+        borde_inf,
+        ancho - 2 * margen,
+        borde_sup - borde_inf,
+        3 * mm,
+    )
+
+    x = margen + 8 * mm
+    y = borde_sup - 10 * mm
+
+    # En el formulario del legacy "Puerto Rico, Mnes." va en negrita y la
+    # fecha en cursiva: el papel esta pre-impreso.
+    pdf.setFont("Courier-Bold", 15)
+    pdf.drawString(x, y, f"{LOCALIDAD}.:")
+    ancho_lugar = pdf.stringWidth(f"{LOCALIDAD}.:", "Courier-Bold", 15)
+    pdf.setFont("Courier-BoldOblique", 13)
+    pdf.drawString(x + ancho_lugar, y, fecha_en_letras(emitido))
+
+    y -= 9 * mm
+    pdf.setFont("Courier-BoldOblique", 13)
+    pdf.drawString(x, y, TEXTO_LEGAL)
+
+    y -= 8 * mm
+    pdf.setFont("Courier-Bold", 12)
+    pdf.drawString(x, y, f"A {EMPRESA} o a su orden la cantidad de Pesos")
+
+    y -= 8 * mm
+    pdf.setFont("Courier-Bold", 12)
+    pdf.drawString(x, y, f"{amount_to_words(importe)}.")
+
+    y -= 16 * mm
+    pdf.setFont("Courier-Bold", 12)
+    concepto = str(document.description or "").strip()
+    pdf.drawString(x, y, "En concepto de ")
+    ancho_concepto = pdf.stringWidth("En concepto de ", "Courier-Bold", 12)
+    if concepto:
+        pdf.setFont("Courier", 12)
+        pdf.drawString(x + ancho_concepto, y, concepto)
+        fin = x + ancho_concepto + pdf.stringWidth(concepto, "Courier", 12)
+    else:
+        fin = x + ancho_concepto
+    pdf.setDash(1, 2)
+    pdf.line(fin + 2 * mm, y, ancho - margen - 8 * mm, y)
+    pdf.setDash()
+
+    y -= 10 * mm
+    pdf.setFont("Courier", 12)
+    pdf.drawString(x, y, "a")
+    pdf.setFont("Courier-BoldOblique", 12)
+    pdf.drawString(x + 34 * mm, y, "entera satisfaccion, pagaremos en")
+    pdf.setFont("Courier-BoldOblique", 12)
+    pdf.drawString(x + 34 * mm + 96 * mm, y, f"{LOCALIDAD}")
+
+    # ------------------------------------------------------------------
+    # DNI y firma
+    # ------------------------------------------------------------------
+    y_firma = borde_inf + 16 * mm
+    pdf.setFont("Courier", 11)
+    pdf.drawString(x + 105 * mm, y_firma, "DNI:")
+    if dni:
+        pdf.setFont("Courier-Bold", 11)
+        pdf.drawString(x + 118 * mm, y_firma, dni)
+
+    # Linea de firma con la etiqueta debajo, como en el formulario del legacy.
+    firma_x = ancho - margen - 52 * mm
+    pdf.setLineWidth(0.6)
+    pdf.line(firma_x, y_firma + 4 * mm, firma_x + 32 * mm, y_firma + 4 * mm)
+    pdf.setFont("Courier", 11)
+    pdf.drawCentredString(firma_x + 16 * mm, y_firma - 1 * mm, "Firma")
+
+    pdf.showPage()
+    pdf.save()
+    return str(destino)

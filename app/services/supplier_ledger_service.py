@@ -134,6 +134,17 @@ class SupplierLedgerService:
                     created += 1
         return created
 
+    def open_document_balance(
+        self, document: SupplierDocument, *, movement_date: date | None = None
+    ) -> tuple[SupplierAccountMovement, bool]:
+        """Abre el saldo inicial de un documento con la fecha que se indique.
+
+        Es la via publica para abrir un documento que no viene del legacy: un
+        pagaré emitido en FEMAG Desktop (#1004) se abre con su **fecha de
+        emision**, no con la fecha en que se importo.
+        """
+        return self._ensure_opening(document, cutoff=movement_date)
+
     def _ensure_opening(
         self, document: SupplierDocument, *, cutoff: date | None = None
     ) -> tuple[SupplierAccountMovement, bool]:
@@ -148,6 +159,7 @@ class SupplierLedgerService:
             imported_at.date() if hasattr(imported_at, "date") else date.today()
         )
         balance = Decimal(str(document.balance)).quantize(CENT)
+        nativo = document.is_native
         movement = SupplierAccountMovement.create(
             supplier=document.supplier_id,
             document=document,
@@ -156,12 +168,22 @@ class SupplierLedgerService:
             currency=document.currency,
             movement_date=movement_date,
             description=(
-                f"Saldo inicial importado - {document.kind_label} {document.source_code}"
+                (
+                    f"Pagaré emitido - {document.kind_label} {document.source_code}"
+                    if nativo
+                    else f"Saldo inicial importado - {document.kind_label} "
+                    f"{document.source_code}"
+                )
             )[:200],
             observations=(
-                "Saldo pendiente en el legacy al corte. Los pagos que el legacy "
-                "ya habia descontado no se reconstruyen: no hay dato de que pago "
-                "cancelo que documento."
+                "Pagaré emitido en FEMAG Desktop. Es crédito del productor: "
+                "reduce la deuda de la empresa con él."
+                if nativo
+                else (
+                    "Saldo pendiente en el legacy al corte. Los pagos que el legacy "
+                    "ya habia descontado no se reconstruyen: no hay dato de que pago "
+                    "cancelo que documento."
+                )
             ),
             source_ref=source_ref,
             created_by=self.current_user,
@@ -185,7 +207,12 @@ class SupplierLedgerService:
 
     @classmethod
     def document_pending(cls, document: SupplierDocument) -> Decimal:
-        """Saldo pendiente del documento: importado menos imputaciones activas."""
+        """Saldo pendiente del documento: importado menos imputaciones activas.
+
+        Un documento anulado no tiene pendiente: no es deuda (#1004).
+        """
+        if not document.is_active:
+            return ZERO
         balance = Decimal(str(document.balance)).quantize(CENT)
         return balance - cls.allocated_amount(document)
 
