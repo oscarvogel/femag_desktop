@@ -37,7 +37,12 @@ from PyQt5.QtWidgets import (
 )
 
 from app.models.security import User
-from app.models.suppliers import Supplier, SupplierDocument, SupplierPayment
+from app.models.suppliers import (
+    Supplier,
+    SupplierCompensation,
+    SupplierDocument,
+    SupplierPayment,
+)
 from app.reports.promissory_note_pdf import export_promissory_note_pdf
 from app.reports.supplier_position_export import (
     export_supplier_position_pdf,
@@ -55,6 +60,11 @@ from app.services.supplier_ledger_service import (
     can_annul_payments,
     can_register_payments,
 )
+from app.services.supplier_compensation_service import (
+    SupplierCompensationError,
+    SupplierCompensationService,
+    can_compensate,
+)
 from app.services.supplier_position_service import (
     SupplierDocumentRow,
     SupplierPositionFilters,
@@ -67,6 +77,7 @@ from app.services.supplier_promissory_note_service import (
     can_issue_promissory_notes,
 )
 from app.ui.combo_autocomplete import SearchableComboBox
+from app.ui.supplier_compensation_dialog import SupplierCompensationDialog
 from app.ui.supplier_payment_dialog import METHOD_LABELS, SupplierPaymentDialog, format_money
 from app.ui.supplier_promissory_note_dialog import SupplierPromissoryNoteDialog
 
@@ -160,6 +171,15 @@ class SupplierLedgerPage(QWidget):
         "Pendiente",
     )
     PAYMENT_HEADERS = ("Número", "Fecha", "Medio", "Referencia", "Importe", "Estado", "Registró")
+    COMPENSATION_HEADERS = (
+        "Fecha",
+        "Pagaré",
+        "Ticket",
+        "Importe",
+        "Estado",
+        "Observación",
+        "Registró",
+    )
 
     KIND_FILTERS = (
         ("Todos los documentos", None),
@@ -184,6 +204,7 @@ class SupplierLedgerPage(QWidget):
         self._documents: list[SupplierDocumentRow] = []
         self._all_documents: list[SupplierDocumentRow] = []
         self._payments: list[SupplierPayment] = []
+        self._compensations: list[SupplierCompensation] = []
         self._build_ui()
         self.refresh()
 
@@ -314,9 +335,19 @@ class SupplierLedgerPage(QWidget):
         self.annul_note_button = QPushButton("Anular pagaré")
         self.annul_note_button.setObjectName("supplierLedgerAnnulPromissoryNote")
         self.annul_note_button.clicked.connect(self.annul_selected_promissory_note)
+        self.compensate_button = QPushButton("Compensar")
+        self.compensate_button.setObjectName("supplierLedgerCompensate")
+        self.compensate_button.clicked.connect(self.compensate_promissory_note)
+        self.annul_compensation_button = QPushButton("Anular compensación")
+        self.annul_compensation_button.setObjectName("supplierLedgerAnnulCompensation")
+        self.annul_compensation_button.clicked.connect(
+            self.annul_selected_compensation
+        )
         detail_header.addWidget(self.register_button)
         detail_header.addWidget(self.annul_button)
         detail_header.addWidget(self.annul_note_button)
+        detail_header.addWidget(self.compensate_button)
+        detail_header.addWidget(self.annul_compensation_button)
         detail_layout.addLayout(detail_header)
 
         self.detail_tabs = QTabWidget()
@@ -326,8 +357,13 @@ class SupplierLedgerPage(QWidget):
         self.document_table.itemSelectionChanged.connect(self._sync_actions)
         self.payment_table = _table(self.PAYMENT_HEADERS, "supplierLedgerPaymentTable")
         self.payment_table.itemSelectionChanged.connect(self._sync_actions)
+        self.compensation_table = _table(
+            self.COMPENSATION_HEADERS, "supplierLedgerCompensationTable"
+        )
+        self.compensation_table.itemSelectionChanged.connect(self._sync_actions)
         self.detail_tabs.addTab(self.document_table, "Documentos")
         self.detail_tabs.addTab(self.payment_table, "Pagos")
+        self.detail_tabs.addTab(self.compensation_table, "Compensaciones")
         self.detail_tabs.currentChanged.connect(self._sync_actions)
         detail_layout.addWidget(self.detail_tabs, 1)
         splitter.addWidget(detail)
@@ -470,12 +506,15 @@ class SupplierLedgerPage(QWidget):
             self.detail_title.setText("Seleccione un productor para ver sus documentos y pagos.")
             self._documents = []
             self._payments = []
+            self._compensations = []
         else:
             self.detail_title.setText(self._supplier_name(supplier_id))
             self._documents = [row for row in self._all_documents if row.supplier_id == supplier_id]
             self._payments = self.service.payments(supplier_id)
+            self._compensations = self.service.compensations(supplier_id)
         self._render_documents()
         self._render_payments()
+        self._render_compensations()
         self._sync_actions()
 
     def _render_documents(self) -> None:
@@ -494,6 +533,28 @@ class SupplierLedgerPage(QWidget):
             table.setItem(row_index, 6, _money_item(document.signed_pending, colored=True))
         table.resizeColumnsToContents()
         table.setSortingEnabled(True)
+
+    def _render_compensations(self) -> None:
+        table = self.compensation_table
+        table.setSortingEnabled(False)
+        table.setRowCount(len(self._compensations))
+        for row_index, compensacion in enumerate(self._compensations):
+            fecha = QTableWidgetItem(_date_text(compensacion.compensation_date))
+            fecha.setData(Qt.UserRole, compensacion.id)
+            table.setItem(row_index, 0, fecha)
+            table.setItem(row_index, 1, QTableWidgetItem(compensacion.promissory_note.source_code))
+            table.setItem(row_index, 2, QTableWidgetItem(compensacion.ticket.source_code))
+            table.setItem(row_index, 3, _money_item(Decimal(str(compensacion.amount))))
+            estado = QTableWidgetItem("Activa" if compensacion.is_active else "Anulada")
+            if not compensacion.is_active:
+                estado.setForeground(QColor("#94a3b8"))
+                estado.setToolTip(compensacion.annulment_reason or "")
+            table.setItem(row_index, 4, estado)
+            table.setItem(row_index, 5, QTableWidgetItem(compensacion.observations or ""))
+            table.setItem(row_index, 6, QTableWidgetItem(compensacion.created_by))
+        table.resizeColumnsToContents()
+        table.setSortingEnabled(True)
+        self.detail_tabs.setTabText(2, f"Compensaciones ({len(self._compensations)})")
 
     def _render_payments(self) -> None:
         table = self.payment_table
@@ -530,6 +591,31 @@ class SupplierLedgerPage(QWidget):
             for row in self._documents
             if row.kind == SupplierDocument.KIND_TICKET and row.pending > 0
         ]
+
+    def _pending_notes(self) -> list[SupplierDocumentRow]:
+        """Los pagarés con saldo pendiente del productor seleccionado."""
+        return [
+            row
+            for row in self._documents
+            if row.kind == SupplierDocument.KIND_PROMISSORY_NOTE and row.pending > 0
+        ]
+
+    def _selected_compensation(self) -> SupplierCompensation | None:
+        rows = self.compensation_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        item = self.compensation_table.item(rows[0].row(), 0)
+        compensation_id = item.data(Qt.UserRole) if item else None
+        if compensation_id is None:
+            return None
+        return next(
+            (
+                compensacion
+                for compensacion in self._compensations
+                if compensacion.id == compensation_id
+            ),
+            None,
+        )
 
     def _sync_actions(self, *_args) -> None:
         can_register = can_register_payments(self.user)
@@ -582,6 +668,41 @@ class SupplierLedgerPage(QWidget):
         else:
             self.annul_note_button.setToolTip(
                 f"Anula el pagaré {note.source_code} por $ {format_money(note.amount)}."
+            )
+
+        # Compensar un pagaré contra un ticket: hace falta uno de cada uno con
+        # saldo en el productor seleccionado.
+        can_compensar = can_compensate(self.user)
+        hay_pendientes = bool(self._pending_notes()) and bool(self._pending_tickets())
+        self.compensate_button.setEnabled(can_compensar and hay_pendientes)
+        if not can_compensar:
+            self.compensate_button.setToolTip(
+                "No tiene permiso para registrar pagos a productores."
+            )
+        elif not hay_pendientes:
+            self.compensate_button.setToolTip(
+                "El productor no tiene un pagaré y un ticket con saldo a compensar."
+            )
+        else:
+            self.compensate_button.setToolTip(
+                "Compensa un pagaré del productor contra uno de sus tickets."
+            )
+
+        compensacion = self._selected_compensation()
+        self.annul_compensation_button.setEnabled(
+            can_annul and compensacion is not None and compensacion.is_active
+        )
+        if not can_annul:
+            self.annul_compensation_button.setToolTip(
+                "No tiene permiso para anular pagos a productores."
+            )
+        elif compensacion is None:
+            self.annul_compensation_button.setToolTip(
+                "Seleccione una compensacion activa en la pestaña Compensaciones."
+            )
+        else:
+            self.annul_compensation_button.setToolTip(
+                "Anula la compensacion y devuelve el pendiente a los dos documentos."
             )
 
         has_rows = bool(self._result.rows)
@@ -754,6 +875,100 @@ class SupplierLedgerPage(QWidget):
             return None
         self.refresh()
         return anulado
+
+    # -------------------------------------------------------- compensacion
+    def compensate_promissory_note(self) -> SupplierCompensation | None:
+        """Compensa un pagaré del productor contra uno de sus tickets."""
+        if not can_compensate(self.user):
+            QMessageBox.warning(
+                self,
+                "Compensar",
+                "No tiene permiso para registrar pagos a productores.",
+            )
+            return None
+        notes = self._pending_notes()
+        tickets = self._pending_tickets()
+        if not notes or not tickets:
+            QMessageBox.information(
+                self,
+                "Compensar",
+                "El productor necesita un pagaré con saldo y un ticket con "
+                "saldo para compensar.",
+            )
+            return None
+        dialog = SupplierCompensationDialog(
+            self.detail_title.text(), notes, tickets, parent=self
+        )
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+        try:
+            datos = dialog.values()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Compensar", str(exc))
+            return None
+        pagaré, ticket = dialog.selected_documents()
+        if pagaré is None or ticket is None:
+            QMessageBox.warning(self, "Compensar", "Los documentos ya no existen.")
+            return None
+        try:
+            compensacion = SupplierCompensationService(
+                self.current_username
+            ).compensate(
+                supplier=ticket.supplier,
+                promissory_note=pagaré,
+                ticket=ticket,
+                amount=datos["amount"],
+                compensation_date=datos["compensation_date"],
+                observations=datos["observations"],
+            )
+        except (SupplierCompensationError, PermissionError) as exc:
+            QMessageBox.warning(self, "No se pudo compensar", str(exc))
+            return None
+        self.refresh()
+        self.detail_tabs.setCurrentIndex(2)
+        QMessageBox.information(
+            self,
+            "Compensación registrada",
+            f"Se compensaron $ {format_money(compensacion.amount)} del pagaré "
+            f"{pagaré.source_code} contra el ticket {ticket.source_code}.\n\n"
+            "El neto del productor no cambia.",
+        )
+        return compensacion
+
+    def _ask_compensation_annulment_reason(self, compensacion) -> str | None:
+        reason, accepted = QInputDialog.getText(
+            self,
+            "Anular compensación",
+            f"Motivo de la anulación de la compensación de "
+            f"$ {format_money(compensacion.amount)}:",
+        )
+        return reason if accepted else None
+
+    def annul_selected_compensation(self) -> SupplierCompensation | None:
+        """Anula la compensacion seleccionada: el pendiente vuelve."""
+        compensacion = self._selected_compensation()
+        if compensacion is None or not compensacion.is_active:
+            return None
+        if not can_annul_payments(self.user):
+            QMessageBox.warning(
+                self,
+                "Anular compensación",
+                "No tiene permiso para anular pagos a productores.",
+            )
+            return None
+        reason = self._ask_compensation_annulment_reason(compensacion)
+        if reason is None:
+            return None
+        try:
+            anulada = SupplierCompensationService(
+                self.current_username
+            ).annull(compensacion, authorized_by=self.user, reason=reason)
+        except (SupplierCompensationError, PermissionError) as exc:
+            QMessageBox.warning(self, "No se pudo anular la compensación", str(exc))
+            return None
+        self.refresh()
+        self.detail_tabs.setCurrentIndex(2)
+        return anulada
 
     def _make_promissory_note_service(self) -> SupplierPromissoryNoteService:
         return SupplierPromissoryNoteService(self.current_username)

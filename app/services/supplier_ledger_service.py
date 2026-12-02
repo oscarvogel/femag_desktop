@@ -205,16 +205,40 @@ class SupplierLedgerService:
             )
         )
 
+    @staticmethod
+    def compensated_amount(document: SupplierDocument) -> Decimal:
+        """Lo compensado del documento contra el otro documento (#1005).
+
+        Una compensacion toca los dos lados: el pagaré que se consume y el
+        ticket que lo cancela. Los dos pendientes bajan por el mismo importe.
+        """
+        from app.models.suppliers import SupplierCompensation
+
+        return _sum(
+            SupplierCompensation.select(fn.SUM(SupplierCompensation.amount))
+            .where(
+                SupplierCompensation.status == SupplierCompensation.STATUS_ACTIVE,
+                (
+                    (SupplierCompensation.promissory_note == document)
+                    | (SupplierCompensation.ticket == document)
+                ),
+            )
+        )
+
     @classmethod
     def document_pending(cls, document: SupplierDocument) -> Decimal:
-        """Saldo pendiente del documento: importado menos imputaciones activas.
+        """Saldo pendiente del documento: importado menos lo que ya se uso.
+
+        ```
+        pendiente = saldo − Σ(pagos activos) − Σ(compensaciones activas)
+        ```
 
         Un documento anulado no tiene pendiente: no es deuda (#1004).
         """
         if not document.is_active:
             return ZERO
         balance = Decimal(str(document.balance)).quantize(CENT)
-        return balance - cls.allocated_amount(document)
+        return balance - cls.allocated_amount(document) - cls.compensated_amount(document)
 
     @staticmethod
     def balance(supplier: Supplier, at: date | None = None) -> Decimal:

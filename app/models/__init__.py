@@ -51,6 +51,7 @@ from app.models.stock_count import StockCount, StockCountLine
 from app.models.suppliers import (
     Supplier,
     SupplierAccountMovement,
+    SupplierCompensation,
     SupplierDocument,
     SupplierDocumentExclusion,
     SupplierLegacyCode,
@@ -127,6 +128,7 @@ ALL_MODELS = [
     SupplierPayment,
     SupplierPaymentAllocation,
     SupplierAccountMovement,
+    SupplierCompensation,
 ]
 from app.models.sync import (
     SyncConflict,

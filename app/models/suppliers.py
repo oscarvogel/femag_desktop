@@ -269,6 +269,46 @@ class SupplierPaymentAllocation(BaseModel):
         indexes = ((("payment", "document"), True),)
 
 
+class SupplierCompensation(BaseModel):
+    """Compensacion entre un pagaré y un ticket del mismo productor (#1005).
+
+    El legacy consumia los pagarés a mano, bajando el ``SALDO`` del documento
+    sin dejar rastro. Aca la compensacion es una operacion propia: queda
+    registrada, con los dos documentos que toca, el importe, la fecha, el
+    responsable y el motivo.
+
+    Una compensacion no se borra ni se edita: se **anula**, y la anulacion
+    devuelve el pendiente a los dos documentos con los movimientos contrarios.
+    """
+
+    STATUS_ACTIVE = "activo"
+    STATUS_ANNULLED = "anulado"
+    STATUSES = (STATUS_ACTIVE, STATUS_ANNULLED)
+
+    supplier = ForeignKeyField(Supplier, backref="compensations")
+    promissory_note = ForeignKeyField(
+        SupplierDocument, backref="compensations_as_note"
+    )
+    ticket = ForeignKeyField(SupplierDocument, backref="compensations_as_ticket")
+    amount = DecimalField(max_digits=14, decimal_places=2)
+    currency = CharField(max_length=8, default="ARS")
+    compensation_date = DateField()
+    observations = TextField(null=True)
+    created_by = CharField(max_length=80)
+    status = CharField(max_length=16, default=STATUS_ACTIVE)
+    annulled_at = DateTimeField(null=True)
+    annulled_by = CharField(max_length=80, null=True)
+    annulment_reason = TextField(null=True)
+
+    class Meta:
+        table_name = "supplier_compensation"
+        indexes = ((("supplier", "compensation_date"), False),)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == self.STATUS_ACTIVE
+
+
 class SupplierAccountMovement(BaseModel):
     """Libro de movimientos de la cuenta corriente de proveedores (#940).
 
@@ -289,11 +329,17 @@ class SupplierAccountMovement(BaseModel):
     TYPE_PAYMENT = "payment"
     TYPE_PAYMENT_REVERSAL = "payment_reversal"
     TYPE_NOTE_ANNULMENT = "note_annulment"
+    # Compensacion pagaré <-> ticket: dos movimientos de igual magnitud y signo
+    # opuesto (#1005). El neto del productor no cambia.
+    TYPE_COMPENSATION = "compensation"
+    TYPE_COMPENSATION_REVERSAL = "compensation_reversal"
     TYPES = (
         TYPE_OPENING_BALANCE,
         TYPE_PAYMENT,
         TYPE_PAYMENT_REVERSAL,
         TYPE_NOTE_ANNULMENT,
+        TYPE_COMPENSATION,
+        TYPE_COMPENSATION_REVERSAL,
     )
 
     supplier = ForeignKeyField(Supplier, backref="account_movements")
@@ -302,6 +348,9 @@ class SupplierAccountMovement(BaseModel):
     )
     payment = ForeignKeyField(
         SupplierPayment, backref="account_movements", null=True
+    )
+    compensation = ForeignKeyField(
+        SupplierCompensation, backref="account_movements", null=True
     )
     movement_type = CharField(max_length=32)
     amount = DecimalField(max_digits=14, decimal_places=2)

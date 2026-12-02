@@ -21,6 +21,7 @@ from peewee import fn
 
 from app.models.suppliers import (
     Supplier,
+    SupplierCompensation,
     SupplierDocument,
     SupplierDocumentExclusion,
     SupplierLegacyCode,
@@ -239,4 +240,16 @@ class SupplierPositionService:
             SupplierPayment.select()
             .where(SupplierPayment.supplier == supplier_id)
             .order_by(SupplierPayment.payment_date.desc(), SupplierPayment.id.desc())
+        )
+
+    @staticmethod
+    def compensations(supplier_id: int) -> list[SupplierCompensation]:
+        """Las compensaciones del productor, de la mas reciente a la mas vieja."""
+        return list(
+            SupplierCompensation.select()
+            .where(SupplierCompensation.supplier == supplier_id)
+            .order_by(
+                SupplierCompensation.compensation_date.desc(),
+                SupplierCompensation.id.desc(),
+            )
         )
