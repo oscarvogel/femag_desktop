@@ -14,8 +14,9 @@ from app.models import ALL_MODELS
 from app.models.load_orders import LoadOrder, LoadOrderDestination, LoadOrderProduct
 from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, TipoIVA, Truck
 from app.models.payments import ClientPayment
-from app.ui.desktop_app import STYLES
+from app.ui.desktop_app import styles_for
 from app.ui.load_order_closure_dialog import LoadOrderClosureDialog
+from app.ui.theme import Theme
 
 
 OUTPUT = Path("docs/screenshots/issue_220_closure_payments/closure_dialog.png")
@@ -79,7 +80,7 @@ def generate() -> Path:
     )
 
     dialog = LoadOrderClosureDialog(order=order, current_user="captura220")
-    dialog.setStyleSheet(STYLES)
+    dialog.setStyleSheet(styles_for(Theme.LIGHT))
     dialog.amount_input.setValue(12000)
     dialog.method_combo.setCurrentIndex(
         dialog.method_combo.findData(ClientPayment.METHOD_TRANSFER)

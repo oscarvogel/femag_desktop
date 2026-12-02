@@ -15,13 +15,15 @@ import pytest
 #: SHA256 del QSS claro con la ruta del asset neutralizada. Si cambia, alguien
 #: toco un color de `glass_v2.py` a proposito y hay que actualizarlo a mano.
 #:
-#: Ultimo cambio: #965 agrego las reglas `QLabel[uiRole="kpi"]` y
-#: `QLabel[uiRole="notice"]` (tarjetas y avisos de Cuenta corriente
-#: productores). El diff de `glass_v2.py` en ese PR fue de 20 lineas agregadas
-#: y 0 borradas: el claro no cambio, se le sumaron esas dos reglas.
-#: Antes: #694 (buscador del menu lateral, 33 agregadas y 0 borradas).
+#: Ultimo cambio: #1016 agrego el padding derecho de los controles que dibujan
+#: sus propias flechas (spinbox, combo, date) en dialogos y en el stack
+#: principal: sin aire a la derecha el texto queda pegado al boton de flechas.
+#: El diff de `glass_v2.py` en ese PR fue de 23 lineas agregadas y 0 borradas:
+#: el claro no cambio de color, se le sumo el padding que hace falta para que
+#: la flecha se vea.
+#: Antes: #965 (reglas `QLabel[uiRole="kpi"]` y `QLabel[uiRole="notice"]`).
 LIGHT_STYLESHEET_SHA256 = (
-    "d8f8d1a25ebf87a2266fa1fdcd9a4cab1273e3ec5dd3a9e0cbd73adde5aa8e05"
+    "d86b7f9ee147650bed31d5e76111958b356a1cd518d990c34785ed5961cbe3e0"
 )
 
 _URL_RE = re.compile(r'url\("[^"]*"\)')

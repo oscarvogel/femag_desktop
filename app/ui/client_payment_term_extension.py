@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from PyQt5.QtWidgets import QLabel, QSpinBox
+from PyQt5.QtWidgets import QLabel
 
 from app.models.masters import Client
 from app.services.client_service import ClientService
+from app.ui.special_value_spinbox import SpecialValueSpinBox
 
 
 def install_client_payment_term_extension() -> None:
@@ -25,16 +26,24 @@ def install_client_payment_term_extension() -> None:
 
         def _build(self) -> None:
             super()._build()
-            self.payment_term_input = QSpinBox()
+            self.payment_term_input = SpecialValueSpinBox()
             self.payment_term_input.setObjectName("clientPaymentTermDaysInput")
             self.payment_term_input.setRange(0, 3650)
             self.payment_term_input.setSuffix(" dias")
             self.payment_term_input.setSpecialValueText("Contado")
-            self.credit_limit_input = QSpinBox()
+            self.payment_term_input.setToolTip(
+                "Dias de plazo de pago. 0 = Contado. Escribi la cantidad o borra "
+                "el contenido para volver a Contado."
+            )
+            self.credit_limit_input = SpecialValueSpinBox()
             self.credit_limit_input.setObjectName("clientPendingDispatchLimitInput")
             self.credit_limit_input.setRange(0, 999)
             self.credit_limit_input.setSuffix(" despachos")
             self.credit_limit_input.setSpecialValueText("Sin limite")
+            self.credit_limit_input.setToolTip(
+                "Maximo de despachos pendientes. 0 = Sin limite. Escribi la "
+                "cantidad o borra el contenido para volver a Sin limite."
+            )
 
             fila = self._form.rowCount()
             self._form.addWidget(QLabel("Plazo de pago"), fila, 0)

@@ -520,6 +520,18 @@ def glass_v2_stylesheet(theme: Theme = Theme.LIGHT) -> str:
         padding: 0 10px;
     }}
 
+    /* Los controles que dibujan sus propias flechas necesitan aire a la
+       derecha: sin esto el texto queda pegado al boton de flechas. */
+    QDialog QSpinBox,
+    QDialog QDoubleSpinBox {{
+        padding: 0 32px 0 10px;
+    }}
+
+    QDialog QComboBox,
+    QDialog QDateEdit {{
+        padding: 0 38px 0 10px;
+    }}
+
     QDialog QLineEdit:focus,
     QDialog QComboBox:focus,
     QDialog QDateEdit:focus,
@@ -783,6 +795,17 @@ def glass_v2_stylesheet(theme: Theme = Theme.LIGHT) -> str:
         background-color: rgba(255,255,255,225);
         color: #294b70;
         padding: 0 10px;
+    }}
+
+    /* Aire a la derecha para los controles con flechas propias. */
+    QStackedWidget#mainStack QSpinBox,
+    QStackedWidget#mainStack QDoubleSpinBox {{
+        padding: 0 32px 0 10px;
+    }}
+
+    QStackedWidget#mainStack QComboBox,
+    QStackedWidget#mainStack QDateEdit {{
+        padding: 0 38px 0 10px;
     }}
 
     QStackedWidget#mainStack QLineEdit:focus,
