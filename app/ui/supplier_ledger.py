@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
-from PyQt5.QtCore import QDate, Qt
-from PyQt5.QtGui import QColor, QCursor
+from PyQt5.QtCore import QDate, Qt, QUrl
+from PyQt5.QtGui import QColor, QCursor, QDesktopServices
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -36,7 +37,8 @@ from PyQt5.QtWidgets import (
 )
 
 from app.models.security import User
-from app.models.suppliers import SupplierDocument, SupplierPayment
+from app.models.suppliers import Supplier, SupplierDocument, SupplierPayment
+from app.reports.promissory_note_pdf import export_promissory_note_pdf
 from app.reports.supplier_position_export import (
     export_supplier_position_pdf,
     export_supplier_position_xlsx,
@@ -59,8 +61,17 @@ from app.services.supplier_position_service import (
     SupplierPositionResult,
     SupplierPositionService,
 )
+from app.services.supplier_promissory_note_service import (
+    SupplierPromissoryNoteError,
+    SupplierPromissoryNoteService,
+    can_issue_promissory_notes,
+)
 from app.ui.combo_autocomplete import SearchableComboBox
 from app.ui.supplier_payment_dialog import METHOD_LABELS, SupplierPaymentDialog, format_money
+from app.ui.supplier_promissory_note_dialog import SupplierPromissoryNoteDialog
+
+#: Donde se guardan los pagarés impressos para que el operador los imprima.
+PROMISSORY_NOTES_DIR = Path("outputs") / "promissory_notes"
 
 # Rojo: la empresa le debe al productor. Verde: el productor le debe a la
 # empresa. En oscuro se usan los mismos tonos que ``theme.DARK_OVERRIDES``
@@ -202,6 +213,10 @@ class SupplierLedgerPage(QWidget):
         self.import_button = QPushButton("Importar desde femagfab")
         self.import_button.setObjectName("supplierLedgerImportFemagfab")
         self.import_button.clicked.connect(self.import_from_femagfab)
+        self.promissory_note_button = QPushButton("Emitir pagaré")
+        self.promissory_note_button.setObjectName("supplierLedgerEmitPromissoryNote")
+        self.promissory_note_button.clicked.connect(self.emit_promissory_note)
+        header.addWidget(self.promissory_note_button, 0, Qt.AlignTop)
         header.addWidget(self.import_button, 0, Qt.AlignTop)
         header.addWidget(self.export_excel_button, 0, Qt.AlignTop)
         header.addWidget(self.export_pdf_button, 0, Qt.AlignTop)
@@ -296,14 +311,19 @@ class SupplierLedgerPage(QWidget):
         self.annul_button = QPushButton("Anular pago")
         self.annul_button.setObjectName("supplierLedgerAnnulPayment")
         self.annul_button.clicked.connect(self.annul_selected_payment)
+        self.annul_note_button = QPushButton("Anular pagaré")
+        self.annul_note_button.setObjectName("supplierLedgerAnnulPromissoryNote")
+        self.annul_note_button.clicked.connect(self.annul_selected_promissory_note)
         detail_header.addWidget(self.register_button)
         detail_header.addWidget(self.annul_button)
+        detail_header.addWidget(self.annul_note_button)
         detail_layout.addLayout(detail_header)
 
         self.detail_tabs = QTabWidget()
         self.document_table = _table(self.DOCUMENT_HEADERS, "supplierLedgerDocumentTable")
         self.document_table.horizontalHeader().setSortIndicator(2, Qt.AscendingOrder)
         self.document_table.setSortingEnabled(True)
+        self.document_table.itemSelectionChanged.connect(self._sync_actions)
         self.payment_table = _table(self.PAYMENT_HEADERS, "supplierLedgerPaymentTable")
         self.payment_table.itemSelectionChanged.connect(self._sync_actions)
         self.detail_tabs.addTab(self.document_table, "Documentos")
@@ -539,6 +559,31 @@ class SupplierLedgerPage(QWidget):
             else "Solo un usuario con permiso de importación puede traer datos de femagfab."
         )
 
+        can_issue = can_issue_promissory_notes(self.user)
+        self.promissory_note_button.setEnabled(can_issue)
+        self.promissory_note_button.setToolTip(
+            "Emite un pagaré (anticipo) y abre el PDF para que lo firme el productor."
+            if can_issue
+            else "No tiene permiso para emitir pagarés a productores."
+        )
+
+        # Anular un pagaré emitido es lo mismo que anular un pago: mismo
+        # permiso. Solo se habilita con un pagaré nativo seleccionado.
+        note = self._selected_native_promissory_note()
+        self.annul_note_button.setEnabled(can_annul and note is not None)
+        if not can_annul:
+            self.annul_note_button.setToolTip(
+                "No tiene permiso para anular pagos a productores."
+            )
+        elif note is None:
+            self.annul_note_button.setToolTip(
+                "Seleccione un pagaré emitido en FEMAG Desktop en la pestaña Documentos."
+            )
+        else:
+            self.annul_note_button.setToolTip(
+                f"Anula el pagaré {note.source_code} por $ {format_money(note.amount)}."
+            )
+
         has_rows = bool(self._result.rows)
         self.export_excel_button.setEnabled(has_rows)
         self.export_pdf_button.setEnabled(has_rows)
@@ -652,6 +697,148 @@ class SupplierLedgerPage(QWidget):
             self, "Importación terminada", "\n".join(result.summary_lines())
         )
         return result
+
+    # ------------------------------------------------------------ pagarés
+    def _selected_native_promissory_note(self) -> SupplierDocument | None:
+        """El pagaré **nativo** seleccionado en la tabla de documentos.
+
+        Solo se pueden anular los pagarés que emitió FEMAG Desktop: los que
+        vienen del legacy se corrigen en el legacy.
+        """
+        rows = self.document_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        item = self.document_table.item(rows[0].row(), 0)
+        document_id = item.data(Qt.UserRole) if item else None
+        if document_id is None:
+            return None
+        document = SupplierDocument.get_or_none(SupplierDocument.id == document_id)
+        if document is None:
+            return None
+        if document.kind != SupplierDocument.KIND_PROMISSORY_NOTE:
+            return None
+        if not document.is_native or not document.is_active:
+            return None
+        return document
+
+    def _ask_note_annulment_reason(self, document: SupplierDocument) -> str | None:
+        reason, accepted = QInputDialog.getText(
+            self,
+            "Anular pagaré",
+            f"Motivo de la anulación del pagaré {document.source_code} "
+            f"por $ {format_money(document.amount)}:",
+        )
+        return reason if accepted else None
+
+    def annul_selected_promissory_note(self) -> SupplierDocument | None:
+        """Anula el pagaré emitido que está seleccionado."""
+        document = self._selected_native_promissory_note()
+        if document is None:
+            return None
+        if not can_annul_payments(self.user):
+            QMessageBox.warning(
+                self,
+                "Anular pagaré",
+                "No tiene permiso para anular pagos a productores.",
+            )
+            return None
+        reason = self._ask_note_annulment_reason(document)
+        if reason is None:
+            return None
+        try:
+            anulado = self._make_promissory_note_service().annull(
+                document, authorized_by=self.user, reason=reason
+            )
+        except (SupplierPromissoryNoteError, PermissionError) as exc:
+            QMessageBox.warning(self, "No se pudo anular el pagaré", str(exc))
+            return None
+        self.refresh()
+        return anulado
+
+    def _make_promissory_note_service(self) -> SupplierPromissoryNoteService:
+        return SupplierPromissoryNoteService(self.current_username)
+
+    def _make_promissory_note_dialog(self, suggested_number: str):
+        proveedores = list(
+            Supplier.select().where(Supplier.active == True).order_by(Supplier.name)  # noqa: E712
+        )
+        return SupplierPromissoryNoteDialog(
+            proveedores, suggested_number=suggested_number, parent=self
+        )
+
+    def emit_promissory_note(self):
+        """Emite un pagaré, lo registra en el libro y abre el PDF para imprimir."""
+        if not can_issue_promissory_notes(self.user):
+            QMessageBox.warning(
+                self,
+                "Emitir pagaré",
+                "No tiene permiso para emitir pagarés a productores.",
+            )
+            return None
+        servicio = self._make_promissory_note_service()
+        try:
+            sugerido = servicio.next_number().number
+        except SupplierPromissoryNoteError as exc:
+            QMessageBox.warning(self, "Emitir pagaré", str(exc))
+            return None
+
+        dialog = self._make_promissory_note_dialog(sugerido)
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+        try:
+            datos = dialog.values()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Emitir pagaré", str(exc))
+            return None
+
+        supplier = Supplier.get_or_none(Supplier.id == datos["supplier_id"])
+        if supplier is None:
+            QMessageBox.warning(self, "Emitir pagaré", "El productor no existe.")
+            return None
+
+        try:
+            pagare = servicio.issue(
+                supplier=supplier,
+                issued_at=datos["issued_at"],
+                amount=datos["amount"],
+                concept=datos["concept"],
+                number=datos["number"],
+            )
+        except (SupplierPromissoryNoteError, PermissionError) as exc:
+            QMessageBox.warning(self, "No se pudo emitir el pagaré", str(exc))
+            return None
+
+        pdf_path = self._print_promissory_note(pagare, supplier)
+        self.refresh()
+        if pdf_path:
+            QMessageBox.information(
+                self,
+                "Pagaré emitido",
+                f"Pagaré {pagare.source_code} por $ {format_money(pagare.amount)}.\n\n"
+                f"PDF: {pdf_path}",
+            )
+        return pagare
+
+    def _print_promissory_note(self, pagare, supplier) -> str | None:
+        """Genera el PDF del pagaré y lo abre para que el operador lo imprima."""
+        codigos = supplier.legacy_code_list
+        codigo = codigos[0] if codigos else None
+        nombre = supplier.name.strip().replace(" ", "_")
+        destino = PROMISSORY_NOTES_DIR / f"pagare_{pagare.source_code}_{nombre}.pdf"
+        try:
+            ruta = export_promissory_note_pdf(
+                pagare, supplier, str(destino), legacy_code=codigo
+            )
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "No se pudo imprimir el pagaré", f"No se pudo generar el PDF:\n{exc}"
+            )
+            return None
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ruta).resolve()))):
+            QMessageBox.information(
+                self, "Emitir pagaré", f"El PDF se generó correctamente en:\n{ruta}"
+            )
+        return ruta
 
     # ------------------------------------------------------------ exportar
     def _ask_destination(self, suffix: str, label: str) -> str | None:

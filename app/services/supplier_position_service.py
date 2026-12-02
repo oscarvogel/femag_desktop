@@ -27,6 +27,7 @@ from app.models.suppliers import (
     SupplierPayment,
     SupplierPaymentAllocation,
 )
+from app.services.supplier_ledger_service import SupplierLedgerService
 
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -135,7 +136,9 @@ class SupplierPositionService:
         return {row.document_id: _dec(row.total) for row in query}
 
     def documents(self, filters: SupplierPositionFilters) -> list[SupplierDocumentRow]:
-        query = SupplierDocument.select()
+        query = SupplierDocument.select().where(
+            SupplierDocument.status == SupplierDocument.STATUS_ACTIVE
+        )
         if filters.supplier_id is not None:
             query = query.where(SupplierDocument.supplier == filters.supplier_id)
         if filters.kind:
@@ -152,7 +155,9 @@ class SupplierPositionService:
         for document in documents:
             imported = _dec(document.balance)
             paid_amount = paid.get(document.id, ZERO)
-            pending = imported - paid_amount
+            # El pendiente sale del libro, no de una cuenta propia: asi la
+            # pantalla y el libro no pueden separarse (#1004).
+            pending = SupplierLedgerService.document_pending(document)
             if filters.only_with_balance and pending == ZERO:
                 continue
             rows.append(
