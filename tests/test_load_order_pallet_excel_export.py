@@ -98,6 +98,8 @@ def test_pallet_excel_matches_print_layout_and_keeps_mixed_pallet_cells_merged(d
     assert "Transporte Excel" in text_values
     assert "XLSX123" in text_values
     assert "Chofer Excel" in text_values
+    assert "CUIT del chofer:" in text_values
+    assert "-" in text_values
     assert any(value.startswith("Observaciones:") for value in text_values)
     assert any(value.startswith("Firma del encargado de carga:") for value in text_values)
 
@@ -138,3 +140,23 @@ def test_pallet_excel_matches_print_layout_and_keeps_mixed_pallet_cells_merged(d
     assert sheet.page_setup.orientation == "portrait"
     assert sheet.print_area
     assert AuditLog.select().where(AuditLog.action == "exportar_excel_pallets").count() == 1
+
+
+def test_pallet_excel_shows_driver_cuit_formatted(db, tmp_path):
+    from load_order_printing_cases import _order
+
+    from app.services.load_order_pallet_excel_export_service import LoadOrderPalletExcelExportService
+
+    order = _order()
+    target = LoadOrderPalletExcelExportService(current_user="excel").export(order, tmp_path)
+
+    sheet = load_workbook(target)["Orden de despacho"]
+    text_values = [
+        str(cell.value)
+        for row in sheet.iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+
+    assert "CUIT del chofer:" in text_values
+    assert "20-12345678-9" in text_values

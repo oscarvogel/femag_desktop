@@ -267,6 +267,7 @@ class LoadOrderPalletExcelExportService:
             ("Empresa de transporte:", order.carrier.name),
             ("Dominio del vehiculo:", order.truck.domain),
             ("Nombre del chofer:", order.driver.name),
+            ("CUIT del chofer:", printer._driver_cuit_text(order)),
             ("Dominio semi/acoplado:", printer._snapshot_trailer_domain(order)),
             ("TOTAL MERCADERIA:", printer._kg_text(printer._merchandise_kg_total(order))),
             ("Vehiculo limpio y apto:", "Si / No"),

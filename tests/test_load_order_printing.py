@@ -27,12 +27,37 @@ def test_print_service_exports_load_order_pdf_with_real_format_fields(db, tmp_pa
     assert "3. DATOS DEL TRANSPORTE" in text
     assert "Transporte Norte" in text
     assert "Juan Perez" in text
+    assert "CUIT del chofer:" in text
+    assert "20-12345678-9" in text
     assert "AB123CD" in text
     assert "TOTAL MERCADERIA:" in text
     assert "2.500 kg" in text
     assert "Imprimir con hoja resumen" in text
     assert "Firma del encargado de carga" in text
     assert AuditLog.select().where(AuditLog.action == "imprimir").count() == 1
+
+
+def test_print_service_shows_dash_when_driver_has_no_cuit(db, tmp_path):
+    from app.services.load_order_print_service import LoadOrderPrintService
+
+    order = _cases._order(driver_cuit=None)
+    pdf_path = LoadOrderPrintService(current_user="admin").export_pdf(order, tmp_path)
+    text = _cases._pdf_text(pdf_path)
+
+    assert "CUIT del chofer:" in text
+    assert text.split("CUIT del chofer:", 1)[1].lstrip().startswith("-")
+    assert "20-12345678-9" not in text
+
+
+def test_print_service_preserves_driver_cuit_with_hyphens(db, tmp_path):
+    from app.services.load_order_print_service import LoadOrderPrintService
+
+    order = _cases._order(driver_cuit="20-12345678-9")
+    pdf_path = LoadOrderPrintService(current_user="admin").export_pdf(order, tmp_path)
+    text = _cases._pdf_text(pdf_path)
+
+    assert "20-12345678-9" in text
+    assert "20-20-12345678-9" not in text
 
 
 def test_detail_rows_leave_client_lote_and_elab_cells_blank_for_depot_completion():

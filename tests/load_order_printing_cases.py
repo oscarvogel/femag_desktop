@@ -3,7 +3,7 @@ from pathlib import Path
 from pypdf import PdfReader
 
 
-def _order():
+def _order(driver_cuit="20123456789"):
     from app.models.masters import Carrier, Client, ClientAddress, Driver, PalletType, Product, Truck
     from app.services.load_order_service import LoadOrderService
 
@@ -16,7 +16,7 @@ def _order():
         address="Ruta 12",
     )
     carrier = Carrier.create(name="Transporte Norte")
-    driver = Driver.create(name="Juan Perez", carrier=carrier)
+    driver = Driver.create(name="Juan Perez", carrier=carrier, cuit=driver_cuit)
     truck = Truck.create(domain="AB123CD", carrier=carrier)
     product = Product.create(name="Fecula", unit="kg", peso_unitario_kg=2.5)
     pallet = PalletType.create(type="Comun", measure="1x1", weight=12.5)
