@@ -309,6 +309,48 @@ class SupplierCompensation(BaseModel):
         return self.status == self.STATUS_ACTIVE
 
 
+class SupplierDiscount(BaseModel):
+    """Retención sobre un ticket al pagar a un productor (#1006).
+
+    En el legacy es el movimiento que se llama ``Descuento aplicado``: al
+    pagar un ticket, la deuda baja con el efectivo **más** una retencion que
+    no sale de la caja. La planta no documenta que es la retencion (comision,
+    quita por calidad, ajuste): el modulo la registra como una retencion
+    generica **con su motivo**, y el nombre comercial lo define la planta.
+
+    A diferencia de la compensacion (#1005), la retencion **cambia el neto**:
+    la empresa se hace cargo de la quita.
+    """
+
+    STATUS_ACTIVE = "activo"
+    STATUS_ANNULLED = "anulado"
+    STATUSES = (STATUS_ACTIVE, STATUS_ANNULLED)
+
+    supplier = ForeignKeyField(Supplier, backref="discounts")
+    ticket = ForeignKeyField(SupplierDocument, backref="discounts")
+    amount = DecimalField(max_digits=14, decimal_places=2)
+    currency = CharField(max_length=8, default="ARS")
+    discount_date = DateField()
+    reason = CharField(max_length=120, null=True)
+    # El pago al que viene agregada la retencion, si viene con uno.
+    payment = ForeignKeyField(
+        SupplierPayment, backref="discounts", null=True, on_delete="SET NULL"
+    )
+    created_by = CharField(max_length=80)
+    status = CharField(max_length=16, default=STATUS_ACTIVE)
+    annulled_at = DateTimeField(null=True)
+    annulled_by = CharField(max_length=80, null=True)
+    annulment_reason = TextField(null=True)
+
+    class Meta:
+        table_name = "supplier_discount"
+        indexes = ((("supplier", "discount_date"), False),)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == self.STATUS_ACTIVE
+
+
 class SupplierAccountMovement(BaseModel):
     """Libro de movimientos de la cuenta corriente de proveedores (#940).
 
@@ -333,6 +375,10 @@ class SupplierAccountMovement(BaseModel):
     # opuesto (#1005). El neto del productor no cambia.
     TYPE_COMPENSATION = "compensation"
     TYPE_COMPENSATION_REVERSAL = "compensation_reversal"
+    # Retencion sobre un ticket al pagar (#1006): un solo movimiento, contra
+    # el ticket. La deuda de la empresa baja, pero no sale plata de la caja.
+    TYPE_DISCOUNT = "discount"
+    TYPE_DISCOUNT_REVERSAL = "discount_reversal"
     TYPES = (
         TYPE_OPENING_BALANCE,
         TYPE_PAYMENT,
@@ -340,6 +386,8 @@ class SupplierAccountMovement(BaseModel):
         TYPE_NOTE_ANNULMENT,
         TYPE_COMPENSATION,
         TYPE_COMPENSATION_REVERSAL,
+        TYPE_DISCOUNT,
+        TYPE_DISCOUNT_REVERSAL,
     )
 
     supplier = ForeignKeyField(Supplier, backref="account_movements")
@@ -351,6 +399,9 @@ class SupplierAccountMovement(BaseModel):
     )
     compensation = ForeignKeyField(
         SupplierCompensation, backref="account_movements", null=True
+    )
+    discount = ForeignKeyField(
+        SupplierDiscount, backref="account_movements", null=True
     )
     movement_type = CharField(max_length=32)
     amount = DecimalField(max_digits=14, decimal_places=2)

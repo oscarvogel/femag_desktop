@@ -40,6 +40,7 @@ from app.models.security import User
 from app.models.suppliers import (
     Supplier,
     SupplierCompensation,
+    SupplierDiscount,
     SupplierDocument,
     SupplierPayment,
 )
@@ -55,6 +56,7 @@ from app.services.supplier_femagfab_sync_service import (
 )
 from app.services.supplier_ledger_service import (
     AllocationRequest,
+    DiscountRequest,
     SupplierLedgerError,
     SupplierLedgerService,
     can_annul_payments,
@@ -180,6 +182,15 @@ class SupplierLedgerPage(QWidget):
         "Observación",
         "Registró",
     )
+    DISCOUNT_HEADERS = (
+        "Fecha",
+        "Ticket",
+        "Importe",
+        "Motivo",
+        "Estado",
+        "Pago",
+        "Registró",
+    )
 
     KIND_FILTERS = (
         ("Todos los documentos", None),
@@ -205,6 +216,7 @@ class SupplierLedgerPage(QWidget):
         self._all_documents: list[SupplierDocumentRow] = []
         self._payments: list[SupplierPayment] = []
         self._compensations: list[SupplierCompensation] = []
+        self._discounts: list[SupplierDiscount] = []
         self._build_ui()
         self.refresh()
 
@@ -343,11 +355,15 @@ class SupplierLedgerPage(QWidget):
         self.annul_compensation_button.clicked.connect(
             self.annul_selected_compensation
         )
+        self.annul_discount_button = QPushButton("Anular retención")
+        self.annul_discount_button.setObjectName("supplierLedgerAnnulDiscount")
+        self.annul_discount_button.clicked.connect(self.annul_selected_discount)
         detail_header.addWidget(self.register_button)
         detail_header.addWidget(self.annul_button)
         detail_header.addWidget(self.annul_note_button)
         detail_header.addWidget(self.compensate_button)
         detail_header.addWidget(self.annul_compensation_button)
+        detail_header.addWidget(self.annul_discount_button)
         detail_layout.addLayout(detail_header)
 
         self.detail_tabs = QTabWidget()
@@ -361,9 +377,14 @@ class SupplierLedgerPage(QWidget):
             self.COMPENSATION_HEADERS, "supplierLedgerCompensationTable"
         )
         self.compensation_table.itemSelectionChanged.connect(self._sync_actions)
+        self.discount_table = _table(
+            self.DISCOUNT_HEADERS, "supplierLedgerDiscountTable"
+        )
+        self.discount_table.itemSelectionChanged.connect(self._sync_actions)
         self.detail_tabs.addTab(self.document_table, "Documentos")
         self.detail_tabs.addTab(self.payment_table, "Pagos")
         self.detail_tabs.addTab(self.compensation_table, "Compensaciones")
+        self.detail_tabs.addTab(self.discount_table, "Retenciones")
         self.detail_tabs.currentChanged.connect(self._sync_actions)
         detail_layout.addWidget(self.detail_tabs, 1)
         splitter.addWidget(detail)
@@ -507,14 +528,17 @@ class SupplierLedgerPage(QWidget):
             self._documents = []
             self._payments = []
             self._compensations = []
+            self._discounts = []
         else:
             self.detail_title.setText(self._supplier_name(supplier_id))
             self._documents = [row for row in self._all_documents if row.supplier_id == supplier_id]
             self._payments = self.service.payments(supplier_id)
             self._compensations = self.service.compensations(supplier_id)
+            self._discounts = self.service.discounts(supplier_id)
         self._render_documents()
         self._render_payments()
         self._render_compensations()
+        self._render_discounts()
         self._sync_actions()
 
     def _render_documents(self) -> None:
@@ -555,6 +579,30 @@ class SupplierLedgerPage(QWidget):
         table.resizeColumnsToContents()
         table.setSortingEnabled(True)
         self.detail_tabs.setTabText(2, f"Compensaciones ({len(self._compensations)})")
+
+    def _render_discounts(self) -> None:
+        table = self.discount_table
+        table.setSortingEnabled(False)
+        table.setRowCount(len(self._discounts))
+        for row_index, retencion in enumerate(self._discounts):
+            fecha = QTableWidgetItem(_date_text(retencion.discount_date))
+            fecha.setData(Qt.UserRole, retencion.id)
+            table.setItem(row_index, 0, fecha)
+            table.setItem(row_index, 1, QTableWidgetItem(retencion.ticket.source_code))
+            table.setItem(row_index, 2, _money_item(Decimal(str(retencion.amount))))
+            table.setItem(row_index, 3, QTableWidgetItem(retencion.reason or ""))
+            estado = QTableWidgetItem("Activa" if retencion.is_active else "Anulada")
+            if not retencion.is_active:
+                estado.setForeground(QColor("#94a3b8"))
+                estado.setToolTip(retencion.annulment_reason or "")
+            table.setItem(row_index, 4, estado)
+            table.setItem(
+                row_index, 5, QTableWidgetItem(retencion.payment.number if retencion.payment_id else "")
+            )
+            table.setItem(row_index, 6, QTableWidgetItem(retencion.created_by))
+        table.resizeColumnsToContents()
+        table.setSortingEnabled(True)
+        self.detail_tabs.setTabText(3, f"Retenciones ({len(self._discounts)})")
 
     def _render_payments(self) -> None:
         table = self.payment_table
@@ -613,6 +661,23 @@ class SupplierLedgerPage(QWidget):
                 compensacion
                 for compensacion in self._compensations
                 if compensacion.id == compensation_id
+            ),
+            None,
+        )
+
+    def _selected_discount(self) -> SupplierDiscount | None:
+        rows = self.discount_table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        item = self.discount_table.item(rows[0].row(), 0)
+        discount_id = item.data(Qt.UserRole) if item else None
+        if discount_id is None:
+            return None
+        return next(
+            (
+                retencion
+                for retencion in self._discounts
+                if retencion.id == discount_id
             ),
             None,
         )
@@ -705,6 +770,23 @@ class SupplierLedgerPage(QWidget):
                 "Anula la compensacion y devuelve el pendiente a los dos documentos."
             )
 
+        retencion = self._selected_discount()
+        self.annul_discount_button.setEnabled(
+            can_annul and retencion is not None and retencion.is_active
+        )
+        if not can_annul:
+            self.annul_discount_button.setToolTip(
+                "No tiene permiso para anular pagos a productores."
+            )
+        elif retencion is None:
+            self.annul_discount_button.setToolTip(
+                "Seleccione una retencion activa en la pestana Retenciones."
+            )
+        else:
+            self.annul_discount_button.setToolTip(
+                "Anula la retencion y devuelve el pendiente del ticket."
+            )
+
         has_rows = bool(self._result.rows)
         self.export_excel_button.setEnabled(has_rows)
         self.export_pdf_button.setEnabled(has_rows)
@@ -724,6 +806,7 @@ class SupplierLedgerPage(QWidget):
         dialog = self._make_payment_dialog(supplier.name, tickets)
         while dialog.exec_() == QDialog.Accepted:
             allocations = dialog.allocations()
+            discounts = dialog.discounts()
             try:
                 payment = self._ledger().register_payment(
                     supplier=supplier,
@@ -740,15 +823,28 @@ class SupplierLedgerPage(QWidget):
                     reference=dialog.reference(),
                     observations=dialog.observations(),
                     idempotency_key=dialog.idempotency_key,
+                    discounts=[
+                        DiscountRequest(
+                            document=SupplierDocument.get_by_id(row.document_id),
+                            amount=amount,
+                            reason=reason,
+                        )
+                        for row, amount, reason in discounts
+                    ],
                 )
             except (SupplierLedgerError, PermissionError) as exc:
                 QMessageBox.warning(self, "No se pudo registrar el pago", str(exc))
                 continue
-            QMessageBox.information(
-                self,
-                "Pago registrado",
-                f"Se registró el pago {payment.number} por $ {format_money(payment.amount)}.",
+            mensaje = (
+                f"Se registró el pago {payment.number} por "
+                f"$ {format_money(payment.amount)}."
             )
+            if discounts:
+                mensaje += (
+                    f"\n\nRetenciones: $ {format_money(dialog.total_discounts())} "
+                    "que no salen de la caja."
+                )
+            QMessageBox.information(self, "Pago registrado", mensaje)
             self.refresh()
             self.detail_tabs.setCurrentIndex(1)
             return payment
@@ -875,6 +971,42 @@ class SupplierLedgerPage(QWidget):
             return None
         self.refresh()
         return anulado
+
+    def _ask_discount_annulment_reason(self, retencion) -> str | None:
+        reason, accepted = QInputDialog.getText(
+            self,
+            "Anular retención",
+            f"Motivo de la anulación de la retención de "
+            f"$ {format_money(retencion.amount)} sobre el ticket "
+            f"{retencion.ticket.source_code}:",
+        )
+        return reason if accepted else None
+
+    def annul_selected_discount(self) -> SupplierDiscount | None:
+        """Anula la retencion seleccionada: el pendiente del ticket vuelve."""
+        retencion = self._selected_discount()
+        if retencion is None or not retencion.is_active:
+            return None
+        if not can_annul_payments(self.user):
+            QMessageBox.warning(
+                self,
+                "Anular retención",
+                "No tiene permiso para anular pagos a productores.",
+            )
+            return None
+        reason = self._ask_discount_annulment_reason(retencion)
+        if reason is None:
+            return None
+        try:
+            anulada = self._ledger().annul_discount(
+                retencion, authorized_by=self.user, reason=reason
+            )
+        except (SupplierLedgerError, PermissionError) as exc:
+            QMessageBox.warning(self, "No se pudo anular la retención", str(exc))
+            return None
+        self.refresh()
+        self.detail_tabs.setCurrentIndex(3)
+        return anulada
 
     # -------------------------------------------------------- compensacion
     def compensate_promissory_note(self) -> SupplierCompensation | None:
