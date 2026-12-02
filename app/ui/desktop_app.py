@@ -110,6 +110,7 @@ from app.ui.supplier_master import build_supplier_master_page
 from app.ui.manual_budget_dialog import ManualBudgetDialog
 from app.ui.collection_due_report import CollectionDueReportDialog
 from app.ui.branding import femag_icon, load_brand_pixmap
+from app.ui.ui_assets import ui_asset_url
 from app.ui.theme import (
     Theme,
     apply_dark_overrides,
@@ -6169,6 +6170,18 @@ QSpinBox::down-button, QDoubleSpinBox::down-button {
     border-bottom-right-radius: 6px;
     background: #f8fafc;
 }
+/* Sin estas reglas el boton queda como un bloque vacio: el subcontrol existe
+   pero no tiene glifo. Las URLs se resuelven en styles_for(). */
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url(__FEMAG_CHEVRON_UP__);
+    width: 12px;
+    height: 8px;
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url(__FEMAG_CHEVRON_DOWN__);
+    width: 12px;
+    height: 8px;
+}
 QComboBox, QDateEdit {
     background: #ffffff;
     color: #172033;
@@ -6190,7 +6203,7 @@ QComboBox::drop-down, QDateEdit::drop-down {
     background: #f8fafc;
 }
 QComboBox::down-arrow, QDateEdit::down-arrow {
-    image: url(app/ui/assets/chevron-down.svg);
+    image: url(__FEMAG_COMBO_CHEVRON__);
     width: 12px;
     height: 8px;
 }
@@ -6215,10 +6228,39 @@ QProgressBar::chunk { background: #1473e6; border-radius: 5px; }
 """
 
 
+#: Tokens del QSS base que se reemplazan por la URL real del asset.
+#:
+#: El QSS se escribe una sola vez y las imagenes se resuelven al construir el
+#: stylesheet: en la app instalada la ruta relativa no existe (el entrypoint
+#: cambia el directorio de trabajo) y el tema oscuro necesita su propia variante
+#: del chevron para que se vea sobre el fondo oscuro.
+_ASSET_URL_TOKENS = {
+    "__FEMAG_CHEVRON_UP__": "chevron-up.svg",
+    "__FEMAG_CHEVRON_DOWN__": "chevron-down.svg",
+    "__FEMAG_COMBO_CHEVRON__": "chevron-down.svg",
+}
+
+_DARK_ASSET_VARIANTS = {
+    "chevron-up.svg": "chevron-up-dark.svg",
+    "chevron-down.svg": "chevron-down-dark.svg",
+}
+
+
+def _resolve_asset_urls(qss: str, theme: Theme) -> str:
+    """Reemplaza los tokens de assets por la URL absoluta del archivo."""
+    for token, name in _ASSET_URL_TOKENS.items():
+        if theme is Theme.DARK:
+            name = _DARK_ASSET_VARIANTS.get(name, name)
+        qss = qss.replace(token, ui_asset_url(name))
+    return qss
+
+
 def styles_for(theme: Theme) -> str:
     """Base de estilos del tema pedido.
 
     ``STYLES`` queda como esta para no romper a los llamadores actuales; el tema
     oscuro es el mismo texto con la paleta invertida (``theme.DARK_OVERRIDES``).
+    Las URLs de las imagenes se resuelven aca, contra la ruta real del asset.
     """
-    return STYLES if theme is Theme.LIGHT else apply_dark_overrides(STYLES)
+    qss = STYLES if theme is Theme.LIGHT else apply_dark_overrides(STYLES)
+    return _resolve_asset_urls(qss, theme)

@@ -10,7 +10,7 @@ hiddenimports += collect_submodules("reportlab.graphics.barcode")
 hiddenimports += collect_submodules("truststore")
 datas = collect_data_files("pyqt5libs")
 datas += collect_data_files("reportlab")
-datas += [("../app/ui/assets/branding", "app/ui/assets/branding")]
+datas += [("../app/ui/assets", "app/ui/assets")]
 
 # La precarga con IA (#913) puede leer PDFs y usa pypdfium2 desde el escritorio.
 pdfium_datas, pdfium_binaries, pdfium_hidden = collect_all("pypdfium2")

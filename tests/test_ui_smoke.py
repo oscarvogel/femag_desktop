@@ -271,13 +271,48 @@ def test_app_smoke_command_runs():
 
 def test_global_styles_include_polished_combo_controls():
     from app.ui.desktop_app import STYLES
+    from app.ui.theme import Theme, stylesheet_for
 
     assert "QComboBox" in STYLES
     assert "QComboBox::drop-down" in STYLES
     assert "QComboBox::drop-down:hover" in STYLES
-    assert "chevron-down.svg" in STYLES
     assert "QComboBox QAbstractItemView" in STYLES
     assert "QDateEdit" in STYLES
+
+    qss = stylesheet_for(Theme.LIGHT)
+    assert "chevron-down.svg" in qss
+    # La ruta relativa no resuelve en la app instalada (el entrypoint cambia el
+    # directorio de trabajo), asi que el asset se referencia por ruta absoluta.
+    assert "url(app/ui/assets/" not in qss
+
+
+def test_global_styles_draw_spinbox_arrows():
+    """Las flechas del spinbox tienen glifo: sin ::up-arrow el boton queda vacio."""
+    from app.ui.desktop_app import STYLES
+    from app.ui.theme import Theme, stylesheet_for
+
+    assert "QSpinBox::up-arrow" in STYLES
+    assert "QSpinBox::down-arrow" in STYLES
+    assert "QDoubleSpinBox::up-arrow" in STYLES
+    assert "QDoubleSpinBox::down-arrow" in STYLES
+
+    for theme, suffix in ((Theme.LIGHT, ""), (Theme.DARK, "-dark")):
+        qss = stylesheet_for(theme)
+        assert f"chevron-up{suffix}.svg" in qss
+        assert f"chevron-down{suffix}.svg" in qss
+        assert "__FEMAG_" not in qss
+
+
+def test_spinbox_arrow_assets_exist():
+    from app.ui.ui_assets import ui_asset_path
+
+    for name in (
+        "chevron-up.svg",
+        "chevron-down.svg",
+        "chevron-up-dark.svg",
+        "chevron-down-dark.svg",
+    ):
+        assert ui_asset_path(name).exists(), name
 
 
 def test_global_styles_include_polished_form_controls():

@@ -1,20 +1,18 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon, QPixmap
+
+from app.ui.ui_assets import ui_asset_path
 
 
 BRANDING_DIR = Path("app") / "ui" / "assets" / "branding"
 
 
 def branding_asset_path(name: str) -> Path:
-    bundle_root = getattr(sys, "_MEIPASS", None)
-    if bundle_root:
-        return Path(bundle_root) / BRANDING_DIR / name
-    return Path(__file__).resolve().parent / "assets" / "branding" / name
+    return ui_asset_path(f"branding/{name}")
 
 
 def load_brand_pixmap(name: str, *, width: int, height: int) -> QPixmap:
