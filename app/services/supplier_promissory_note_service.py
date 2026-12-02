@@ -361,6 +361,23 @@ class SupplierPromissoryNoteService:
                     f"El pagaré {document.source_code} tiene pagos encima: no se "
                     "puede anular."
                 )
+            # Una compensacion consume el pagaré contra un ticket (#1005):
+            # anular el pagaré dejaria el ticket con un descuento que ya no
+            # tiene respaldo.
+            from app.models.suppliers import SupplierCompensation
+
+            if (
+                SupplierCompensation.select()
+                .where(
+                    SupplierCompensation.promissory_note == document,
+                    SupplierCompensation.status == SupplierCompensation.STATUS_ACTIVE,
+                )
+                .exists()
+            ):
+                raise SupplierPromissoryNoteError(
+                    f"El pagaré {document.source_code} tiene una compensacion "
+                    "activa: primero hay que anular la compensacion."
+                )
             originales = list(
                 SupplierAccountMovement.select()
                 .where(
