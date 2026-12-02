@@ -9,7 +9,7 @@ from app.models.load_orders import (
     LoadOrder,
     LoadOrderProduct,
 )
-from app.models.masters import Client, Product, Salesperson
+from app.models.masters import Client, ClientAddress, Product, Salesperson
 
 
 class Budget(BaseModel):
@@ -33,9 +33,20 @@ class Budget(BaseModel):
         null=True,
         on_delete="SET NULL",
     )
+    # Lugar de entrega del presupuesto de orden (#1009). Un cliente con varias
+    # direcciones en la misma orden tiene un presupuesto por direccion. Se
+    # guarda la direccion y no el destino porque editar la orden borra y
+    # recrea los destinos; la direccion es estable. NULL en los manuales y en
+    # los presupuestos heredados que agrupan todos los destinos del cliente.
+    delivery_address = ForeignKeyField(
+        ClientAddress,
+        backref="budgets",
+        null=True,
+        on_delete="SET NULL",
+    )
     origin = CharField()
     # Momento de facturación. Una orden puede emitir un presupuesto por
-    # cliente para cada parte, y el índice único de abajo los distingue.
+    # destino para cada parte, y el índice único de abajo los distingue.
     timing = CharField(default=TIMING_IMMEDIATE)
     issue_date = DateField(default=date.today)
     status = CharField(default=STATUS_ACTIVE)
@@ -61,7 +72,9 @@ class Budget(BaseModel):
         return "Facturado ahora" if self.timing == self.TIMING_IMMEDIATE else "A facturar después"
 
     class Meta:
-        indexes = ((("load_order", "client", "origin", "timing"), True),)
+        indexes = (
+            (("load_order", "client", "delivery_address", "origin", "timing"), True),
+        )
 
 
 class BudgetItem(BaseModel):

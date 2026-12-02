@@ -20,9 +20,11 @@ def test_issue_73_integral_demo_runs_full_documental_flow(db, tmp_path):
     assert first["status"] == "Anulada"
     assert first["destinations"] == 3
     assert first["products"] == 4
-    assert first["ledger_originals"] == 2
-    assert first["ledger_reversals"] == 2
-    assert first["ledger_total"] == 4
+    # #1009: un movimiento por presupuesto; Cliente Norte tiene dos lugares de
+    # entrega en la demo, asi que son 3 originales y 3 reversos.
+    assert first["ledger_originals"] == 3
+    assert first["ledger_reversals"] == 3
+    assert first["ledger_total"] == 6
     assert first["truck"] == "I730ABC"
 
     for key in ("order_pdf", "regenerated_pdf", "readme"):
@@ -48,7 +50,7 @@ def test_issue_73_integral_demo_runs_full_documental_flow(db, tmp_path):
 
     movements = ClientAccountMovement.select().where(ClientAccountMovement.load_order == first["order"])
     original_refs = {movement.source_ref for movement in movements if not movement.is_reversal}
-    assert len(original_refs) == 2
+    assert len(original_refs) == 3
     assert all(ref.startswith("Budget:") for ref in original_refs)
     assert {movement.source_ref for movement in movements if movement.is_reversal} == original_refs
     assert {movement.amount for movement in movements} == {0}

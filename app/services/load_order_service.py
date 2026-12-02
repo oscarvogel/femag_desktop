@@ -1388,16 +1388,20 @@ class LoadOrderService:
     def _annul_budgets_for_removed_clients(
         self, order: LoadOrder, destinations: list[dict]
     ) -> None:
-        """Anula los presupuestos de los clientes que se quitaron de la orden.
+        """Anula los presupuestos de los destinos que se quitaron de la orden.
 
         Editar una orden reemplaza destinos y renglones, pero los presupuestos
-        ya impresos son documentos: no se borran. Si su cliente ya no está en
-        la orden, el documento no puede quedar activo ni cobrarse. Se anula con
+        ya impresos son documentos: no se borran. Si su cliente, o su lugar de
+        entrega, ya no está en la orden, el documento no puede quedar activo ni
+        cobrarse. Se anula con
         trazabilidad, igual que una parte que se quedó sin mercadería.
         """
         from app.models.budgets import Budget, BudgetItem
 
         client_ids = {item["client"].id for item in destinations}
+        destination_keys = {
+            (item["client"].id, item["delivery_address"].id) for item in destinations
+        }
         presupuestos = list(
             Budget.select().where(
                 (Budget.load_order == order)
@@ -1406,7 +1410,12 @@ class LoadOrderService:
             )
         )
         for budget in presupuestos:
-            if budget.client_id in client_ids:
+            # Un presupuesto con lugar de entrega (#1009) sigue vivo solo si ese
+            # destino sigue en la orden; uno heredado, mientras siga el cliente.
+            if budget.client_id in client_ids and (
+                budget.delivery_address_id is None
+                or (budget.client_id, budget.delivery_address_id) in destination_keys
+            ):
                 continue
             BudgetItem.delete().where(BudgetItem.budget == budget).execute()
             budget.status = Budget.STATUS_ANNULLED
@@ -1423,12 +1432,13 @@ class LoadOrderService:
                 new_value={
                     "budget_number": budget.budget_number,
                     "client_id": budget.client_id,
+                    "delivery_address_id": budget.delivery_address_id,
                     "load_order_id": order.id,
                     "status": budget.status,
                     "total_amount": budget.total_amount,
                 },
                 observation=(
-                    f"El cliente se quitó de la OC-{order.order_number:06d}: "
+                    f"El destino se quitó de la OC-{order.order_number:06d}: "
                     "el presupuesto queda anulado."
                 ),
             )

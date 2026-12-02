@@ -6,7 +6,7 @@ from app.models.load_orders import BILLING_TIMINGS
 from app.models.load_orders import LoadOrder, LoadOrderBudgetStatus
 from app.models.masters import Client
 from app.services.audit_service import AuditService
-from app.services.budget_service import BudgetService
+from app.services.budget_service import ANY_ADDRESS, BudgetService
 from app.services.money import money_to_float, totals_from_persisted_items
 
 
@@ -60,28 +60,37 @@ class AccountLedgerService:
     def generate_for_load_order(self, order: LoadOrder) -> list[ClientAccountMovement]:
         order = LoadOrder.get_by_id(order.id)
         movements = []
-        for client in self._clients_for_order(order):
+        for client, address in self.budget_service.billing_targets(order):
             for timing in BILLING_TIMINGS:
-                movement = self._movement_for_client_timing(order, client, timing)
+                movement = self._movement_for_client_timing(
+                    order, client, timing, delivery_address=address
+                )
                 if movement is not None:
                     movements.append(movement)
         return movements
 
     def _movement_for_client_timing(
-        self, order: LoadOrder, client: Client, timing: str
+        self,
+        order: LoadOrder,
+        client: Client,
+        timing: str,
+        *,
+        delivery_address=ANY_ADDRESS,
     ) -> ClientAccountMovement | None:
         """Registra el movimiento de una parte de facturacion, o nada si no hay.
 
-        La parte que se factura hoy vence al contado; la que queda pendiente
-        vence con el plazo de pago del cliente. Si esa parte no tiene
-        mercaderia no se genera nada, y por lo tanto tampoco un movimiento.
+        Hay un movimiento por presupuesto: un cliente con varios lugares de
+        entrega en la orden tiene un movimiento por cada uno (#1009). La parte
+        que se factura hoy vence al contado; la que queda pendiente vence con el
+        plazo de pago del cliente. Si esa parte no tiene mercaderia no se genera
+        nada, y por lo tanto tampoco un movimiento.
         """
         budget = self.budget_service.ensure_for_load_order_client(
-            order, client, timing=timing
+            order, client, timing=timing, delivery_address=delivery_address
         )
         if budget is None:
             return None
-        totals = self._load_order_totals_for_client(order, client, timing)
+        totals = self._load_order_totals_for_budget(order, budget)
         movement_date = order.date
         immediate = timing == Budget.TIMING_IMMEDIATE
         plazo = max(int(client.dias_plazo_pago or 0), 0)
@@ -98,13 +107,11 @@ class AccountLedgerService:
             if immediate
             else ClientAccountMovement.TYPE_LOAD_ORDER_DEFERRED
         )
-        movement, created = ClientAccountMovement.get_or_create(
-            load_order=order,
-            client=client,
-            movement_type=movement_type,
-            is_reversal=False,
-            defaults={
-                "budget": budget,
+        movement, created = self._get_or_create_movement(
+            order,
+            budget,
+            movement_type,
+            {
                 "amount": self.DOCUMENTAL_AMOUNT,
                 "net_amount": totals["neto_subtotal"],
                 "discount_amount": totals["descuento_importe"],
@@ -114,8 +121,6 @@ class AccountLedgerService:
                 "movement_date": movement_date,
                 "due_date": due_date,
                 "description": self._description(order, budget, totals),
-                "source_ref": f"Budget:{budget.id}",
-                "reference": budget.display_number,
                 "created_by": self.current_user,
             },
         )
@@ -178,13 +183,11 @@ class AccountLedgerService:
             if immediate
             else ClientAccountMovement.TYPE_LOAD_ORDER_DEFERRED
         )
-        movement, created = ClientAccountMovement.get_or_create(
-            load_order=order,
-            client=client,
-            movement_type=movement_type,
-            is_reversal=False,
-            defaults={
-                "budget": budget,
+        movement, created = self._get_or_create_movement(
+            order,
+            budget,
+            movement_type,
+            {
                 "amount": self.DOCUMENTAL_AMOUNT,
                 "net_amount": totales["neto_subtotal"],
                 "discount_amount": totales["descuento_importe"],
@@ -194,8 +197,6 @@ class AccountLedgerService:
                 "movement_date": movement_date,
                 "due_date": due_date,
                 "description": self._description(order, budget, totales),
-                "source_ref": f"Budget:{budget.id}",
-                "reference": budget.display_number,
                 "created_by": self.current_user,
             },
         )
@@ -251,12 +252,61 @@ class AccountLedgerService:
                 self._record("revertir", reversal)
         return reversals
 
-    def _load_order_totals_for_client(
+    def _get_or_create_movement(
         self,
         order: LoadOrder,
-        client: Client,
-        timing: str = Budget.TIMING_IMMEDIATE,
-    ) -> dict:
+        budget: Budget,
+        movement_type: str,
+        defaults: dict,
+    ) -> tuple[ClientAccountMovement, bool]:
+        """Movimiento original del presupuesto; lo crea si no existe.
+
+        Se busca por el presupuesto, que es la clave del indice unico
+        (``source_ref``): un cliente con varios lugares de entrega tiene un
+        movimiento por cada presupuesto (#1009). Los movimientos viejos se
+        grabaron con ``source_ref = LoadOrder:<id>`` y a veces sin presupuesto;
+        se reconocen por orden, cliente y tipo para no duplicarlos.
+        """
+        source_ref = f"Budget:{budget.id}"
+        base = (
+            (ClientAccountMovement.client == budget.client_id)
+            & (ClientAccountMovement.movement_type == movement_type)
+            & (ClientAccountMovement.is_reversal == False)  # noqa: E712
+        )
+        movement = ClientAccountMovement.get_or_none(
+            base & (ClientAccountMovement.source_ref == source_ref)
+        )
+        if movement is not None:
+            return movement, False
+        legacy = list(
+            ClientAccountMovement.select()
+            .where(
+                base
+                & (ClientAccountMovement.load_order == order)
+                & (
+                    (ClientAccountMovement.budget == budget)
+                    | (ClientAccountMovement.budget.is_null(True))
+                )
+            )
+            .order_by(ClientAccountMovement.id)
+        )
+        if legacy:
+            # El que ya apunta a este presupuesto gana sobre uno sin presupuesto.
+            legacy.sort(key=lambda movement: movement.budget_id is None)
+            return legacy[0], False
+        movement = ClientAccountMovement.create(
+            load_order=order,
+            client=budget.client,
+            movement_type=movement_type,
+            is_reversal=False,
+            budget=budget,
+            source_ref=source_ref,
+            reference=budget.display_number,
+            **defaults,
+        )
+        return movement, True
+
+    def _load_order_totals_for_budget(self, order: LoadOrder, budget: Budget) -> dict:
         """Totales del renglón tomados del presupuesto ya emitido.
 
         Antes se recalculaban con un ``SUM`` en SQL sobre los renglones de la
@@ -265,13 +315,13 @@ class AccountLedgerService:
         cuenta corriente usa el presupuesto como única fuente, de modo que lo
         cobrado sea exactamente lo impreso.
         """
-        budget = self.budget_service.ensure_for_load_order_client(
-            order, client, timing=timing
-        )
-        items = list(budget.items) if budget is not None else []
+        items = list(budget.items)
         if not items:
             totals = self.budget_service.totals_for_order_rows(
-                order, client, timing=timing
+                order,
+                budget.client,
+                timing=budget.timing,
+                delivery_address=budget.delivery_address,
             )
         else:
             totals = totals_from_persisted_items(items)

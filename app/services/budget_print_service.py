@@ -1,8 +1,9 @@
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
@@ -218,6 +219,11 @@ class BudgetPrintService:
             ["Cliente", client.name],
             ["CUIT", client.cuit or "-"],
         ]
+        delivery = self._delivery_address_text(budget)
+        if delivery:
+            # Un cliente con varias direcciones en la orden tiene un presupuesto
+            # por cada una (#1009): sin esta fila no se distinguen entre sí.
+            rows.append(["Lugar de entrega", Paragraph(delivery, self._cell_style())])
         table = Table(rows, colWidths=[30 * mm, 148 * mm])
         table.setStyle(
             TableStyle(
@@ -231,6 +237,23 @@ class BudgetPrintService:
             )
         )
         return table
+
+    @staticmethod
+    def _delivery_address_text(budget: Budget) -> str:
+        address = budget.delivery_address
+        if address is None:
+            return ""
+        street = (address.address or "").strip()
+        locality = " - ".join(
+            part
+            for part in ((address.city or "").strip(), (address.province or "").strip())
+            if part
+        )
+        return escape(", ".join(part for part in (street, locality) if part))
+
+    @staticmethod
+    def _cell_style() -> ParagraphStyle:
+        return ParagraphStyle("budgetCell", fontName="Helvetica", fontSize=9, leading=11)
 
     def _items_table(self, budget: Budget) -> Table:
         rows = [["Producto", "Cantidad", "Unidad", "P. unitario", "Desc.", "IVA", "Total"]]
