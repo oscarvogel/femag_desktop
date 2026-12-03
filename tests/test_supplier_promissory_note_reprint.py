@@ -174,8 +174,10 @@ def test_el_boton_reimprime_un_pagare_nativo_y_audita(
     path = page.reprint_selected_promissory_note()
 
     assert path is not None and path.exists()
+    assert path.name.endswith("_a4.pdf")
     text = _pdf_text(path)
     assert "REIMPRESIÓN" in text
+    assert "CORTAR" in text
     assert "ANULADO" not in text
     audit = AuditLog.get(
         AuditLog.action == "reimprimir_pagare_proveedor",
@@ -183,46 +185,6 @@ def test_el_boton_reimprime_un_pagare_nativo_y_audita(
     )
     assert audit.new_value["number"] == "0636"
     assert audit.new_value["status"] == "activo"
-    assert audit.new_value["mode"] == "a5"
-    page.close()
-
-
-def test_el_boton_imprime_un_pagare_en_a4(db, tmp_path, monkeypatch):
-    from app.models.audit import AuditLog
-    from app.services.permission_service import PermissionService
-    from app.ui import supplier_ledger
-
-    _app()
-    PermissionService().seed_defaults()
-    admin = _user("admin_a4", "Administrador")
-    supplier = _supplier()
-    pagare = _pagare(supplier)
-    monkeypatch.setattr(supplier_ledger, "PROMISSORY_NOTES_DIR", tmp_path)
-    monkeypatch.setattr(
-        supplier_ledger.QDesktopServices,
-        "openUrl",
-        staticmethod(lambda url: True),
-    )
-
-    page = supplier_ledger.SupplierLedgerPage(
-        user=admin, current_username=admin.username
-    )
-    page.refresh()
-    page._select_supplier(supplier.id)
-    _select_document(page, pagare.id)
-    assert page.print_a4_button.isEnabled()
-
-    path = page.print_selected_promissory_note_a4_one_up()
-
-    assert path is not None and path.exists()
-    assert path.name.endswith("_a4.pdf")
-    text = _pdf_text(path)
-    assert text.count("0636") >= 1
-    assert "CORTAR" in text
-    audit = AuditLog.get(
-        AuditLog.action == "reimprimir_pagare_proveedor",
-        AuditLog.record_ref == f"SupplierDocument:{pagare.id}",
-    )
     assert audit.new_value["mode"] == "a4"
     page.close()
 

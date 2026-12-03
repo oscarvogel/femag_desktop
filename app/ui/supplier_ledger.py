@@ -361,14 +361,9 @@ class SupplierLedgerPage(QWidget):
         self.annul_note_button = QPushButton("Anular pagaré")
         self.annul_note_button.setObjectName("supplierLedgerAnnulPromissoryNote")
         self.annul_note_button.clicked.connect(self.annul_selected_promissory_note)
-        self.reprint_note_button = QPushButton("Reimprimir pagaré")
+        self.reprint_note_button = QPushButton("Reimprimir")
         self.reprint_note_button.setObjectName("supplierLedgerReprintPromissoryNote")
         self.reprint_note_button.clicked.connect(self.reprint_selected_promissory_note)
-        self.print_a4_button = QPushButton("Imprimir en A4")
-        self.print_a4_button.setObjectName("supplierLedgerPrintPromissoryNoteA4")
-        self.print_a4_button.clicked.connect(
-            self.print_selected_promissory_note_a4_one_up
-        )
         self.compensate_button = QPushButton("Compensar")
         self.compensate_button.setObjectName("supplierLedgerCompensate")
         self.compensate_button.clicked.connect(self.compensate_promissory_note)
@@ -409,7 +404,6 @@ class SupplierLedgerPage(QWidget):
         documents_actions = QHBoxLayout()
         documents_actions.addStretch(1)
         documents_actions.addWidget(self.reprint_note_button)
-        documents_actions.addWidget(self.print_a4_button)
         documents_layout.addLayout(documents_actions)
         documents_layout.addWidget(self.document_table, 1)
 
@@ -814,22 +808,7 @@ class SupplierLedgerPage(QWidget):
             )
         else:
             self.reprint_note_button.setToolTip(
-                f"Reimprime el pagaré {reprint_note.source_code} "
-                "con la marca REIMPRESIÓN."
-            )
-
-        self.print_a4_button.setEnabled(can_reprint and reprint_note is not None)
-        if not can_reprint:
-            self.print_a4_button.setToolTip(
-                "No tiene permiso para imprimir pagarés."
-            )
-        elif reprint_note is None:
-            self.print_a4_button.setToolTip(
-                "Seleccione un pagaré emitido en FEMAG Desktop en la pestaña Documentos."
-            )
-        else:
-            self.print_a4_button.setToolTip(
-                f"Imprime el pagaré {reprint_note.source_code} en la mitad "
+                f"Reimprime el pagaré {reprint_note.source_code} en la mitad "
                 "superior de una hoja A4; se corta por la línea."
             )
 
@@ -1110,25 +1089,8 @@ class SupplierLedgerPage(QWidget):
         if not can_reprint_promissory_notes(self.user):
             QMessageBox.warning(
                 self,
-                "Reimprimir pagaré",
+                "Reimprimir",
                 "No tiene permiso para reimprimir pagarés.",
-            )
-            return None
-        ruta = self._print_promissory_note(
-            document, document.supplier, reprint=True
-        )
-        return Path(ruta) if ruta else None
-
-    def print_selected_promissory_note_a4_one_up(self) -> Path | None:
-        """Un pagaré A5 en la mitad superior de una hoja A4, para cortar."""
-        document = self._selected_native_promissory_note()
-        if document is None:
-            return None
-        if not can_reprint_promissory_notes(self.user):
-            QMessageBox.warning(
-                self,
-                "Imprimir en A4",
-                "No tiene permiso para imprimir pagarés.",
             )
             return None
         ruta = self._print_promissory_note(
@@ -1382,7 +1344,7 @@ class SupplierLedgerPage(QWidget):
             )
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ruta).resolve()))):
             titulo = (
-                "Imprimir en A4"
+                "Reimprimir"
                 if a4_one_up
                 else ("Reimprimir pagaré" if reprint else "Emitir pagaré")
             )
