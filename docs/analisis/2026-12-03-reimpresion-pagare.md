@@ -22,8 +22,11 @@ trababa la impresora, no había forma de sacar otra copia desde la pantalla.
 - El generador de PDF también soporta la marca **ANULADO** para un pagaré
   anulado. La grilla actual muestra solo documentos activos, así que la
   reimpresión desde la pantalla se limita a pagarés activos.
-- Queda auditoría `reimprimir_pagare_proveedor` con número, estado, productor y
-  ruta del archivo.
+- Opción **«Imprimir 2 en A4»** para impresoras que solo tienen A4: genera una
+  hoja A4 vertical con **dos pagarés A5 apaisados** y una línea **CORTAR** en
+  el medio. Se imprime en A4 y se corta por la mitad.
+- Queda auditoría `reimprimir_pagare_proveedor` con número, estado, productor,
+  ruta y modo (`a5` o `a4_2up`).
 - Los pagarés importados del legacy quedan fuera de alcance: el formato
   original vive en el legacy y los archivos históricos están corruptos.
 
@@ -33,8 +36,9 @@ trababa la impresora, no había forma de sacar otra copia desde la pantalla.
 2. Ir a **Producción → Cuenta corriente productores → Consultar**.
 3. Elegir **COOP DEMO**.
 4. En **Documentos**, seleccionar el pagaré **0900**.
-5. Usar **Reimprimir pagaré**.
-6. El PDF se abre con la leyenda de reimpresión.
+5. Usar **Reimprimir pagaré** para el PDF A5 apaisado.
+6. Si la impresora solo tiene A4, usar **Imprimir 2 en A4**: imprime una hoja
+   A4 vertical con dos pagarés A5 y una línea **CORTAR**; se corta por el medio.
 
 El pagaré demo 0900 se carga con el seed de productores (#1021).
 
@@ -42,18 +46,23 @@ El pagaré demo 0900 se carga con el seed de productores (#1021).
 
 - `docs/analisis/pagare_reimpresion/pagare_0900_reimpresion.pdf`
 - `docs/analisis/pagare_reimpresion/pagare_0900_reimpresion.png`
+- `docs/analisis/pagare_reimpresion/pagare_0900_a4_2up.pdf`
+- `docs/analisis/pagare_reimpresion/pagare_0900_a4_2up.png`
 - `docs/screenshots/issue_1023/01_documentos_reimprimir_pagare_1638x969.png`
 - `docs/screenshots/issue_1023/01_documentos_reimprimir_pagare_1366x768.png`
 
 ## Validaciones ejecutadas
 
-- `python -m pytest` del módulo de pagarés y recibo: **44 passed**.
+- `python -m pytest` del módulo de pagarés: **27 passed**.
 - `python -m compileall app`: limpio.
 - `python -m app.main --smoke`: `FEMAG smoke OK`.
 - `python -m pytest -q` completo: __PYTEST_RESULT__.
 - `git diff --check`: limpio.
-- Reimpresión del pagaré demo 0900 generada y verificada por texto:
-  `REIMPRESIÓN` presente, `ANULADO` ausente por ser un pagaré activo.
+- Reimpresión del pagaré demo 0900 generada en **A5 apaisado** (210 × 148 mm)
+  y verificada por texto: `REIMPRESIÓN` presente, `ANULADO` ausente por ser un
+  pagaré activo.
+- PDF **2 en A4** verificado: hoja A4 vertical (210 × 297 mm), dos pagarés,
+  texto `CORTAR` y dos leyendas de reimpresión.
 
 ## Lo que esta validación NO cubre
 

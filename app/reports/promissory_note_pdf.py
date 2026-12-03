@@ -25,10 +25,12 @@ Formato (A5 apaisado, monoespaciado como el formulario del legacy)::
 
 from __future__ import annotations
 
+import tempfile
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from pypdf import PdfReader, PdfWriter, Transformation
 from reportlab.lib.pagesizes import A4, A5, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
@@ -237,6 +239,68 @@ def export_promissory_note_pdf(
     pdf.showPage()
     pdf.save()
     return str(destino)
+
+
+def export_promissory_note_pdf_a4_two_up(
+    document,
+    supplier,
+    path: str,
+    *,
+    legacy_code: str | None = None,
+    reprint: bool = True,
+    reprinted_at: datetime | None = None,
+    annulled: bool = False,
+) -> str:
+    """Dos pagarés A5 apaisados en una hoja A4 vertical, para cortar.
+
+    Pensado para impresoras que solo tienen A4: se imprime en A4 vertical,
+    se corta por la línea del medio y salen dos pagarés A5.
+    """
+    destino = Path(path)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        single = Path(tmp) / "pagare_a5.pdf"
+        overlay = Path(tmp) / "corte.pdf"
+        export_promissory_note_pdf(
+            document,
+            supplier,
+            str(single),
+            legacy_code=legacy_code,
+            reprint=reprint,
+            reprinted_at=reprinted_at,
+            annulled=annulled,
+        )
+        _build_cut_overlay(overlay)
+
+        a5_page = PdfReader(str(single)).pages[0]
+        cut_page = PdfReader(str(overlay)).pages[0]
+        a4_width, a4_height = A4
+        _, a5_height = landscape(A5)
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=a4_width, height=a4_height)
+        page.merge_transformed_page(a5_page, Transformation().translate(0, 0))
+        page.merge_transformed_page(
+            a5_page, Transformation().translate(0, a5_height)
+        )
+        page.merge_transformed_page(cut_page, Transformation().translate(0, 0))
+        with destino.open("wb") as handle:
+            writer.write(handle)
+    return str(destino)
+
+
+def _build_cut_overlay(path: Path) -> None:
+    """Linea punteada y leyenda CORTAR entre las dos copias A5."""
+    a4_width, _ = A4
+    _, a5_height = landscape(A5)
+    overlay = canvas.Canvas(str(path), pagesize=A4)
+    overlay.setDash(3, 2)
+    overlay.setLineWidth(0.5)
+    overlay.line(8 * mm, a5_height, a4_width - 8 * mm, a5_height)
+    overlay.setDash()
+    overlay.setFont("Helvetica", 6)
+    overlay.drawCentredString(a4_width / 2, a5_height + 2 * mm, "CORTAR")
+    overlay.save()
 
 
 def _draw_annulled(pdf, ancho: float, alto: float) -> None:

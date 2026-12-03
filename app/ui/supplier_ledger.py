@@ -44,7 +44,10 @@ from app.models.suppliers import (
     SupplierDocument,
     SupplierPayment,
 )
-from app.reports.promissory_note_pdf import export_promissory_note_pdf
+from app.reports.promissory_note_pdf import (
+    export_promissory_note_pdf,
+    export_promissory_note_pdf_a4_two_up,
+)
 from app.reports.supplier_position_export import (
     export_supplier_position_pdf,
     export_supplier_position_xlsx,
@@ -361,6 +364,11 @@ class SupplierLedgerPage(QWidget):
         self.reprint_note_button = QPushButton("Reimprimir pagaré")
         self.reprint_note_button.setObjectName("supplierLedgerReprintPromissoryNote")
         self.reprint_note_button.clicked.connect(self.reprint_selected_promissory_note)
+        self.print_a4_button = QPushButton("Imprimir 2 en A4")
+        self.print_a4_button.setObjectName("supplierLedgerPrintPromissoryNoteA4")
+        self.print_a4_button.clicked.connect(
+            self.print_selected_promissory_note_a4_two_up
+        )
         self.compensate_button = QPushButton("Compensar")
         self.compensate_button.setObjectName("supplierLedgerCompensate")
         self.compensate_button.clicked.connect(self.compensate_promissory_note)
@@ -401,6 +409,7 @@ class SupplierLedgerPage(QWidget):
         documents_actions = QHBoxLayout()
         documents_actions.addStretch(1)
         documents_actions.addWidget(self.reprint_note_button)
+        documents_actions.addWidget(self.print_a4_button)
         documents_layout.addLayout(documents_actions)
         documents_layout.addWidget(self.document_table, 1)
 
@@ -809,6 +818,21 @@ class SupplierLedgerPage(QWidget):
                 "con la marca REIMPRESIÓN."
             )
 
+        self.print_a4_button.setEnabled(can_reprint and reprint_note is not None)
+        if not can_reprint:
+            self.print_a4_button.setToolTip(
+                "No tiene permiso para imprimir pagarés."
+            )
+        elif reprint_note is None:
+            self.print_a4_button.setToolTip(
+                "Seleccione un pagaré emitido en FEMAG Desktop en la pestaña Documentos."
+            )
+        else:
+            self.print_a4_button.setToolTip(
+                f"Imprime dos copias A5 del pagaré {reprint_note.source_code} "
+                "en una hoja A4 para cortar."
+            )
+
         # Compensar un pagaré contra un ticket: hace falta uno de cada uno con
         # saldo en el productor seleccionado.
         can_compensar = can_compensate(self.user)
@@ -1095,6 +1119,23 @@ class SupplierLedgerPage(QWidget):
         )
         return Path(ruta) if ruta else None
 
+    def print_selected_promissory_note_a4_two_up(self) -> Path | None:
+        """Dos copias A5 del pagaré en una hoja A4, para imprimir y cortar."""
+        document = self._selected_native_promissory_note()
+        if document is None:
+            return None
+        if not can_reprint_promissory_notes(self.user):
+            QMessageBox.warning(
+                self,
+                "Imprimir 2 en A4",
+                "No tiene permiso para imprimir pagarés.",
+            )
+            return None
+        ruta = self._print_promissory_note(
+            document, document.supplier, reprint=True, two_up=True
+        )
+        return Path(ruta) if ruta else None
+
     def _ask_discount_annulment_reason(self, retencion) -> str | None:
         reason, accepted = QInputDialog.getText(
             self,
@@ -1289,21 +1330,37 @@ class SupplierLedgerPage(QWidget):
             )
         return pagare
 
-    def _print_promissory_note(self, pagare, supplier, *, reprint=False) -> str | None:
+    def _print_promissory_note(
+        self, pagare, supplier, *, reprint=False, two_up=False
+    ) -> str | None:
         """Genera el PDF del pagaré y lo abre para que el operador lo imprima."""
         codigos = supplier.legacy_code_list
         codigo = codigos[0] if codigos else None
         nombre = supplier.name.strip().replace(" ", "_")
-        destino = PROMISSORY_NOTES_DIR / f"pagare_{pagare.source_code}_{nombre}.pdf"
+        sufijo = "_a4_2up" if two_up else ""
+        destino = (
+            PROMISSORY_NOTES_DIR
+            / f"pagare_{pagare.source_code}_{nombre}{sufijo}.pdf"
+        )
         try:
-            ruta = export_promissory_note_pdf(
-                pagare,
-                supplier,
-                str(destino),
-                legacy_code=codigo,
-                reprint=reprint,
-                annulled=not pagare.is_active,
-            )
+            if two_up:
+                ruta = export_promissory_note_pdf_a4_two_up(
+                    pagare,
+                    supplier,
+                    str(destino),
+                    legacy_code=codigo,
+                    reprint=reprint,
+                    annulled=not pagare.is_active,
+                )
+            else:
+                ruta = export_promissory_note_pdf(
+                    pagare,
+                    supplier,
+                    str(destino),
+                    legacy_code=codigo,
+                    reprint=reprint,
+                    annulled=not pagare.is_active,
+                )
         except OSError as exc:
             QMessageBox.warning(
                 self, "No se pudo imprimir el pagaré", f"No se pudo generar el PDF:\n{exc}"
@@ -1320,12 +1377,18 @@ class SupplierLedgerPage(QWidget):
                     "supplier_id": supplier.id,
                     "status": pagare.status,
                     "file_path": str(ruta),
+                    "mode": "a4_2up" if two_up else "a5",
                 },
             )
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ruta).resolve()))):
+            titulo = (
+                "Imprimir 2 en A4"
+                if two_up
+                else ("Reimprimir pagaré" if reprint else "Emitir pagaré")
+            )
             QMessageBox.information(
                 self,
-                "Reimprimir pagaré" if reprint else "Emitir pagaré",
+                titulo,
                 f"El PDF se generó correctamente en:\n{ruta}",
             )
         return ruta
