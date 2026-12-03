@@ -203,6 +203,18 @@ python scripts/generate_ux_screenshots.py
 
 Si un comando no existe o falla por una causa conocida, documentarlo como TODO o riesgo en el PR. No inventar resultados. Validaciones futuras, como un smoke demo, solo deben agregarse cuando exista soporte explicito en el proyecto.
 
+## Release candidate local
+
+Cuando el PR ya esta mergeado a `main` y los tests locales pasan, el candidate se puede generar **localmente** sin esperar la CI de GitHub:
+
+1. Actualizar el worktree de `main` (`femag_release`): `git pull --ff-only origin main`.
+2. Ejecutar `.\release.ps1 candidate`.
+3. El script verifica que este en `main`, corre la suite completa, `compileall`, build del EXE, instalador, smoke/health-check y publica el candidate en `oscarvogel/vogel-releases`.
+4. El RC local no reemplaza la CI del PR: el PR se mergea con los checks en verde; el RC se genera despues del merge, desde `main`.
+5. Registrar version, SHA256, `source_sha` y URL en el issue/PR y en la memoria Vogel.
+
+Si los tests locales fallan, no se genera el RC: se corrige y se vuelve a validar.
+
 ## Criterio de listo
 
 Un cambio esta listo cuando:
