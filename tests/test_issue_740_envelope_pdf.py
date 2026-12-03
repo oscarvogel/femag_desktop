@@ -184,6 +184,8 @@ def test_envelope_carries_client_address_phone_budget_and_pallets(db, tmp_path):
     assert budget.display_number in text
     # La cantidad de pallets se escribe como la escribe Secretaría a mano.
     assert "(1 pallet)" in text
+    # Un cliente sin WhatsApp no imprime esa etiqueta.
+    assert "WhatsApp:" not in text
 
 
 def test_envelope_prints_the_merchandise_of_the_load_order(db, tmp_path):
@@ -214,6 +216,42 @@ def test_envelope_prints_the_contact_name_next_to_the_phone(db, tmp_path):
     text = _pdf_text(path)
 
     assert "Tel: 0371-4000001 - PERSONA DE CONTACTO" in text
+
+
+def test_envelope_prints_the_whatsapp_next_to_the_phone(db, tmp_path):
+    """El WhatsApp dedicado va junto al teléfono, con el contacto si existe."""
+    order, client_a, _client_b, _product_a, _product_b = _order_with_pallets()
+    client_a.phone = "0371-4000001"
+    client_a.whatsapp_phone = "5493714000001"
+    client_a.contact = "PERSONA DE CONTACTO"
+    client_a.save()
+
+    budget = Budget.get(Budget.client == client_a)
+    path = EnvelopePrintService(
+        current_user="admin", settings=_settings()
+    ).export_envelope(budget, tmp_path)
+    text = _pdf_text(path)
+
+    assert (
+        "Tel: 0371-4000001 - WhatsApp: +5493714000001 - PERSONA DE CONTACTO" in text
+    )
+
+
+def test_envelope_prints_whatsapp_even_without_a_phone(db, tmp_path):
+    """Si el cliente solo tiene WhatsApp, se imprime igual."""
+    order, client_a, _client_b, _product_a, _product_b = _order_with_pallets()
+    client_a.phone = None
+    client_a.whatsapp_phone = "5493714000001"
+    client_a.save()
+
+    budget = Budget.get(Budget.client == client_a)
+    service = EnvelopePrintService(current_user="admin", settings=_settings())
+    text = _pdf_text(service.export_envelope(budget, tmp_path))
+
+    assert "WhatsApp: +5493714000001" in text
+    assert "Tel:" not in text
+    warnings = service.data_for_budget(budget).warnings
+    assert any("se imprime el WhatsApp" in warning for warning in warnings)
 
 
 def test_merchandise_lines_do_not_pile_up_on_the_pallet_summary(db, tmp_path):

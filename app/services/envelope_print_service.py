@@ -7,7 +7,7 @@ reales, confirmados por FEMAG el 20/10/2026).
 Este módulo separa las tres cosas que el issue pide explícitamente:
 
 * **consulta de datos**: de dónde sale el cliente, el domicilio de destino, el
-  teléfono y la cantidad de pallets (``data_for_budget``);
+  teléfono, el WhatsApp y la cantidad de pallets (``data_for_budget``);
 * **render**: cómo se dibuja el sobre (``_render`` / ``_draw_envelope``);
 * **dispositivo**: qué impresora y qué papel usan, que vive en
   ``app.config.envelope_settings``.
@@ -44,6 +44,7 @@ from app.models.load_orders import (
 from app.models.masters import Client, ClientAddress
 from app.services.audit_service import AuditService
 from app.services.money import to_decimal
+from app.services.whatsapp_contact_resolver import forma_internacional
 
 #: Marca que identifica a los PDFs generados por este servicio. Se usa para
 #: saber si un archivo que ya existe en la carpeta es nuestro (y se puede
@@ -81,6 +82,7 @@ class EnvelopeData:
     client_name: str
     address_lines: tuple[str, ...]
     phone: str
+    whatsapp_phone: str
     contact_name: str
     budget_reference: str
     pallet_count: int | None
@@ -149,8 +151,13 @@ class EnvelopePrintService:
         warnings.extend(address_warnings)
 
         phone = (client.phone or "").strip()
-        if not phone:
-            warnings.append("El cliente no tiene teléfono cargado.")
+        whatsapp_phone = forma_internacional(client.whatsapp_phone)
+        if not phone and not whatsapp_phone:
+            warnings.append("El cliente no tiene teléfono ni WhatsApp cargado.")
+        elif not phone:
+            warnings.append(
+                "El cliente no tiene teléfono cargado; se imprime el WhatsApp."
+            )
 
         merchandise_lines, pallet_count, order_warnings = self._merchandise_for_budget(
             budget
@@ -161,6 +168,7 @@ class EnvelopePrintService:
             client_name=(client.name or "").strip(),
             address_lines=tuple(address_lines),
             phone=phone,
+            whatsapp_phone=whatsapp_phone,
             contact_name=(client.contact or "").strip(),
             budget_reference=budget.display_number,
             pallet_count=pallet_count,
@@ -507,9 +515,9 @@ class EnvelopePrintService:
     ) -> None:
         """Dibuja el sobre con la misma disposicion que usa Secretaría a mano.
 
-        Arriba a la izquierda va el destinatario (nombre, dirección, teléfono y
-        el nombre del contacto). Abajo a la derecha va la mercadería que lleva
-        el pallet y cuántos pallets son. Abajo a la izquierda, la referencia
+        Arriba a la izquierda va el destinatario (nombre, dirección, teléfono,
+        WhatsApp y el nombre del contacto). Abajo a la derecha va la mercadería
+        que lleva el pallet y cuántos pallets son. Abajo a la izquierda, la referencia
         del presupuesto, que es lo único que el sobre lleva de la app.
         """
         from reportlab.lib.units import mm
@@ -552,12 +560,19 @@ class EnvelopePrintService:
             cursor = self._draw_lines(
                 canvas, x, cursor, address_lines, "Helvetica", 9.5, 4.6
             )
+        contact_parts: list[str] = []
         if data.phone:
-            phone_line = f"Tel: {data.phone}"
-            if data.contact_name:
-                phone_line = f"{phone_line} - {data.contact_name}"
+            contact_parts.append(f"Tel: {data.phone}")
+        if data.whatsapp_phone:
+            contact_parts.append(f"WhatsApp: {data.whatsapp_phone}")
+        if data.contact_name:
+            contact_parts.append(data.contact_name)
+        if contact_parts and (data.phone or data.whatsapp_phone):
+            contact_lines = self._wrap(
+                " - ".join(contact_parts), "Helvetica", 9, column_width
+            )
             cursor -= 1.5
-            self._draw_lines(canvas, x, cursor, [phone_line], "Helvetica", 9, 4.4)
+            self._draw_lines(canvas, x, cursor, contact_lines, "Helvetica", 9, 4.4)
 
         # Abajo a la derecha: mercadería y cantidad de pallets.
         merchandise_lines: list[str] = []
@@ -700,6 +715,7 @@ class EnvelopePrintService:
             client_name="CLIENTE DE EJEMPLO S.A.",
             address_lines=("CALLE 1234, PISO 2", "CORDOBA - CORDOBA"),
             phone="0351 1234567",
+            whatsapp_phone="+5493511234567",
             contact_name="PERSONA DE CONTACTO",
             budget_reference="PRES-000000",
             pallet_count=3,
