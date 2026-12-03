@@ -365,6 +365,74 @@ def test_las_tarjetas_usan_el_tema_y_no_colores_fijos(datos):
     assert "#f8fafc" not in kpi_oscuro and "#232b36" in kpi_oscuro
 
 
+def test_el_boton_de_recibo_respeta_permiso_y_seleccion(datos):
+    from app.services.supplier_ledger_service import (
+        AllocationRequest,
+        SupplierLedgerService,
+    )
+    from app.ui.supplier_ledger import SupplierLedgerPage
+
+    _app()
+    admin = _user("admin_recibo_ui", "Administrador")
+    consulta = _user("consulta_recibo_ui", "Solo consulta")
+    pago = SupplierLedgerService(admin.username).register_payment(
+        supplier=datos["coop"],
+        amount=Decimal("300000"),
+        method="efectivo",
+        allocations=[AllocationRequest(datos["coop_t1"], Decimal("300000"))],
+    )
+
+    page = SupplierLedgerPage(user=admin, current_username=admin.username)
+    page.refresh()
+    page._select_supplier(datos["coop"].id)
+    page.detail_tabs.setCurrentIndex(1)
+    page._select_payment(pago.id)
+    assert page.print_receipt_button.isEnabled()
+
+    page.user = consulta
+    page._sync_actions()
+    assert not page.print_receipt_button.isEnabled()
+    page.close()
+
+
+def test_el_boton_genera_el_recibo_del_pago_seleccionado(datos, tmp_path, monkeypatch):
+    from app.services.supplier_ledger_service import (
+        AllocationRequest,
+        SupplierLedgerService,
+    )
+    from app.ui import supplier_ledger
+
+    _app()
+    admin = _user("admin_recibo_pdf_ui", "Administrador")
+    pago = SupplierLedgerService(admin.username).register_payment(
+        supplier=datos["coop"],
+        amount=Decimal("300000"),
+        method="efectivo",
+        allocations=[AllocationRequest(datos["coop_t1"], Decimal("300000"))],
+    )
+    monkeypatch.setattr(supplier_ledger, "PAYMENT_RECEIPTS_DIR", tmp_path)
+    monkeypatch.setattr(
+        supplier_ledger.QDesktopServices,
+        "openUrl",
+        staticmethod(lambda url: True),
+    )
+
+    page = supplier_ledger.SupplierLedgerPage(
+        user=admin, current_username=admin.username
+    )
+    page.refresh()
+    page._select_supplier(datos["coop"].id)
+    page.detail_tabs.setCurrentIndex(1)
+    page._select_payment(pago.id)
+
+    path = page.print_selected_payment_receipt()
+
+    assert path is not None
+    assert path.exists()
+    assert path.name == f"recibo_productor_{pago.number}.pdf"
+    page.close()
+
+
 def test_los_colores_del_saldo_cambian_con_el_tema(datos, monkeypatch):
     from app.ui import theme
     from app.ui.supplier_ledger import SupplierLedgerPage

@@ -108,6 +108,11 @@ def can_annul_payments(user: User | None) -> bool:
     return _has_menu_permission(user, "anular")
 
 
+def can_print_payment_receipts(user: User | None) -> bool:
+    """El recibo es una impresion: usa el permiso ``imprimir`` del menu (#1019)."""
+    return _has_menu_permission(user, "imprimir")
+
+
 class SupplierLedgerService:
     def __init__(self, current_user: str, audit_service: AuditService | None = None):
         current_user = (current_user or "").strip()

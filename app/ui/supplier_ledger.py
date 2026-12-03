@@ -60,7 +60,12 @@ from app.services.supplier_ledger_service import (
     SupplierLedgerError,
     SupplierLedgerService,
     can_annul_payments,
+    can_print_payment_receipts,
     can_register_payments,
+)
+from app.services.supplier_payment_receipt_print_service import (
+    PAYMENT_RECEIPTS_DIR,
+    SupplierPaymentReceiptPrintService,
 )
 from app.services.supplier_compensation_service import (
     SupplierCompensationError,
@@ -344,6 +349,9 @@ class SupplierLedgerPage(QWidget):
         self.annul_button = QPushButton("Anular pago")
         self.annul_button.setObjectName("supplierLedgerAnnulPayment")
         self.annul_button.clicked.connect(self.annul_selected_payment)
+        self.print_receipt_button = QPushButton("Imprimir recibo")
+        self.print_receipt_button.setObjectName("supplierLedgerPrintPaymentReceipt")
+        self.print_receipt_button.clicked.connect(self.print_selected_payment_receipt)
         self.annul_note_button = QPushButton("Anular pagaré")
         self.annul_note_button.setObjectName("supplierLedgerAnnulPromissoryNote")
         self.annul_note_button.clicked.connect(self.annul_selected_promissory_note)
@@ -381,8 +389,17 @@ class SupplierLedgerPage(QWidget):
             self.DISCOUNT_HEADERS, "supplierLedgerDiscountTable"
         )
         self.discount_table.itemSelectionChanged.connect(self._sync_actions)
+        payments_tab = QWidget()
+        payments_layout = QVBoxLayout(payments_tab)
+        payments_layout.setContentsMargins(0, 0, 0, 0)
+        payments_actions = QHBoxLayout()
+        payments_actions.addStretch(1)
+        payments_actions.addWidget(self.print_receipt_button)
+        payments_layout.addLayout(payments_actions)
+        payments_layout.addWidget(self.payment_table, 1)
+
         self.detail_tabs.addTab(self.document_table, "Documentos")
-        self.detail_tabs.addTab(self.payment_table, "Pagos")
+        self.detail_tabs.addTab(payments_tab, "Pagos")
         self.detail_tabs.addTab(self.compensation_table, "Compensaciones")
         self.detail_tabs.addTab(self.discount_table, "Retenciones")
         self.detail_tabs.currentChanged.connect(self._sync_actions)
@@ -633,6 +650,14 @@ class SupplierLedgerPage(QWidget):
         payment_id = item.data(Qt.UserRole) if item else None
         return next((payment for payment in self._payments if payment.id == payment_id), None)
 
+    def _select_payment(self, payment_id: int) -> None:
+        """Deja seleccionado el pago recien registrado, listo para imprimir."""
+        for row in range(self.payment_table.rowCount()):
+            item = self.payment_table.item(row, 0)
+            if item is not None and item.data(Qt.UserRole) == payment_id:
+                self.payment_table.selectRow(row)
+                return
+
     def _pending_tickets(self) -> list[SupplierDocumentRow]:
         return [
             row
@@ -700,6 +725,21 @@ class SupplierLedgerPage(QWidget):
             self.annul_button.setToolTip("No tiene permiso para anular pagos a productores.")
         else:
             self.annul_button.setToolTip("Seleccione un pago activo en la pestaña Pagos.")
+
+        can_print = can_print_payment_receipts(self.user)
+        self.print_receipt_button.setEnabled(can_print and payment is not None)
+        if not can_print:
+            self.print_receipt_button.setToolTip(
+                "No tiene permiso para imprimir recibos de pago."
+            )
+        elif payment is None:
+            self.print_receipt_button.setToolTip(
+                "Seleccione un pago en la pestaña Pagos."
+            )
+        else:
+            self.print_receipt_button.setToolTip(
+                f"Genera el recibo del pago {payment.number} para el productor."
+            )
 
         can_import = can_import_from_femagfab(self.user)
         self.import_button.setEnabled(can_import)
@@ -847,6 +887,7 @@ class SupplierLedgerPage(QWidget):
             QMessageBox.information(self, "Pago registrado", mensaje)
             self.refresh()
             self.detail_tabs.setCurrentIndex(1)
+            self._select_payment(payment.id)
             return payment
         return None
 
@@ -875,6 +916,37 @@ class SupplierLedgerPage(QWidget):
         self.refresh()
         self.detail_tabs.setCurrentIndex(1)
         return annulled
+
+    def print_selected_payment_receipt(self) -> Path | None:
+        """Genera el recibo del pago seleccionado y lo abre para imprimir."""
+        payment = self._selected_payment()
+        if payment is None:
+            return None
+        if not can_print_payment_receipts(self.user):
+            QMessageBox.warning(
+                self,
+                "Imprimir recibo",
+                "No tiene permiso para imprimir recibos de pago a productores.",
+            )
+            return None
+        try:
+            path = SupplierPaymentReceiptPrintService(
+                current_user=self.current_username
+            ).export_pdf(payment, PAYMENT_RECEIPTS_DIR)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(
+                self,
+                "No se pudo imprimir el recibo",
+                f"No se pudo generar el PDF:\n{exc}",
+            )
+            return None
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+            QMessageBox.information(
+                self,
+                "Imprimir recibo",
+                f"El PDF se generó correctamente en:\n{path}",
+            )
+        return path
 
     # ------------------------------------------------------------ importar
     def _make_sync_service(self) -> FemagFabSupplierSyncService:
