@@ -12,8 +12,8 @@ por omisión (queda disponible para los puestos que lo pidan).
 
 ## Qué resuelve
 
-Secretaría copiaba a mano del presupuesto el cliente, la dirección, el teléfono
-y la cantidad de pallets para rotular el sobre. Ahora la aplicación genera el
+Secretaría copiaba a mano del presupuesto el cliente, la dirección, el teléfono,
+el WhatsApp y la cantidad de pallets para rotular el sobre. Ahora la aplicación genera el
 PDF del sobre con esos datos, uno por presupuesto, en la misma operación en la
 que genera los presupuestos.
 
@@ -46,9 +46,10 @@ pisa.
 
 ## De dónde salen los datos
 
-- **Cliente y teléfono**: del cliente del presupuesto.
-- **Contacto**: del contacto del cliente, que va junto al teléfono
-  (`Tel: 0371 4000001 - PERSONA DE CONTACTO`).
+- **Cliente, teléfono y WhatsApp**: del cliente del presupuesto. El WhatsApp se
+  imprime solo si el cliente tiene el número dedicado cargado (`#923`).
+- **Contacto**: del contacto del cliente, que va junto a los teléfonos
+  (`Tel: 0371 4000001 - WhatsApp: +5493714000001 - PERSONA DE CONTACTO`).
 - **Domicilio**: del destino de la orden de carga para ese cliente. En un
   presupuesto manual, del domicilio principal del cliente.
 - **Mercadería**: de los **renglones de la orden de carga** de ese destino:
@@ -67,7 +68,7 @@ pisa.
 
 | Zona | Qué lleva |
 |---|---|
-| Arriba a la izquierda | Cliente, domicilio y teléfono con el contacto |
+| Arriba a la izquierda | Cliente, domicilio, teléfono y WhatsApp con el contacto |
 | Arriba a la derecha | Logo de FEMAG, solo si el puesto lo pide (`show_logo`) |
 | Abajo a la derecha | Mercadería y `(N pallets)`, la mercadería subiendo desde el margen inferior |
 | Abajo a la izquierda | `Presupuesto` y el número del presupuesto |
