@@ -25,7 +25,7 @@ Formato (A4 apaisado, monoespaciado como el formulario del legacy)::
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -94,12 +94,20 @@ def export_promissory_note_pdf(
     path: str,
     *,
     legacy_code: str | None = None,
+    reprint: bool = False,
+    reprinted_at: datetime | None = None,
+    annulled: bool = False,
 ) -> str:
     """Escribe el pagaré en PDF y devuelve la ruta del archivo.
 
     ``document`` es el `SupplierDocument` emitido (#1004) y ``supplier`` el
     productor. El código del legacy y el DNI se imprimen si están conocidos:
     el legacy los deja a mano cuando no los tiene.
+
+    ``reprint`` agrega la leyenda **REIMPRESIÓN** con fecha y hora, para que
+    una copia no se confunda con el original. ``annulled`` agrega la marca
+    **ANULADO** y una marca de agua, para que un pagaré anulado no circule
+    como válido.
     """
     destino = Path(path)
     destino.parent.mkdir(parents=True, exist_ok=True)
@@ -212,6 +220,37 @@ def export_promissory_note_pdf(
     pdf.setFont("Courier", 11)
     pdf.drawCentredString(firma_x + 16 * mm, y_firma - 1 * mm, "Firma")
 
+    if annulled:
+        _draw_annulled(pdf, ancho, alto)
+    if reprint:
+        _draw_reprint(pdf, ancho, reprinted_at)
+
     pdf.showPage()
     pdf.save()
     return str(destino)
+
+
+def _draw_annulled(pdf, ancho: float, alto: float) -> None:
+    """Marca un pagaré anulado: banner y agua, sin tapar los datos."""
+    pdf.saveState()
+    pdf.setFillColorRGB(0.75, 0.05, 0.05)
+    pdf.setFont("Helvetica-Bold", 18)
+    pdf.drawCentredString(ancho / 2, alto - 10 * mm, "ANULADO")
+    pdf.setFillAlpha(0.16)
+    pdf.translate(ancho / 2, alto / 2)
+    pdf.rotate(30)
+    pdf.setFont("Helvetica-Bold", 90)
+    pdf.drawCentredString(0, 0, "ANULADO")
+    pdf.restoreState()
+
+
+def _draw_reprint(pdf, ancho: float, reprinted_at: datetime | None) -> None:
+    """Leyenda de copia: distingue una reimpresión del original."""
+    stamp = (reprinted_at or datetime.now()).strftime("%d/%m/%Y %H:%M")
+    pdf.saveState()
+    pdf.setFillColorRGB(0.35, 0.35, 0.35)
+    pdf.setFont("Helvetica-Bold", 9)
+    pdf.drawCentredString(
+        ancho / 2, 7 * mm, f"REIMPRESIÓN - copia generada el {stamp}"
+    )
+    pdf.restoreState()
