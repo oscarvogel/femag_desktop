@@ -13,8 +13,8 @@ trababa la impresora, no había forma de sacar otra copia desde la pantalla.
 - Botón **«Reimprimir pagaré»** en la pestaña **Documentos**.
 - Se habilita con un pagaré **nativo** de FEMAG Desktop seleccionado y permiso
   `reimprimir`.
-- El formulario se imprime en **A5 vertical** (media hoja A4), como el
-  formulario del legacy, tanto al emitir como al reimprimir.
+- El formulario se imprime en **A5 apaisado** (210 × 148 mm, media hoja A4),
+  como el formulario del legacy, tanto al emitir como al reimprimir.
 - El PDF de reimpresión lleva la leyenda:
 
   `REIMPRESIÓN - copia generada el dd/mm/yyyy HH:MM`
