@@ -2079,7 +2079,13 @@ class FemagDesktopWindow(QMainWindow):
         details = QHBoxLayout()
         details.setSpacing(12)
 
-        def _build_due_panel(title: str, rows, *, overdue: bool) -> QFrame:
+        def _build_due_panel(
+            title: str,
+            rows,
+            *,
+            overdue: bool,
+            client_mode: bool = False,
+        ) -> QFrame:
             panel = QFrame()
             panel.setObjectName(
                 "dashboardOverduePanel" if overdue else "dashboardUpcomingPanel"
@@ -2090,20 +2096,28 @@ class FemagDesktopWindow(QMainWindow):
             heading = QLabel(title)
             heading.setObjectName("dashboardPanelTitle")
             panel_layout.addWidget(heading)
-            caption = QLabel("Vista rápida · últimos 5 documentos (importe del documento)")
+            caption = QLabel(
+                "Vista rápida · top 5 clientes por saldo exigible vencido (neto de pagos)"
+                if client_mode
+                else "Vista rápida · últimos 5 documentos (importe del documento)"
+            )
             caption.setObjectName("dashboardPanelCaption")
             panel_layout.addWidget(caption)
 
-            table = QTableWidget(0, 5)
+            headers = (
+                ["Cliente", "Saldo vencido", "Días atraso", "Documentos"]
+                if client_mode
+                else ["Cliente", "Presupuesto", "Vencimiento", "Días", "Importe"]
+            )
+            table = QTableWidget(0, len(headers))
             table.setObjectName(
                 "dashboardOverdueTable" if overdue else "dashboardUpcomingTable"
             )
-            table.setHorizontalHeaderLabels(
-                ["Cliente", "Presupuesto", "Vencimiento", "Días", "Importe"]
-            )
+            table.setHorizontalHeaderLabels(headers)
             table.verticalHeader().setVisible(False)
             table.setEditTriggers(QTableWidget.NoEditTriggers)
             table.setSelectionBehavior(QTableWidget.SelectRows)
+            table.setSelectionMode(QTableWidget.SingleSelection)
             table.setAlternatingRowColors(True)
             table.setShowGrid(False)
             table.verticalHeader().setDefaultSectionSize(30)
@@ -2111,42 +2125,89 @@ class FemagDesktopWindow(QMainWindow):
             table.setMaximumHeight(230)
             table.setRowCount(len(rows))
             for row_index, row in enumerate(rows):
-                order_number = row.get("order_number")
-                order_text = (
-                    f"OC-{order_number:06d}" if order_number is not None else "-"
-                )
-                delta = int(row.get("delta_days") or 0)
-                days_text = (
-                    f"{abs(delta)} vencido(s)"
-                    if delta < 0
-                    else ("Hoy" if delta == 0 else f"{delta} día(s)")
-                )
-                values = (
-                    row.get("client_name") or "-",
-                    order_text,
-                    row["due_date"].strftime("%d/%m/%Y"),
-                    days_text,
-                    _money(float(row.get("total_amount") or 0)),
-                )
+                if client_mode:
+                    days = int(row.get("max_days_overdue") or 0)
+                    values = (
+                        row.get("client_name") or "-",
+                        _money(float(row.get("overdue_amount") or 0)),
+                        "1 día" if days == 1 else f"{days} días",
+                        str(int(row.get("document_count") or 0)),
+                    )
+                    right_aligned = (1, 3)
+                else:
+                    order_number = row.get("order_number")
+                    order_text = (
+                        f"OC-{order_number:06d}" if order_number is not None else "-"
+                    )
+                    delta = int(row.get("delta_days") or 0)
+                    days_text = (
+                        f"{abs(delta)} vencido(s)"
+                        if delta < 0
+                        else ("Hoy" if delta == 0 else f"{delta} día(s)")
+                    )
+                    values = (
+                        row.get("client_name") or "-",
+                        order_text,
+                        row["due_date"].strftime("%d/%m/%Y"),
+                        days_text,
+                        _money(float(row.get("total_amount") or 0)),
+                    )
+                    right_aligned = (4,)
                 for col, value in enumerate(values):
                     item = QTableWidgetItem(str(value))
-                    if col == 4:
+                    if col in right_aligned:
                         item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     table.setItem(row_index, col, item)
             header = table.horizontalHeader()
             header.setSectionResizeMode(0, QHeaderView.Stretch)
-            for col in (1, 2, 3, 4):
+            for col in range(1, len(headers)):
                 header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
             panel_layout.addWidget(table)
 
             if not rows:
                 empty = QLabel(
-                    "No hay presupuestos vencidos."
-                    if overdue
-                    else "No hay vencimientos próximos."
+                    "No hay clientes con deuda vencida."
+                    if client_mode
+                    else (
+                        "No hay presupuestos vencidos."
+                        if overdue
+                        else "No hay vencimientos próximos."
+                    )
                 )
                 empty.setStyleSheet("color:#64748b;border:none;")
                 panel_layout.addWidget(empty)
+
+            buttons = QHBoxLayout()
+            buttons.setSpacing(8)
+
+            if client_mode:
+                open_client = QPushButton("Ver cuenta del cliente")
+                open_client.setProperty("uiRole", "secondary")
+                open_client.setObjectName("dashboardOpenClientLedgerButton")
+                open_client.setEnabled(False)
+
+                def _open_client_row(row_index: int) -> None:
+                    if not 0 <= row_index < len(rows):
+                        return
+                    client_id = rows[row_index].get("client_id")
+                    if client_id is None:
+                        return
+                    client = Client.get_or_none(Client.id == client_id)
+                    if client is not None:
+                        self._open_customer_ledger_for_client(client)
+
+                def _sync_open_client_button() -> None:
+                    row_index = table.currentRow()
+                    open_client.setEnabled(0 <= row_index < len(rows))
+
+                table.itemSelectionChanged.connect(_sync_open_client_button)
+                table.cellDoubleClicked.connect(
+                    lambda row_index, _col: _open_client_row(row_index)
+                )
+                open_client.clicked.connect(
+                    lambda _checked=False: _open_client_row(table.currentRow())
+                )
+                buttons.addWidget(open_client)
 
             open_report = QPushButton("Ver todos los vencimientos")
             open_report.setProperty("uiRole", "secondary")
@@ -2159,11 +2220,17 @@ class FemagDesktopWindow(QMainWindow):
                 lambda _checked=False, selected=("overdue" if overdue else None):
                     self._handle_dashboard_due_report(selected)
             )
-            panel_layout.addWidget(open_report)
+            buttons.addWidget(open_report)
+            panel_layout.addLayout(buttons)
             return panel
 
         details.addWidget(
-            _build_due_panel("Presupuestos vencidos", spec.overdue_rows, overdue=True),
+            _build_due_panel(
+                "Deuda vencida por cliente",
+                spec.overdue_client_rows,
+                overdue=True,
+                client_mode=True,
+            ),
             1,
         )
         details.addWidget(

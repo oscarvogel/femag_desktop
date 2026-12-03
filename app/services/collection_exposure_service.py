@@ -55,6 +55,19 @@ class CollectionExposure:
     next_30_clients: int = 0
 
 
+@dataclass(frozen=True)
+class ClientOverdueExposure:
+    """Deuda vencida exigible de un cliente, neta de pagos y creditos."""
+
+    client_id: int
+    client_name: str
+    overdue_amount: float
+    overdue_gross: float
+    oldest_due_date: date
+    max_days_overdue: int
+    document_count: int
+
+
 class CollectionExposureService:
     """
     Calcula la exposicion exigible por cliente para las tarjetas de cobranzas.
@@ -84,6 +97,80 @@ class CollectionExposureService:
             balances = client_balances_by_id()
         buckets = self._buckets_by_client(rows, today=today)
         return self._exposure(buckets, balances)
+
+    def overdue_by_client(
+        self,
+        *,
+        today: date | None = None,
+        rows: tuple[dict, ...] | None = None,
+        balances: dict[int, Decimal] | None = None,
+    ) -> tuple[ClientOverdueExposure, ...]:
+        """Agrupa los documentos vencidos por cliente y calcula lo exigible.
+
+        Aplica la misma regla que las tarjetas: lo vencido se cobra primero y
+        nunca puede superar el saldo neto del cliente. Devuelve todos los
+        clientes con saldo exigible mayor a cero, ordenados de mayor a menor;
+        limitar la cantidad es una decision de presentacion.
+        """
+        today = today or date.today()
+        if rows is None:
+            rows = CollectionDueReportService().report(CollectionDueFilters(), today=today).rows
+        if balances is None:
+            balances = client_balances_by_id()
+
+        grouped: dict[int, dict] = {}
+        for row in rows:
+            due_date = row["due_date"]
+            if due_date >= today:
+                continue
+            client_id = row["client_id"]
+            entry = grouped.get(client_id)
+            if entry is None:
+                entry = {
+                    "client_id": client_id,
+                    "client_name": row["client_name"],
+                    "overdue_gross": Decimal("0.00"),
+                    "oldest_due_date": due_date,
+                    "max_days_overdue": 0,
+                    "document_count": 0,
+                }
+                grouped[client_id] = entry
+            entry["overdue_gross"] += _money(row["total_amount"])
+            entry["document_count"] += 1
+            entry["max_days_overdue"] = max(
+                entry["max_days_overdue"], (today - due_date).days
+            )
+            if due_date < entry["oldest_due_date"]:
+                entry["oldest_due_date"] = due_date
+
+        result = []
+        for entry in grouped.values():
+            balance = max(
+                balances.get(entry["client_id"], Decimal("0.00")),
+                Decimal("0.00"),
+            )
+            exigible = min(entry["overdue_gross"], balance)
+            if exigible <= Decimal("0.01"):
+                continue
+            result.append(
+                ClientOverdueExposure(
+                    client_id=entry["client_id"],
+                    client_name=entry["client_name"],
+                    overdue_amount=float(_money(exigible)),
+                    overdue_gross=float(_money(entry["overdue_gross"])),
+                    oldest_due_date=entry["oldest_due_date"],
+                    max_days_overdue=entry["max_days_overdue"],
+                    document_count=entry["document_count"],
+                )
+            )
+        result.sort(
+            key=lambda row: (
+                -row.overdue_amount,
+                -row.max_days_overdue,
+                row.client_name,
+            )
+        )
+        return tuple(result)
 
     def _buckets_by_client(
         self,

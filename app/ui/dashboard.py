@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date
 from decimal import Decimal
 
@@ -46,6 +46,8 @@ class DashboardViewSpec:
     alerts: tuple[str, ...]
     collection_cards: tuple[CollectionCardSpec, ...] = ()
     overdue_rows: tuple[dict, ...] = ()
+    # Top de clientes por saldo vencido exigible (neto de pagos y creditos).
+    overdue_client_rows: tuple[dict, ...] = ()
     upcoming_rows: tuple[dict, ...] = ()
 
 
@@ -113,6 +115,7 @@ class DashboardService:
             "debtor_balance": 0.0,
             "debtor_clients": 0,
             "overdue_rows": (),
+            "overdue_client_rows": (),
             "upcoming_rows": (),
         }
         if database_proxy.obj is None:
@@ -121,10 +124,17 @@ class DashboardService:
             result = CollectionDueReportService().report(CollectionDueFilters(), today=today)
             rows = tuple(result.rows)
             balances = client_balances_by_id()
-            exposure = CollectionExposureService().snapshot(
+            exposure_service = CollectionExposureService()
+            exposure = exposure_service.snapshot(
                 today=today,
                 rows=rows,
                 balances=balances,
+            )
+            overdue_client_rows = tuple(
+                asdict(row)
+                for row in exposure_service.overdue_by_client(
+                    today=today, rows=rows, balances=balances
+                )[:5]
             )
             overdue = tuple(row for row in rows if row["due_date"] < today)
             upcoming = tuple(row for row in rows if row["due_date"] >= today)
@@ -143,6 +153,7 @@ class DashboardService:
                 "debtor_balance": float(sum(debtor_balances, Decimal("0.00"))),
                 "debtor_clients": len(debtor_balances),
                 "overdue_rows": tuple(sorted(overdue, key=lambda row: (row["due_date"], row["client_name"]))[:5]),
+                "overdue_client_rows": overdue_client_rows,
                 "upcoming_rows": tuple(sorted(upcoming, key=lambda row: (row["due_date"], row["client_name"]))[:5]),
             }
         except Exception:
@@ -235,5 +246,6 @@ class DashboardService:
             alerts=tuple(alerts),
             collection_cards=collection_cards,
             overdue_rows=collections["overdue_rows"],
+            overdue_client_rows=collections["overdue_client_rows"],
             upcoming_rows=collections["upcoming_rows"],
         )
