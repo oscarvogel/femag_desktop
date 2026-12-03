@@ -5888,6 +5888,12 @@ def _seed_demo_masters():
             "updated_by": "demo",
         },
     )
+    # Productores, tickets, pagos y cotizaciones demo (#1021). Es idempotente
+    # y se corre tambien en una base demo que ya existe, para que la cuenta
+    # corriente de productores no quede vacia.
+    from app.services.demo_supplier_seed_service import seed_demo_suppliers
+
+    seed_demo_suppliers()
     if _demo_data_exists():
         return
     carrier = Carrier.get_or_create(
