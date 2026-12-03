@@ -71,6 +71,23 @@ def _select_document(page, document_id: int) -> None:
     raise AssertionError(f"No se encontro el documento {document_id} en la tabla")
 
 
+def test_el_pdf_del_pagare_es_a5_vertical(db, tmp_path):
+    from reportlab.lib.pagesizes import A5
+
+    from app.reports.promissory_note_pdf import export_promissory_note_pdf
+
+    supplier = _supplier()
+    pagare = _pagare(supplier)
+    destino = tmp_path / "pagare_a5.pdf"
+
+    export_promissory_note_pdf(pagare, supplier, str(destino), legacy_code="0914")
+
+    width, height = A5
+    page = PdfReader(str(destino)).pages[0]
+    assert abs(float(page.mediabox.width) - width) < 1
+    assert abs(float(page.mediabox.height) - height) < 1
+
+
 def test_el_pdf_de_reimpresion_y_anulado_lleva_las_marcas(db, tmp_path):
     from app.reports.promissory_note_pdf import export_promissory_note_pdf
 
