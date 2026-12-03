@@ -56,7 +56,8 @@ El pagaré demo 0900 se carga con el seed de productores (#1021).
 - `python -m pytest` del módulo de pagarés: **27 passed**.
 - `python -m compileall app`: limpio.
 - `python -m app.main --smoke`: `FEMAG smoke OK`.
-- `python -m pytest -q` completo: __PYTEST_RESULT__.
+- `python -m pytest -q` completo: la corrida local se cortó por timeout a los
+  25 min (sin salida); la CI del PR pasó **Tests, compile and smoke** en 11m4s.
 - `git diff --check`: limpio.
 - Reimpresión del pagaré demo 0900 generada en **A5 apaisado** (210 × 148 mm)
   y verificada por texto: `REIMPRESIÓN` presente, `ANULADO` ausente por ser un
