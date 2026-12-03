@@ -22,11 +22,11 @@ trababa la impresora, no había forma de sacar otra copia desde la pantalla.
 - El generador de PDF también soporta la marca **ANULADO** para un pagaré
   anulado. La grilla actual muestra solo documentos activos, así que la
   reimpresión desde la pantalla se limita a pagarés activos.
-- Opción **«Imprimir 2 en A4»** para impresoras que solo tienen A4: genera una
-  hoja A4 vertical con **dos pagarés A5 apaisados** y una línea **CORTAR** en
-  el medio. Se imprime en A4 y se corta por la mitad.
+- Opción **«Imprimir en A4»** para impresoras que solo tienen A4: genera una
+  hoja A4 vertical con **un pagaré A5 apaisado en la mitad superior** y una
+  línea **CORTAR** en el medio. La mitad inferior queda en blanco.
 - Queda auditoría `reimprimir_pagare_proveedor` con número, estado, productor,
-  ruta y modo (`a5` o `a4_2up`).
+  ruta y modo (`a5` o `a4`).
 - Los pagarés importados del legacy quedan fuera de alcance: el formato
   original vive en el legacy y los archivos históricos están corruptos.
 
@@ -37,8 +37,9 @@ trababa la impresora, no había forma de sacar otra copia desde la pantalla.
 3. Elegir **COOP DEMO**.
 4. En **Documentos**, seleccionar el pagaré **0900**.
 5. Usar **Reimprimir pagaré** para el PDF A5 apaisado.
-6. Si la impresora solo tiene A4, usar **Imprimir 2 en A4**: imprime una hoja
-   A4 vertical con dos pagarés A5 y una línea **CORTAR**; se corta por el medio.
+6. Si la impresora solo tiene A4, usar **Imprimir en A4**: imprime una hoja
+   A4 vertical con un pagaré A5 en la mitad superior y una línea **CORTAR**;
+   se corta y se descarta la mitad inferior.
 
 El pagaré demo 0900 se carga con el seed de productores (#1021).
 
@@ -46,10 +47,10 @@ El pagaré demo 0900 se carga con el seed de productores (#1021).
 
 - `docs/analisis/pagare_reimpresion/pagare_0900_reimpresion.pdf`
 - `docs/analisis/pagare_reimpresion/pagare_0900_reimpresion.png`
-- `docs/analisis/pagare_reimpresion/pagare_0900_a4_2up.pdf`
-- `docs/analisis/pagare_reimpresion/pagare_0900_a4_2up.png`
-- `docs/screenshots/issue_1023/01_documentos_reimprimir_pagare_1638x969.png`
-- `docs/screenshots/issue_1023/01_documentos_reimprimir_pagare_1366x768.png`
+- `docs/analisis/pagare_reimpresion/pagare_0900_a4.pdf`
+- `docs/analisis/pagare_reimpresion/pagare_0900_a4.png`
+- `docs/screenshots/issue_1023/01_documentos_imprimir_pagare_1638x969.png`
+- `docs/screenshots/issue_1023/01_documentos_imprimir_pagare_1366x768.png`
 
 ## Validaciones ejecutadas
 
@@ -62,8 +63,8 @@ El pagaré demo 0900 se carga con el seed de productores (#1021).
 - Reimpresión del pagaré demo 0900 generada en **A5 apaisado** (210 × 148 mm)
   y verificada por texto: `REIMPRESIÓN` presente, `ANULADO` ausente por ser un
   pagaré activo.
-- PDF **2 en A4** verificado: hoja A4 vertical (210 × 297 mm), dos pagarés,
-  texto `CORTAR` y dos leyendas de reimpresión.
+- PDF **en A4** verificado: hoja A4 vertical (210 × 297 mm), un pagaré A5 en
+  la mitad superior, texto `CORTAR` y una leyenda de reimpresión.
 
 ## Lo que esta validación NO cubre
 

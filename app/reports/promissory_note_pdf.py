@@ -241,7 +241,7 @@ def export_promissory_note_pdf(
     return str(destino)
 
 
-def export_promissory_note_pdf_a4_two_up(
+def export_promissory_note_pdf_a4_one_up(
     document,
     supplier,
     path: str,
@@ -251,10 +251,10 @@ def export_promissory_note_pdf_a4_two_up(
     reprinted_at: datetime | None = None,
     annulled: bool = False,
 ) -> str:
-    """Dos pagarés A5 apaisados en una hoja A4 vertical, para cortar.
+    """Un pagaré A5 apaisado en la mitad superior de una hoja A4 vertical.
 
     Pensado para impresoras que solo tienen A4: se imprime en A4 vertical,
-    se corta por la línea del medio y salen dos pagarés A5.
+    se corta por la línea del medio y la mitad superior es el pagaré A5.
     """
     destino = Path(path)
     destino.parent.mkdir(parents=True, exist_ok=True)
@@ -279,7 +279,8 @@ def export_promissory_note_pdf_a4_two_up(
 
         writer = PdfWriter()
         page = writer.add_blank_page(width=a4_width, height=a4_height)
-        page.merge_transformed_page(a5_page, Transformation().translate(0, 0))
+        # La mitad superior es el pagaré A5; la inferior queda en blanco para
+        # cortar y descartar.
         page.merge_transformed_page(
             a5_page, Transformation().translate(0, a5_height)
         )

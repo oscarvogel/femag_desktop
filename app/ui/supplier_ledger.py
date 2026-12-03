@@ -46,7 +46,7 @@ from app.models.suppliers import (
 )
 from app.reports.promissory_note_pdf import (
     export_promissory_note_pdf,
-    export_promissory_note_pdf_a4_two_up,
+    export_promissory_note_pdf_a4_one_up,
 )
 from app.reports.supplier_position_export import (
     export_supplier_position_pdf,
@@ -364,10 +364,10 @@ class SupplierLedgerPage(QWidget):
         self.reprint_note_button = QPushButton("Reimprimir pagaré")
         self.reprint_note_button.setObjectName("supplierLedgerReprintPromissoryNote")
         self.reprint_note_button.clicked.connect(self.reprint_selected_promissory_note)
-        self.print_a4_button = QPushButton("Imprimir 2 en A4")
+        self.print_a4_button = QPushButton("Imprimir en A4")
         self.print_a4_button.setObjectName("supplierLedgerPrintPromissoryNoteA4")
         self.print_a4_button.clicked.connect(
-            self.print_selected_promissory_note_a4_two_up
+            self.print_selected_promissory_note_a4_one_up
         )
         self.compensate_button = QPushButton("Compensar")
         self.compensate_button.setObjectName("supplierLedgerCompensate")
@@ -829,8 +829,8 @@ class SupplierLedgerPage(QWidget):
             )
         else:
             self.print_a4_button.setToolTip(
-                f"Imprime dos copias A5 del pagaré {reprint_note.source_code} "
-                "en una hoja A4 para cortar."
+                f"Imprime el pagaré {reprint_note.source_code} en la mitad "
+                "superior de una hoja A4; se corta por la línea."
             )
 
         # Compensar un pagaré contra un ticket: hace falta uno de cada uno con
@@ -1119,20 +1119,20 @@ class SupplierLedgerPage(QWidget):
         )
         return Path(ruta) if ruta else None
 
-    def print_selected_promissory_note_a4_two_up(self) -> Path | None:
-        """Dos copias A5 del pagaré en una hoja A4, para imprimir y cortar."""
+    def print_selected_promissory_note_a4_one_up(self) -> Path | None:
+        """Un pagaré A5 en la mitad superior de una hoja A4, para cortar."""
         document = self._selected_native_promissory_note()
         if document is None:
             return None
         if not can_reprint_promissory_notes(self.user):
             QMessageBox.warning(
                 self,
-                "Imprimir 2 en A4",
+                "Imprimir en A4",
                 "No tiene permiso para imprimir pagarés.",
             )
             return None
         ruta = self._print_promissory_note(
-            document, document.supplier, reprint=True, two_up=True
+            document, document.supplier, reprint=True, a4_one_up=True
         )
         return Path(ruta) if ruta else None
 
@@ -1331,20 +1331,20 @@ class SupplierLedgerPage(QWidget):
         return pagare
 
     def _print_promissory_note(
-        self, pagare, supplier, *, reprint=False, two_up=False
+        self, pagare, supplier, *, reprint=False, a4_one_up=False
     ) -> str | None:
         """Genera el PDF del pagaré y lo abre para que el operador lo imprima."""
         codigos = supplier.legacy_code_list
         codigo = codigos[0] if codigos else None
         nombre = supplier.name.strip().replace(" ", "_")
-        sufijo = "_a4_2up" if two_up else ""
+        sufijo = "_a4" if a4_one_up else ""
         destino = (
             PROMISSORY_NOTES_DIR
             / f"pagare_{pagare.source_code}_{nombre}{sufijo}.pdf"
         )
         try:
-            if two_up:
-                ruta = export_promissory_note_pdf_a4_two_up(
+            if a4_one_up:
+                ruta = export_promissory_note_pdf_a4_one_up(
                     pagare,
                     supplier,
                     str(destino),
@@ -1377,13 +1377,13 @@ class SupplierLedgerPage(QWidget):
                     "supplier_id": supplier.id,
                     "status": pagare.status,
                     "file_path": str(ruta),
-                    "mode": "a4_2up" if two_up else "a5",
+                    "mode": "a4" if a4_one_up else "a5",
                 },
             )
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ruta).resolve()))):
             titulo = (
-                "Imprimir 2 en A4"
-                if two_up
+                "Imprimir en A4"
+                if a4_one_up
                 else ("Reimprimir pagaré" if reprint else "Emitir pagaré")
             )
             QMessageBox.information(

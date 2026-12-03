@@ -88,18 +88,18 @@ def test_el_pdf_del_pagare_es_a5_apaisado(db, tmp_path):
     assert abs(float(page.mediabox.height) - height) < 1
 
 
-def test_el_pdf_a4_2up_tiene_dos_pagares_y_es_a4(db, tmp_path):
+def test_el_pdf_a4_tiene_un_pagare_y_es_a4(db, tmp_path):
     from reportlab.lib.pagesizes import A4
 
     from app.reports.promissory_note_pdf import (
-        export_promissory_note_pdf_a4_two_up,
+        export_promissory_note_pdf_a4_one_up,
     )
 
     supplier = _supplier()
     pagare = _pagare(supplier)
-    destino = tmp_path / "pagare_a4_2up.pdf"
+    destino = tmp_path / "pagare_a4.pdf"
 
-    export_promissory_note_pdf_a4_two_up(
+    export_promissory_note_pdf_a4_one_up(
         pagare,
         supplier,
         str(destino),
@@ -114,8 +114,8 @@ def test_el_pdf_a4_2up_tiene_dos_pagares_y_es_a4(db, tmp_path):
     assert abs(float(page.mediabox.height) - A4[1]) < 1
 
     text = _pdf_text(destino)
-    assert text.count("0636") >= 2
-    assert text.count("REIMPRESIÓN") >= 2
+    assert text.count("0636") >= 1
+    assert text.count("REIMPRESIÓN") >= 1
     assert "CORTAR" in text
 
 
@@ -187,14 +187,14 @@ def test_el_boton_reimprime_un_pagare_nativo_y_audita(
     page.close()
 
 
-def test_el_boton_imprime_dos_pagares_en_a4(db, tmp_path, monkeypatch):
+def test_el_boton_imprime_un_pagare_en_a4(db, tmp_path, monkeypatch):
     from app.models.audit import AuditLog
     from app.services.permission_service import PermissionService
     from app.ui import supplier_ledger
 
     _app()
     PermissionService().seed_defaults()
-    admin = _user("admin_2up", "Administrador")
+    admin = _user("admin_a4", "Administrador")
     supplier = _supplier()
     pagare = _pagare(supplier)
     monkeypatch.setattr(supplier_ledger, "PROMISSORY_NOTES_DIR", tmp_path)
@@ -212,18 +212,18 @@ def test_el_boton_imprime_dos_pagares_en_a4(db, tmp_path, monkeypatch):
     _select_document(page, pagare.id)
     assert page.print_a4_button.isEnabled()
 
-    path = page.print_selected_promissory_note_a4_two_up()
+    path = page.print_selected_promissory_note_a4_one_up()
 
     assert path is not None and path.exists()
-    assert path.name.endswith("_a4_2up.pdf")
+    assert path.name.endswith("_a4.pdf")
     text = _pdf_text(path)
-    assert text.count("0636") >= 2
+    assert text.count("0636") >= 1
     assert "CORTAR" in text
     audit = AuditLog.get(
         AuditLog.action == "reimprimir_pagare_proveedor",
         AuditLog.record_ref == f"SupplierDocument:{pagare.id}",
     )
-    assert audit.new_value["mode"] == "a4_2up"
+    assert audit.new_value["mode"] == "a4"
     page.close()
 
 
