@@ -73,6 +73,7 @@ def main(argv=None) -> int:
     )
     print(
         f"Documentos: {summary['documents']} | "
+        f"Pagaré demo: {summary['promissory_notes']} | "
         f"Pagos: {summary['payments']} | "
         f"Cotizaciones DEMO: {summary['exchange_rates']}"
     )

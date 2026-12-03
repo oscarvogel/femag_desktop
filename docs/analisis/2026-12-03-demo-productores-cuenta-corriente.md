@@ -15,7 +15,7 @@ el recibo de pago (#1019) ni el pagaré (#1004) sin importar datos reales.
 |---|---|---|
 | LOPEZ OSCAR | 0725, 0752 | 9 tickets, pago **OPP-00000001** con retención, saldo 35.080,00 |
 | PRODUCTOR DEMO | 0202 | 1 ticket y pago simple **OPP-00000002** |
-| COOP DEMO | 0101 | 1 ticket y pago anulado **OPP-00000003** |
+| COOP DEMO | 0101 | 1 ticket, pagaré nativo **0900** por 80.000,00 y pago anulado **OPP-00000003** |
 
 El pago de LOPEZ OSCAR reproduce el caso real usado en las validaciones:
 
@@ -23,6 +23,10 @@ El pago de LOPEZ OSCAR reproduce el caso real usado en las validaciones:
 - retención de **500.000,00** sobre 4 tickets previos;
 - total aplicado **1.190.200,00**;
 - saldo pendiente **35.080,00** en el ticket 000000044752.
+
+COOP DEMO tiene además el pagaré nativo **0900** por **80.000,00**, para probar
+la reimpresión y la anulación de un pagaré. Su posición queda en 100.000,00 a
+pagar, 80.000,00 a cobrar y 20.000,00 de neto.
 
 También deja 6 cotizaciones de dólar **demo** (fuente `DEMO`) para las fechas
 del caso y para el 03/12/2026, para poder probar la comparación histórica sin
@@ -49,7 +53,8 @@ una base demo nueva o reseteada también queda con productores.
 3. Elegir **LOPEZ OSCAR** y abrir la pestaña **Pagos**.
 4. Seleccionar **OPP-00000001** y usar **Imprimir recibo**.
 5. Repetir con **COOP DEMO → OPP-00000003** para ver el recibo **ANULADO**.
-6. Abrir **Emitir pagaré** y comprobar que el combo ya lista productores.
+6. En **COOP DEMO → Documentos**, seleccionar el pagaré **0900**.
+7. Abrir **Emitir pagaré** y comprobar que el combo ya lista productores.
 
 ## Validaciones ejecutadas
 

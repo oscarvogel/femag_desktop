@@ -24,6 +24,7 @@ def test_el_seed_crea_productores_tickets_pagos_y_cotizaciones(db):
         "suppliers": 3,
         "suppliers_codes": 4,
         "documents": 11,
+        "promissory_notes": 1,
         "payments": 3,
         "exchange_rates": 6,
     }
@@ -56,6 +57,17 @@ def test_el_seed_crea_productores_tickets_pagos_y_cotizaciones(db):
     assert anulado.is_active is False
     assert anulado.annulment_reason == "Pago demo anulado para probar el recibo"
 
+    from app.models.suppliers import SupplierDocument
+
+    pagare = SupplierDocument.get(
+        (SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE)
+        & (SupplierDocument.source_code == "0900")
+    )
+    assert pagare.is_native is True
+    assert pagare.is_active is True
+    assert pagare.amount == Decimal("80000.00")
+    assert pagare.description == "ANTICIPO DEMO"
+
     rates = list(ExchangeRate.select())
     assert len(rates) == 6
     assert {rate.source for rate in rates} == {"DEMO"}
@@ -71,7 +83,7 @@ def test_el_seed_es_idempotente(db):
 
     assert second == first
     assert Supplier.select().count() == 3
-    assert SupplierDocument.select().count() == 11
+    assert SupplierDocument.select().count() == 12
     assert SupplierPayment.select().count() == 3
     assert ExchangeRate.select().count() == 6
     assert SupplierPayment.get(

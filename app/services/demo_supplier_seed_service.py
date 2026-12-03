@@ -40,11 +40,15 @@ from app.services.supplier_ledger_service import (
     DiscountRequest,
     SupplierLedgerService,
 )
+from app.services.supplier_promissory_note_service import (
+    SupplierPromissoryNoteService,
+)
 
 DEMO_USER = "demo"
 DEMO_PASSWORD = "demo"
 DEMO_SOURCE = "demo"
 DEMO_RATE_SOURCE = "DEMO"
+DEMO_PROMISSORY_NOTE_NUMBER = "0900"
 
 LOPEZ = "LOPEZ OSCAR"
 COOP = "COOP DEMO"
@@ -89,6 +93,7 @@ def seed_demo_suppliers(*, current_user: str = DEMO_USER) -> dict[str, int]:
     _ensure_lopez_payment(suppliers[LOPEZ], documents, current_user)
     _ensure_simple_payment(suppliers[PRODUCTOR], documents, current_user)
     _ensure_annulled_payment(suppliers[COOP], documents, current_user, user)
+    _ensure_promissory_note(suppliers[COOP], current_user)
     return {
         "suppliers": Supplier.select().where(
             Supplier.name.in_((LOPEZ, COOP, PRODUCTOR))
@@ -99,6 +104,15 @@ def seed_demo_suppliers(*, current_user: str = DEMO_USER) -> dict[str, int]:
         "documents": SupplierDocument.select().where(
             SupplierDocument.source_instance == DEMO_SOURCE
         ).count(),
+        "promissory_notes": SupplierDocument.select()
+        .where(
+            (SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE)
+            & (
+                SupplierDocument.source_code
+                == DEMO_PROMISSORY_NOTE_NUMBER
+            )
+        )
+        .count(),
         "payments": SupplierPayment.select()
         .where(
             SupplierPayment.supplier.in_(
@@ -307,6 +321,25 @@ def _ensure_annulled_payment(
         reason="Pago demo anulado para probar el recibo",
     )
     return payment
+
+
+def _ensure_promissory_note(
+    supplier: Supplier, current_user: str
+) -> SupplierDocument:
+    """Un pagaré nativo para poder probar la reimpresión y la anulación."""
+    existing = SupplierDocument.get_or_none(
+        (SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE)
+        & (SupplierDocument.source_code == DEMO_PROMISSORY_NOTE_NUMBER)
+    )
+    if existing is not None:
+        return existing
+    return SupplierPromissoryNoteService(current_user).issue(
+        supplier=supplier,
+        issued_at=date(2026, 5, 7),
+        amount=Decimal("80000.00"),
+        concept="ANTICIPO DEMO",
+        number=DEMO_PROMISSORY_NOTE_NUMBER,
+    )
 
 
 def _ensure_exchange_rates(current_user: str) -> None:
