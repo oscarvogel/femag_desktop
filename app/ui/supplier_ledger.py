@@ -44,7 +44,10 @@ from app.models.suppliers import (
     SupplierDocument,
     SupplierPayment,
 )
-from app.reports.promissory_note_pdf import export_promissory_note_pdf
+from app.reports.promissory_note_pdf import (
+    export_promissory_note_pdf,
+    export_promissory_note_pdf_a4_one_up,
+)
 from app.reports.supplier_position_export import (
     export_supplier_position_pdf,
     export_supplier_position_xlsx,
@@ -54,7 +57,9 @@ from app.services.supplier_femagfab_sync_service import (
     SupplierSyncError,
     can_import_from_femagfab,
 )
+from app.services.audit_service import AuditService
 from app.services.supplier_ledger_service import (
+    AUDIT_MODULE,
     AllocationRequest,
     DiscountRequest,
     SupplierLedgerError,
@@ -82,6 +87,7 @@ from app.services.supplier_promissory_note_service import (
     SupplierPromissoryNoteError,
     SupplierPromissoryNoteService,
     can_issue_promissory_notes,
+    can_reprint_promissory_notes,
 )
 from app.ui.combo_autocomplete import SearchableComboBox
 from app.ui.supplier_compensation_dialog import SupplierCompensationDialog
@@ -355,6 +361,9 @@ class SupplierLedgerPage(QWidget):
         self.annul_note_button = QPushButton("Anular pagaré")
         self.annul_note_button.setObjectName("supplierLedgerAnnulPromissoryNote")
         self.annul_note_button.clicked.connect(self.annul_selected_promissory_note)
+        self.reprint_note_button = QPushButton("Reimprimir")
+        self.reprint_note_button.setObjectName("supplierLedgerReprintPromissoryNote")
+        self.reprint_note_button.clicked.connect(self.reprint_selected_promissory_note)
         self.compensate_button = QPushButton("Compensar")
         self.compensate_button.setObjectName("supplierLedgerCompensate")
         self.compensate_button.clicked.connect(self.compensate_promissory_note)
@@ -389,6 +398,15 @@ class SupplierLedgerPage(QWidget):
             self.DISCOUNT_HEADERS, "supplierLedgerDiscountTable"
         )
         self.discount_table.itemSelectionChanged.connect(self._sync_actions)
+        documents_tab = QWidget()
+        documents_layout = QVBoxLayout(documents_tab)
+        documents_layout.setContentsMargins(0, 0, 0, 0)
+        documents_actions = QHBoxLayout()
+        documents_actions.addStretch(1)
+        documents_actions.addWidget(self.reprint_note_button)
+        documents_layout.addLayout(documents_actions)
+        documents_layout.addWidget(self.document_table, 1)
+
         payments_tab = QWidget()
         payments_layout = QVBoxLayout(payments_tab)
         payments_layout.setContentsMargins(0, 0, 0, 0)
@@ -398,7 +416,7 @@ class SupplierLedgerPage(QWidget):
         payments_layout.addLayout(payments_actions)
         payments_layout.addWidget(self.payment_table, 1)
 
-        self.detail_tabs.addTab(self.document_table, "Documentos")
+        self.detail_tabs.addTab(documents_tab, "Documentos")
         self.detail_tabs.addTab(payments_tab, "Pagos")
         self.detail_tabs.addTab(self.compensation_table, "Compensaciones")
         self.detail_tabs.addTab(self.discount_table, "Retenciones")
@@ -775,6 +793,25 @@ class SupplierLedgerPage(QWidget):
                 f"Anula el pagaré {note.source_code} por $ {format_money(note.amount)}."
             )
 
+        can_reprint = can_reprint_promissory_notes(self.user)
+        reprint_note = self._selected_native_promissory_note()
+        self.reprint_note_button.setEnabled(
+            can_reprint and reprint_note is not None
+        )
+        if not can_reprint:
+            self.reprint_note_button.setToolTip(
+                "No tiene permiso para reimprimir pagarés."
+            )
+        elif reprint_note is None:
+            self.reprint_note_button.setToolTip(
+                "Seleccione un pagaré emitido en FEMAG Desktop en la pestaña Documentos."
+            )
+        else:
+            self.reprint_note_button.setToolTip(
+                f"Reimprime el pagaré {reprint_note.source_code} en la mitad "
+                "superior de una hoja A4; se corta por la línea."
+            )
+
         # Compensar un pagaré contra un ticket: hace falta uno de cada uno con
         # saldo en el productor seleccionado.
         can_compensar = can_compensate(self.user)
@@ -989,10 +1026,10 @@ class SupplierLedgerPage(QWidget):
 
     # ------------------------------------------------------------ pagarés
     def _selected_native_promissory_note(self) -> SupplierDocument | None:
-        """El pagaré **nativo** seleccionado en la tabla de documentos.
+        """El pagaré nativo activo seleccionado en la tabla de documentos.
 
-        Solo se pueden anular los pagarés que emitió FEMAG Desktop: los que
-        vienen del legacy se corrigen en el legacy.
+        Solo se pueden anular o reimprimir los pagarés que emitió FEMAG
+        Desktop: los que vienen del legacy se corrigen en el legacy.
         """
         rows = self.document_table.selectionModel().selectedRows()
         if not rows:
@@ -1043,6 +1080,23 @@ class SupplierLedgerPage(QWidget):
             return None
         self.refresh()
         return anulado
+
+    def reprint_selected_promissory_note(self) -> Path | None:
+        """Reimprime un pagaré nativo activo."""
+        document = self._selected_native_promissory_note()
+        if document is None:
+            return None
+        if not can_reprint_promissory_notes(self.user):
+            QMessageBox.warning(
+                self,
+                "Reimprimir",
+                "No tiene permiso para reimprimir pagarés.",
+            )
+            return None
+        ruta = self._print_promissory_note(
+            document, document.supplier, reprint=True, a4_one_up=True
+        )
+        return Path(ruta) if ruta else None
 
     def _ask_discount_annulment_reason(self, retencion) -> str | None:
         reason, accepted = QInputDialog.getText(
@@ -1238,24 +1292,66 @@ class SupplierLedgerPage(QWidget):
             )
         return pagare
 
-    def _print_promissory_note(self, pagare, supplier) -> str | None:
+    def _print_promissory_note(
+        self, pagare, supplier, *, reprint=False, a4_one_up=False
+    ) -> str | None:
         """Genera el PDF del pagaré y lo abre para que el operador lo imprima."""
         codigos = supplier.legacy_code_list
         codigo = codigos[0] if codigos else None
         nombre = supplier.name.strip().replace(" ", "_")
-        destino = PROMISSORY_NOTES_DIR / f"pagare_{pagare.source_code}_{nombre}.pdf"
+        sufijo = "_a4" if a4_one_up else ""
+        destino = (
+            PROMISSORY_NOTES_DIR
+            / f"pagare_{pagare.source_code}_{nombre}{sufijo}.pdf"
+        )
         try:
-            ruta = export_promissory_note_pdf(
-                pagare, supplier, str(destino), legacy_code=codigo
-            )
+            if a4_one_up:
+                ruta = export_promissory_note_pdf_a4_one_up(
+                    pagare,
+                    supplier,
+                    str(destino),
+                    legacy_code=codigo,
+                    reprint=reprint,
+                    annulled=not pagare.is_active,
+                )
+            else:
+                ruta = export_promissory_note_pdf(
+                    pagare,
+                    supplier,
+                    str(destino),
+                    legacy_code=codigo,
+                    reprint=reprint,
+                    annulled=not pagare.is_active,
+                )
         except OSError as exc:
             QMessageBox.warning(
                 self, "No se pudo imprimir el pagaré", f"No se pudo generar el PDF:\n{exc}"
             )
             return None
+        if reprint:
+            AuditService().record(
+                user=self.current_username,
+                module=AUDIT_MODULE,
+                action="reimprimir_pagare_proveedor",
+                record_ref=f"SupplierDocument:{pagare.id}",
+                new_value={
+                    "number": pagare.source_code,
+                    "supplier_id": supplier.id,
+                    "status": pagare.status,
+                    "file_path": str(ruta),
+                    "mode": "a4" if a4_one_up else "a5",
+                },
+            )
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(ruta).resolve()))):
+            titulo = (
+                "Reimprimir"
+                if a4_one_up
+                else ("Reimprimir pagaré" if reprint else "Emitir pagaré")
+            )
             QMessageBox.information(
-                self, "Emitir pagaré", f"El PDF se generó correctamente en:\n{ruta}"
+                self,
+                titulo,
+                f"El PDF se generó correctamente en:\n{ruta}",
             )
         return ruta
 

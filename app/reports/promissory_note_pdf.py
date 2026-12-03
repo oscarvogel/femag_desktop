@@ -9,7 +9,7 @@ La referencia es el pagaré 0636 del 01/12/2026, que la planta tiene firmado
 (`docs/analisis/pagare_legacy/pagare_legacy_firmado_0914_0636_20261201.jpg`).
 El texto legal se copia tal cual: si legal lo cambia, se cambia acá.
 
-Formato (A4 apaisado, monoespaciado como el formulario del legacy)::
+Formato (A5 apaisado, monoespaciado como el formulario del legacy)::
 
     Sr.: [0914] GONZALEZ OLIVERA DAMIAN              N°: 0636
     Fecha Emision: 01/12/2026                  Por $ 1500000.00
@@ -25,11 +25,13 @@ Formato (A4 apaisado, monoespaciado como el formulario del legacy)::
 
 from __future__ import annotations
 
-from datetime import date
+import tempfile
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from reportlab.lib.pagesizes import A4, landscape
+from pypdf import PdfReader, PdfWriter, Transformation
+from reportlab.lib.pagesizes import A4, A5, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
@@ -94,17 +96,34 @@ def export_promissory_note_pdf(
     path: str,
     *,
     legacy_code: str | None = None,
+    reprint: bool = False,
+    reprinted_at: datetime | None = None,
+    annulled: bool = False,
 ) -> str:
     """Escribe el pagaré en PDF y devuelve la ruta del archivo.
 
     ``document`` es el `SupplierDocument` emitido (#1004) y ``supplier`` el
     productor. El código del legacy y el DNI se imprimen si están conocidos:
     el legacy los deja a mano cuando no los tiene.
+
+    ``reprint`` agrega la leyenda **REIMPRESIÓN** con fecha y hora, para que
+    una copia no se confunda con el original. ``annulled`` agrega la marca
+    **ANULADO** y una marca de agua, para que un pagaré anulado no circule
+    como válido.
     """
     destino = Path(path)
     destino.parent.mkdir(parents=True, exist_ok=True)
+    # El formulario del legacy es A5 apaisado. Se mantiene el diseno en
+    # coordenadas A4 apaisadas y se escala para que entre exacto en A5.
     ancho, alto = landscape(A4)
-    pdf = canvas.Canvas(str(destino), pagesize=(ancho, alto))
+    page_width, page_height = landscape(A5)
+    escala = min(page_width / ancho, page_height / alto)
+    pdf = canvas.Canvas(str(destino), pagesize=(page_width, page_height))
+    pdf.scale(escala, escala)
+    pdf.translate(
+        (page_width / escala - ancho) / 2,
+        (page_height / escala - alto) / 2,
+    )
 
     margen = 12 * mm
     numero = str(document.source_code or "")
@@ -212,6 +231,100 @@ def export_promissory_note_pdf(
     pdf.setFont("Courier", 11)
     pdf.drawCentredString(firma_x + 16 * mm, y_firma - 1 * mm, "Firma")
 
+    if annulled:
+        _draw_annulled(pdf, ancho, alto)
+    if reprint:
+        _draw_reprint(pdf, ancho, reprinted_at)
+
     pdf.showPage()
     pdf.save()
     return str(destino)
+
+
+def export_promissory_note_pdf_a4_one_up(
+    document,
+    supplier,
+    path: str,
+    *,
+    legacy_code: str | None = None,
+    reprint: bool = True,
+    reprinted_at: datetime | None = None,
+    annulled: bool = False,
+) -> str:
+    """Un pagaré A5 apaisado en la mitad superior de una hoja A4 vertical.
+
+    Pensado para impresoras que solo tienen A4: se imprime en A4 vertical,
+    se corta por la línea del medio y la mitad superior es el pagaré A5.
+    """
+    destino = Path(path)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        single = Path(tmp) / "pagare_a5.pdf"
+        overlay = Path(tmp) / "corte.pdf"
+        export_promissory_note_pdf(
+            document,
+            supplier,
+            str(single),
+            legacy_code=legacy_code,
+            reprint=reprint,
+            reprinted_at=reprinted_at,
+            annulled=annulled,
+        )
+        _build_cut_overlay(overlay)
+
+        a5_page = PdfReader(str(single)).pages[0]
+        cut_page = PdfReader(str(overlay)).pages[0]
+        a4_width, a4_height = A4
+        _, a5_height = landscape(A5)
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=a4_width, height=a4_height)
+        # La mitad superior es el pagaré A5; la inferior queda en blanco para
+        # cortar y descartar.
+        page.merge_transformed_page(
+            a5_page, Transformation().translate(0, a5_height)
+        )
+        page.merge_transformed_page(cut_page, Transformation().translate(0, 0))
+        with destino.open("wb") as handle:
+            writer.write(handle)
+    return str(destino)
+
+
+def _build_cut_overlay(path: Path) -> None:
+    """Linea punteada y leyenda CORTAR entre las dos copias A5."""
+    a4_width, _ = A4
+    _, a5_height = landscape(A5)
+    overlay = canvas.Canvas(str(path), pagesize=A4)
+    overlay.setDash(3, 2)
+    overlay.setLineWidth(0.5)
+    overlay.line(8 * mm, a5_height, a4_width - 8 * mm, a5_height)
+    overlay.setDash()
+    overlay.setFont("Helvetica", 6)
+    overlay.drawCentredString(a4_width / 2, a5_height + 2 * mm, "CORTAR")
+    overlay.save()
+
+
+def _draw_annulled(pdf, ancho: float, alto: float) -> None:
+    """Marca un pagaré anulado: banner y agua, sin tapar los datos."""
+    pdf.saveState()
+    pdf.setFillColorRGB(0.75, 0.05, 0.05)
+    pdf.setFont("Helvetica-Bold", 18)
+    pdf.drawCentredString(ancho / 2, alto - 10 * mm, "ANULADO")
+    pdf.setFillAlpha(0.16)
+    pdf.translate(ancho / 2, alto / 2)
+    pdf.rotate(30)
+    pdf.setFont("Helvetica-Bold", 90)
+    pdf.drawCentredString(0, 0, "ANULADO")
+    pdf.restoreState()
+
+
+def _draw_reprint(pdf, ancho: float, reprinted_at: datetime | None) -> None:
+    """Leyenda de copia: distingue una reimpresión del original."""
+    stamp = (reprinted_at or datetime.now()).strftime("%d/%m/%Y %H:%M")
+    pdf.saveState()
+    pdf.setFillColorRGB(0.35, 0.35, 0.35)
+    pdf.setFont("Helvetica-Bold", 9)
+    pdf.drawCentredString(
+        ancho / 2, 7 * mm, f"REIMPRESIÓN - copia generada el {stamp}"
+    )
+    pdf.restoreState()

@@ -78,6 +78,17 @@ def can_issue_promissory_notes(user: User | None) -> bool:
     return PermissionService().has_permission(user, MENU_SECTION, "crear", MENU_TITLE)
 
 
+def can_reprint_promissory_notes(user: User | None) -> bool:
+    """Permiso para reimprimir un pagaré ya emitido (``reimprimir``)."""
+    if user is None or not getattr(user, "active", False):
+        return False
+    if PermissionService.is_administrator(user):
+        return True
+    return PermissionService().has_permission(
+        user, MENU_SECTION, "reimprimir", MENU_TITLE
+    )
+
+
 @dataclass(frozen=True)
 class PromissoryNoteNumber:
     """El numero que se va a usar y de donde salio."""
