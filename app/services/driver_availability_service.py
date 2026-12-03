@@ -3,6 +3,33 @@ from app.models.masters import Driver
 from app.services.audit_service import AuditService
 
 
+class DriverBlockedError(ValueError):
+    """Bloqueo de chofer con las órdenes que lo están bloqueando (#987).
+
+    El mensaje incluye número y estado de cada OC activa para que el operador
+    pueda encontrarlas aunque no estén en la primera página del listado.
+    """
+
+    def __init__(self, driver: Driver, blocking_orders: list[LoadOrder] | None = None):
+        self.driver = driver
+        self.blocking_orders = list(blocking_orders or [])
+        if self.blocking_orders:
+            detalle = ", ".join(
+                f"OC-{order.order_number:06d} ({order.status})"
+                for order in self.blocking_orders
+            )
+            message = (
+                f"El chofer {driver.name} esta bloqueado por una carga activa: "
+                f"{detalle}."
+            )
+        else:
+            message = (
+                f"El chofer {driver.name} esta bloqueado: figura como no disponible. "
+                "Revise su estado en el maestro de choferes."
+            )
+        super().__init__(message)
+
+
 class DriverAvailabilityService:
     def __init__(self, current_user: str | None = None, audit_service: AuditService | None = None):
         self.current_user = current_user
@@ -16,8 +43,11 @@ class DriverAvailabilityService:
         )
         if excluding_order is not None:
             active_query = active_query.where(LoadOrder.id != excluding_order.id)
-        if not driver.available or active_query.exists():
-            raise ValueError(f"El chofer {driver.name} esta bloqueado por una carga activa.")
+        blocking_orders = list(
+            active_query.order_by(LoadOrder.date.desc(), LoadOrder.order_number.desc())
+        )
+        if blocking_orders or not driver.available:
+            raise DriverBlockedError(driver, blocking_orders)
 
     def lock_driver(self, driver: Driver, order: LoadOrder) -> None:
         Driver.update(available=False).where(Driver.id == driver.id).execute()

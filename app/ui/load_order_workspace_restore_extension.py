@@ -3,7 +3,7 @@ from __future__ import annotations
 import webbrowser
 from pathlib import Path
 
-from PyQt5.QtCore import QDate, Qt
+from PyQt5.QtCore import QDate, Qt, QTimer
 from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -222,6 +222,12 @@ def _restored_load_order_page(self):
     for client in client_rows:
         client_filter.addItem(client.name, client.id)
 
+    status_filter = QComboBox()
+    status_filter.setObjectName("loadOrderStatusFilter")
+    status_filter.addItem("Todos los estados", None)
+    for status in (*LoadOrder.ACTIVE_STATUSES, *LoadOrder.FINAL_STATUSES):
+        status_filter.addItem(desktop._display_status(status), status)
+
     date_enabled = QCheckBox("Filtrar fecha")
     date_enabled.setObjectName("loadOrderDateFilterEnabled")
     date_filter = QDateEdit()
@@ -231,6 +237,14 @@ def _restored_load_order_page(self):
     date_filter.setDate(QDate.currentDate())
     date_filter.setEnabled(False)
     date_enabled.toggled.connect(date_filter.setEnabled)
+
+    quick_search = QLineEdit()
+    quick_search.setObjectName("loadOrderQuickSearchInput")
+    quick_search.setPlaceholderText(
+        "Buscar en toda la base por cliente, transportista, chofer, patente o "
+        "artículo..."
+    )
+    quick_search.setClearButtonEnabled(True)
 
     search_button = desktop._action_button("searchLoadOrderButton", "Aplicar filtros")
     clear_filters_button = desktop._action_button(
@@ -242,11 +256,16 @@ def _restored_load_order_page(self):
     filters_layout.addWidget(order_filter, 1, 0)
     filters_layout.addWidget(QLabel("Cliente"), 0, 1)
     filters_layout.addWidget(client_filter, 1, 1)
-    filters_layout.addWidget(date_enabled, 0, 2)
-    filters_layout.addWidget(date_filter, 1, 2)
-    filters_layout.addWidget(search_button, 1, 3)
-    filters_layout.addWidget(clear_filters_button, 1, 4)
+    filters_layout.addWidget(QLabel("Estado"), 0, 2)
+    filters_layout.addWidget(status_filter, 1, 2)
+    filters_layout.addWidget(date_enabled, 0, 3)
+    filters_layout.addWidget(date_filter, 1, 3)
+    filters_layout.addWidget(QLabel("Búsqueda rápida"), 0, 4)
+    filters_layout.addWidget(quick_search, 1, 4, 1, 2)
+    filters_layout.addWidget(search_button, 2, 4)
+    filters_layout.addWidget(clear_filters_button, 2, 5)
     filters_layout.setColumnStretch(1, 1)
+    filters_layout.setColumnStretch(4, 2)
     left_layout.addWidget(filters)
 
     results_label = QLabel("")
@@ -310,9 +329,13 @@ def _restored_load_order_page(self):
             page_state["page"] = max(1, int(page_number))
 
         day = date_filter.date().toPyDate() if date_enabled.isChecked() else None
+        search_text = quick_search.text().strip() or None
+        status_value = status_filter.currentData()
         rows, total = service.list_orders_page(
             page=page_state["page"],
             page_size=page_state["page_size"],
+            search=search_text,
+            status=status_value,
             client=_selected_client(),
             day=day,
             order_number=_parsed_order_number(),
@@ -327,6 +350,8 @@ def _restored_load_order_page(self):
             rows, total = service.list_orders_page(
                 page=page_state["page"],
                 page_size=page_state["page_size"],
+                search=search_text,
+                status=status_value,
                 client=_selected_client(),
                 day=day,
                 order_number=_parsed_order_number(),
@@ -379,12 +404,15 @@ def _restored_load_order_page(self):
             load_selected(selected_row)
         active_filters = bool(
             order_filter.text().strip()
+            or quick_search.text().strip()
+            or status_filter.currentData()
             or client_filter.currentData()
             or date_enabled.isChecked()
         )
         mode = "filtradas" if active_filters else "más recientes"
         results_label.setText(
-            f"Mostrando {len(rows)} órdenes {mode} en esta página."
+            f"Mostrando {len(rows)} de {page_state['total']} órdenes {mode} "
+            "en esta página."
         )
         page_label.setText(
             f"Página {page_state['page']} de {page_state['pages']} · "
@@ -792,6 +820,8 @@ def _restored_load_order_page(self):
     def clear_filters() -> None:
         order_filter.clear()
         client_filter.setCurrentIndex(0)
+        quick_search.clear()
+        status_filter.setCurrentIndex(0)
         date_enabled.setChecked(False)
         date_filter.setDate(QDate.currentDate())
         page_state["page"] = 1
@@ -808,6 +838,14 @@ def _restored_load_order_page(self):
     def next_page() -> None:
         if page_state["page"] < page_state["pages"]:
             refresh(page_number=page_state["page"] + 1)
+
+    quick_search_timer = QTimer(page)
+    quick_search_timer.setSingleShot(True)
+    quick_search_timer.setInterval(250)
+    quick_search_timer.timeout.connect(apply_filters)
+    quick_search.textChanged.connect(lambda _text: quick_search_timer.start())
+    quick_search.returnPressed.connect(apply_filters)
+    status_filter.currentIndexChanged.connect(lambda _index: apply_filters())
 
     table.currentCellChanged.connect(
         lambda row, _column, _previous_row, _previous_column: load_selected(row)

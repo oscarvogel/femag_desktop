@@ -341,6 +341,7 @@ class LoadOrderService:
         page: int = 1,
         page_size: int = 50,
         search: str | None = None,
+        status: str | None = None,
         client: Client | None = None,
         day: date | None = None,
         order_number: int | None = None,
@@ -348,11 +349,14 @@ class LoadOrderService:
         """Devuelve una página de órdenes y el total global filtrado.
 
         La búsqueda se resuelve en SQL sobre toda la base; nunca se limita
-        a las filas ya visibles en la grilla.
+        a las filas ya visibles en la grilla. El total es el de todas las
+        coincidencias y la paginación se aplica después del WHERE (#987).
         """
         page = max(1, int(page))
         page_size = max(1, int(page_size))
         query = LoadOrder.select()
+        if status is not None:
+            query = query.where(LoadOrder.status == status)
         if client is not None:
             client = self._require_instance(client, Client, "cliente")
             destination_orders = LoadOrderDestination.select(
@@ -381,7 +385,9 @@ class LoadOrderService:
                 LoadOrderDestination.client.in_(client_ids)
                 | LoadOrderDestination.delivery_address.in_(address_ids)
             )
-            product_ids = Product.select(Product.id).where(Product.name.contains(term))
+            product_ids = Product.select(Product.id).where(
+                Product.name.contains(term) | Product.codigo.contains(term)
+            )
             product_orders = LoadOrderProduct.select(LoadOrderProduct.order).where(
                 LoadOrderProduct.product.in_(product_ids)
             )
@@ -389,13 +395,15 @@ class LoadOrderService:
             condition = (
                 LoadOrder.status.contains(term)
                 | LoadOrder.observations.contains(term)
+                | LoadOrder.trailer_domain.contains(term)
+                | LoadOrder.client.in_(client_ids)
                 | LoadOrder.carrier.in_(carrier_ids)
                 | LoadOrder.driver.in_(driver_ids)
                 | LoadOrder.truck.in_(truck_ids)
                 | LoadOrder.id.in_(destination_orders)
                 | LoadOrder.id.in_(product_orders)
             )
-            normalized_number = term.upper().replace("OC-", "").strip()
+            normalized_number = term.upper().replace("OC-", "").replace("OC ", "").strip()
             if normalized_number.isdigit():
                 condition = condition | (LoadOrder.order_number == int(normalized_number))
             query = query.where(condition)

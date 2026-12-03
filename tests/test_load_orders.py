@@ -535,6 +535,147 @@ def test_list_orders_page_uses_50_rows_and_searches_full_database(db):
     assert [row.order_number for row in matches] == [1]
 
 
+def test_load_order_page_search_reaches_orders_outside_first_page(db):
+    """Regresión #987: la búsqueda debe resolver en SQL antes de paginar."""
+    from datetime import date, timedelta
+
+    from app.models.load_orders import (
+        LoadOrder,
+        LoadOrderDestination,
+        LoadOrderProduct,
+    )
+    from app.models.masters import Client, ClientAddress, Driver, Product
+    from app.services.load_order_service import LoadOrderService
+
+    data = _master_data()
+    target_driver = Driver.create(
+        name="PIEDAD JONATAN OMAR",
+        carrier=data["carrier"],
+        document="135",
+    )
+    historic_client = Client.create(
+        name="Cliente Historico Buscable",
+        cuit="30700000999",
+        iva_condition="RI",
+    )
+    historic_address = ClientAddress.create(
+        client=historic_client,
+        address_type="entrega",
+        province="Misiones",
+        city="Eldorado",
+        address="Ruta historica 999",
+    )
+    searchable_product = Product.create(
+        name="Producto Buscable",
+        codigo="COD-987",
+        unit="kg",
+    )
+
+    driver_order_numbers = {20, 40, 60, 80, 100, 120, 140, 150}
+    for number in range(1, 151):
+        order = LoadOrder.create(
+            order_number=number,
+            date=date(2026, 1, 1) + timedelta(days=number),
+            carrier=data["carrier"],
+            driver=target_driver if number in driver_order_numbers else data["driver"],
+            truck=data["truck"],
+            status=(
+                LoadOrder.STATUS_PENDING
+                if number == 60
+                else LoadOrder.STATUS_CLOSED
+            ),
+            created_by="search_test",
+            updated_by="search_test",
+        )
+        LoadOrderDestination.create(
+            order=order,
+            client=historic_client if number == 20 else data["client"],
+            delivery_address=(
+                historic_address if number == 20 else data["address"]
+            ),
+            sequence=1,
+        )
+        if number == 10:
+            LoadOrderProduct.create(
+                order=order,
+                product=searchable_product,
+                quantity=1,
+                unit="kg",
+            )
+
+    service = LoadOrderService(current_user="search_test")
+
+    # La OC 60 (Pendiente) queda fuera de las primeras 50 por fecha.
+    first_page, total = service.list_orders_page(page=1, page_size=50)
+    assert total == 150
+    assert 60 not in [order.order_number for order in first_page]
+
+    matches, match_total = service.list_orders_page(
+        page=1,
+        page_size=50,
+        search="piedad",
+    )
+    assert match_total == 8
+    assert {order.order_number for order in matches} == driver_order_numbers
+    assert len({order.id for order in matches}) == 8
+
+    pending_matches, pending_total = service.list_orders_page(
+        page=1,
+        page_size=50,
+        search="PIEDAD",
+        status=LoadOrder.STATUS_PENDING,
+    )
+    assert pending_total == 1
+    assert [order.order_number for order in pending_matches] == [60]
+
+    number_matches, number_total = service.list_orders_page(
+        page=1,
+        page_size=50,
+        search="OC-000060",
+    )
+    assert number_total == 1
+    assert [order.order_number for order in number_matches] == [60]
+
+    filtered_matches, filtered_total = service.list_orders_page(
+        page=1,
+        page_size=50,
+        order_number=60,
+    )
+    assert filtered_total == 1
+    assert [order.order_number for order in filtered_matches] == [60]
+
+    product_matches, product_total = service.list_orders_page(
+        page=1,
+        page_size=50,
+        search="cod-987",
+    )
+    assert product_total == 1
+    assert [order.order_number for order in product_matches] == [10]
+
+    client_matches, client_total = service.list_orders_page(
+        page=1,
+        page_size=50,
+        search="historico buscable",
+    )
+    assert client_total == 1
+    assert [order.order_number for order in client_matches] == [20]
+
+    page_one, searched_total = service.list_orders_page(
+        page=1,
+        page_size=5,
+        search="piedad",
+    )
+    page_two, searched_total_second = service.list_orders_page(
+        page=2,
+        page_size=5,
+        search="piedad",
+    )
+    assert searched_total == searched_total_second == 8
+    assert len(page_one) == 5
+    assert len(page_two) == 3
+    assert not {order.id for order in page_one} & {order.id for order in page_two}
+
+
 def test_build_grid_snapshots_preserves_visible_order_data(db):
     from app.services.load_order_service import LoadOrderService
 
@@ -734,6 +875,51 @@ def test_change_active_order_to_blocked_driver_is_rejected(db):
 
     with pytest.raises(ValueError, match="chofer.*bloqueado"):
         service.update_order(order, driver=other_driver)
+
+def test_driver_blocked_message_identifies_every_active_order(db):
+    from datetime import date
+
+    from app.models.load_orders import LoadOrder
+    from app.models.masters import Driver
+    from app.services.driver_availability_service import (
+        DriverAvailabilityService,
+        DriverBlockedError,
+    )
+
+    data = _master_data()
+    blocked_driver = Driver.create(
+        name="PIEDAD JONATAN OMAR",
+        carrier=data["carrier"],
+        available=False,
+    )
+    LoadOrder.create(
+        order_number=138,
+        date=date(2026, 11, 20),
+        carrier=data["carrier"],
+        driver=blocked_driver,
+        truck=data["truck"],
+        status=LoadOrder.STATUS_ISSUED,
+    )
+    LoadOrder.create(
+        order_number=155,
+        date=date(2026, 10, 27),
+        carrier=data["carrier"],
+        driver=blocked_driver,
+        truck=data["truck"],
+        status=LoadOrder.STATUS_PENDING,
+    )
+
+    with pytest.raises(DriverBlockedError) as exc_info:
+        DriverAvailabilityService().ensure_available(blocked_driver)
+
+    message = str(exc_info.value)
+    assert "PIEDAD JONATAN OMAR" in message
+    assert "OC-000138" in message
+    assert "OC-000155" in message
+    assert LoadOrder.STATUS_ISSUED in message
+    assert LoadOrder.STATUS_PENDING in message
+    assert [order.order_number for order in exc_info.value.blocking_orders] == [138, 155]
+
 
 def test_available_drivers_excludes_blocked_active_drivers(db):
     from app.models.masters import Driver

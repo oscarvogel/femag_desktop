@@ -82,6 +82,7 @@ from app.models.masters import (
     Truck,
 )
 from app.services.auth_service import AuthService
+from app.services.driver_availability_service import DriverBlockedError
 from app.services.load_order_closure_service import LoadOrderClosureService
 from app.services.load_order_operation_service import LoadOrderOperationService
 from app.services.load_order_service import LoadOrderService
@@ -5046,6 +5047,29 @@ class LoadOrderEntryDialog(QDialog):
         cleaned = "".join(ch for ch in data.strip().upper() if ch.isalnum())
         return cleaned or None
 
+    def _show_driver_blocked(self, exc: DriverBlockedError) -> None:
+        """Muestra la OC que bloquea al chofer y permite abrir su detalle (#987)."""
+        message = str(exc)
+        if not exc.blocking_orders:
+            self.feedback.show_error(message, focus_widget=self.driver_combo)
+            return
+        box = QMessageBox(self)
+        box.setObjectName("driverBlockedDialog")
+        box.setWindowTitle("Chofer bloqueado")
+        box.setIcon(QMessageBox.Warning)
+        box.setText(message)
+        detail = "\n".join(
+            f"OC-{order.order_number:06d} · {_display_status(order.status)} · "
+            f"{order.date.strftime('%d/%m/%Y')}"
+            for order in exc.blocking_orders
+        )
+        box.setInformativeText("Órdenes activas que bloquean al chofer:\n" + detail)
+        view_button = box.addButton("Ver orden bloqueante", QMessageBox.ActionRole)
+        box.addButton("Cerrar", QMessageBox.RejectRole)
+        box.exec_()
+        if box.clickedButton() is view_button:
+            LoadOrderDetailDialog(exc.blocking_orders[0], self).exec_()
+
     def _save(self) -> None:
         reason, focus_widget, step, destination_row = self._save_blocking_issue()
         if reason:
@@ -5124,6 +5148,10 @@ class LoadOrderEntryDialog(QDialog):
                     trailer_domain=self._selected_trailer_domain(),
                 )
             self.accept()
+        except DriverBlockedError as exc:
+            logger.warning("Guardar orden bloqueado por disponibilidad del chofer: %s", exc)
+            self._show_driver_blocked(exc)
+            self._update_save_button_state()
         except Exception as exc:
             logger.exception("No se pudo guardar la orden de carga")
             message = str(exc).strip()
