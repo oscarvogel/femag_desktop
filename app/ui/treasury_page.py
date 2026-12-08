@@ -1,9 +1,10 @@
 """Pantalla "Tesorería" (#1042).
 
-Muestra las cajas y bancos con su saldo actual, y el libro de movimientos de la
-cuenta seleccionada con el saldo corrido. Desde acá se crean y editan las
-cuentas con su saldo de apertura; los movimientos, las transferencias y los
-gastos quedan para las etapas siguientes del módulo.
+Muestra las cajas y bancos con su saldo actual, el libro de movimientos de la
+cuenta seleccionada con el saldo corrido y las transferencias entre cuentas.
+Desde acá se crean y editan las cuentas con su saldo de apertura, se registran
+transferencias y gastos/ingresos, y se anula una transferencia o se reversa un
+movimiento. Nada se edita ni se borra: un error se corrige con el contrario.
 
 El saldo corriente respeta el filtro de fechas: arranca en el saldo de la
 cuenta al día anterior al "desde" y suma o resta cada movimiento hasta la
@@ -35,17 +36,21 @@ from PyQt5.QtWidgets import (
 )
 
 from app.models.security import User
-from app.models.treasury import CashAccount, CashMovement
+from app.models.treasury import CashAccount, CashMovement, CashTransfer
 from app.services.money import quantize_money
 from app.services.treasury_service import (
     TreasuryError,
     TreasuryService,
+    can_annul_treasury,
     can_create_treasury_accounts,
     can_edit_treasury_accounts,
     can_view_treasury,
 )
+from app.ui.audit_reason_dialog import AuditReasonDialog
 from app.ui.supplier_payment_dialog import format_money
 from app.ui.treasury_account_dialog import KIND_LABELS, TreasuryAccountDialog
+from app.ui.treasury_movement_dialog import DIRECTION_LABELS, TreasuryMovementDialog
+from app.ui.treasury_transfer_dialog import TreasuryTransferDialog
 
 ZERO = Decimal("0.00")
 
@@ -94,6 +99,15 @@ class TreasuryPage(QWidget):
         "Importe",
         "Saldo",
     )
+    TRANSFER_HEADERS = (
+        "Fecha",
+        "Origen",
+        "Destino",
+        "Importe",
+        "Concepto",
+        "Estado",
+        "Registró",
+    )
 
     def __init__(
         self,
@@ -109,6 +123,8 @@ class TreasuryPage(QWidget):
         self.current_username = current_username
         self.service = service or TreasuryService(current_username)
         self._accounts: list[CashAccount] = []
+        self._movement_rows: list[CashMovement] = []
+        self._transfer_rows: list[CashTransfer] = []
         self._build_ui()
         self.refresh()
 
@@ -134,6 +150,12 @@ class TreasuryPage(QWidget):
         self.edit_account_button = QPushButton("Editar cuenta")
         self.edit_account_button.setObjectName("treasuryEditAccountButton")
         self.edit_account_button.clicked.connect(self.edit_account)
+        self.new_transfer_button = QPushButton("Transferencia")
+        self.new_transfer_button.setObjectName("treasuryNewTransferButton")
+        self.new_transfer_button.clicked.connect(self.create_transfer)
+        self.new_movement_button = QPushButton("Gasto / Ingreso")
+        self.new_movement_button.setObjectName("treasuryNewMovementButton")
+        self.new_movement_button.clicked.connect(self.create_movement)
         self.seed_button = QPushButton("Crear cuentas iniciales")
         self.seed_button.setObjectName("treasurySeedDefaultAccountsButton")
         self.seed_button.clicked.connect(self.seed_default_accounts)
@@ -142,6 +164,8 @@ class TreasuryPage(QWidget):
         self.refresh_button.clicked.connect(self.refresh)
         header.addWidget(self.new_account_button, 0, Qt.AlignTop)
         header.addWidget(self.edit_account_button, 0, Qt.AlignTop)
+        header.addWidget(self.new_transfer_button, 0, Qt.AlignTop)
+        header.addWidget(self.new_movement_button, 0, Qt.AlignTop)
         header.addWidget(self.seed_button, 0, Qt.AlignTop)
         header.addWidget(self.refresh_button, 0, Qt.AlignTop)
         root.addLayout(header)
@@ -173,7 +197,7 @@ class TreasuryPage(QWidget):
 
         self.consult_button = QPushButton("Consultar")
         self.consult_button.setObjectName("treasuryConsultButton")
-        self.consult_button.clicked.connect(self.refresh_movements)
+        self.consult_button.clicked.connect(self.consult)
         self.clear_button = QPushButton("Limpiar filtros")
         self.clear_button.setObjectName("treasuryClearFiltersButton")
         self.clear_button.clicked.connect(self.clear_filters)
@@ -203,17 +227,46 @@ class TreasuryPage(QWidget):
         detail = QWidget()
         detail_layout = QVBoxLayout(detail)
         detail_layout.setContentsMargins(0, 0, 0, 0)
+        movements_header = QHBoxLayout()
         self.movements_title = QLabel("Movimientos")
         self.movements_title.setObjectName("treasuryMovementsTitle")
         self.movements_title.setStyleSheet("font-size:15px;font-weight:700;")
-        detail_layout.addWidget(self.movements_title)
+        movements_header.addWidget(self.movements_title, 1)
+        self.reverse_movement_button = QPushButton("Reversar movimiento")
+        self.reverse_movement_button.setObjectName("treasuryReverseMovementButton")
+        self.reverse_movement_button.clicked.connect(self.reverse_selected_movement)
+        movements_header.addWidget(self.reverse_movement_button)
+        detail_layout.addLayout(movements_header)
         self.movements_table = _table(
             self.MOVEMENT_HEADERS, "treasuryMovementsTable"
         )
+        self.movements_table.itemSelectionChanged.connect(self._sync_actions)
         detail_layout.addWidget(self.movements_table, 1)
         splitter.addWidget(detail)
+
+        transfers = QWidget()
+        transfers_layout = QVBoxLayout(transfers)
+        transfers_layout.setContentsMargins(0, 0, 0, 0)
+        transfers_header = QHBoxLayout()
+        self.transfers_title = QLabel("Transferencias")
+        self.transfers_title.setObjectName("treasuryTransfersTitle")
+        self.transfers_title.setStyleSheet("font-size:15px;font-weight:700;")
+        transfers_header.addWidget(self.transfers_title, 1)
+        self.annul_transfer_button = QPushButton("Anular transferencia")
+        self.annul_transfer_button.setObjectName("treasuryAnnulTransferButton")
+        self.annul_transfer_button.clicked.connect(self.annul_selected_transfer)
+        transfers_header.addWidget(self.annul_transfer_button)
+        transfers_layout.addLayout(transfers_header)
+        self.transfers_table = _table(
+            self.TRANSFER_HEADERS, "treasuryTransfersTable"
+        )
+        self.transfers_table.itemSelectionChanged.connect(self._sync_actions)
+        transfers_layout.addWidget(self.transfers_table, 1)
+        splitter.addWidget(transfers)
+
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(2, 1)
         root.addWidget(splitter, 1)
 
     def _on_date_filter_toggled(self, checked: bool) -> None:
@@ -231,11 +284,22 @@ class TreasuryPage(QWidget):
                 target = self.accounts_table.item(0, 0).data(Qt.UserRole)
                 self._select_account(target)
         self.refresh_movements()
+        self.refresh_transfers()
         self._sync_actions()
 
     def refresh_movements(self) -> None:
         """Recarga solo la grilla de movimientos con los filtros vigentes."""
         self._load_movements()
+        self._sync_actions()
+
+    def consult(self) -> None:
+        """Recarga movimientos y transferencias con los filtros vigentes."""
+        self.refresh_movements()
+        self.refresh_transfers()
+
+    def refresh_transfers(self) -> None:
+        """Recarga la grilla de transferencias con el filtro de fechas."""
+        self._load_transfers()
         self._sync_actions()
 
     def _render_accounts(self) -> None:
@@ -307,9 +371,30 @@ class TreasuryPage(QWidget):
         self._load_movements()
         self._sync_actions()
 
+    def _selected_movement(self) -> CashMovement | None:
+        selection = self.movements_table.selectionModel()
+        rows = selection.selectedRows() if selection else []
+        if not rows:
+            return None
+        row = rows[0].row()
+        if 0 <= row < len(self._movement_rows):
+            return self._movement_rows[row]
+        return None
+
+    def _selected_transfer(self) -> CashTransfer | None:
+        selection = self.transfers_table.selectionModel()
+        rows = selection.selectedRows() if selection else []
+        if not rows:
+            return None
+        row = rows[0].row()
+        if 0 <= row < len(self._transfer_rows):
+            return self._transfer_rows[row]
+        return None
+
     def _load_movements(self) -> None:
         table = self.movements_table
         table.setRowCount(0)
+        self._movement_rows = []
         account = self._selected_account()
         if account is None:
             self.movements_title.setText("Movimientos")
@@ -342,17 +427,47 @@ class TreasuryPage(QWidget):
         table.setRowCount(len(rows))
         for row, (movement, saldo) in enumerate(rows):
             table.setItem(row, 0, _date_item(movement.movement_date))
-            table.setItem(row, 1, QTableWidgetItem(movement.concept))
+            concept_item = QTableWidgetItem(movement.concept)
+            concept_item.setData(Qt.UserRole + 1, movement.id)
+            table.setItem(row, 1, concept_item)
             table.setItem(row, 2, QTableWidgetItem(movement.detail or ""))
-            direction = (
-                "Ingreso"
-                if movement.direction == CashMovement.DIRECTION_IN
-                else "Egreso"
+            table.setItem(
+                row,
+                3,
+                QTableWidgetItem(
+                    DIRECTION_LABELS.get(movement.direction, movement.direction)
+                ),
             )
-            table.setItem(row, 3, QTableWidgetItem(direction))
             table.setItem(row, 4, _money_item(movement.amount))
             saldo_item = _money_item(saldo)
             table.setItem(row, 5, saldo_item)
+        self._movement_rows = [movement for movement, _saldo in rows]
+
+    def _load_transfers(self) -> None:
+        table = self.transfers_table
+        table.setRowCount(0)
+        date_from, date_to = self._date_range()
+        transfers = self.service.list_transfers(
+            date_from=date_from, date_to=date_to
+        )
+        self._transfer_rows = list(transfers)
+        table.setRowCount(len(transfers))
+        for row, transfer in enumerate(transfers):
+            date_item = _date_item(transfer.transfer_date)
+            date_item.setData(Qt.UserRole + 1, transfer.id)
+            table.setItem(row, 0, date_item)
+            table.setItem(row, 1, QTableWidgetItem(transfer.from_account.name))
+            table.setItem(row, 2, QTableWidgetItem(transfer.to_account.name))
+            table.setItem(row, 3, _money_item(transfer.amount))
+            table.setItem(row, 4, QTableWidgetItem(transfer.concept))
+            table.setItem(
+                row,
+                5,
+                QTableWidgetItem(
+                    "Activa" if transfer.is_active else "Anulada"
+                ),
+            )
+            table.setItem(row, 6, QTableWidgetItem(transfer.created_by))
 
     def _date_range(self) -> tuple[date | None, date | None]:
         if not self.date_filter_check.isChecked():
@@ -363,11 +478,7 @@ class TreasuryPage(QWidget):
     def _matches(movement: CashMovement, search: str) -> bool:
         if not search:
             return True
-        direction = (
-            "Ingreso"
-            if movement.direction == CashMovement.DIRECTION_IN
-            else "Egreso"
-        )
+        direction = DIRECTION_LABELS.get(movement.direction, movement.direction)
         values = (
             movement.concept or "",
             movement.detail or "",
@@ -384,6 +495,7 @@ class TreasuryPage(QWidget):
         self.date_to.setDate(today)
         self.search_input.clear()
         self.refresh_movements()
+        self.refresh_transfers()
 
     # ------------------------------------------------------------ acciones
     def _sync_actions(self) -> None:
@@ -423,6 +535,81 @@ class TreasuryPage(QWidget):
         self.clear_button.setEnabled(can_view)
         self.date_filter_check.setEnabled(can_view)
         self.search_input.setEnabled(can_view)
+
+        can_annul = can_annul_treasury(self.user)
+        active_accounts = [account for account in self._accounts if account.active]
+        self.new_transfer_button.setVisible(can_create)
+        self.new_transfer_button.setEnabled(can_create and len(active_accounts) >= 2)
+        if not can_create:
+            self.new_transfer_button.setToolTip(
+                "No tiene permiso para crear movimientos de tesorería."
+            )
+        elif len(active_accounts) < 2:
+            self.new_transfer_button.setToolTip(
+                "Necesita dos cuentas activas para transferir."
+            )
+        else:
+            self.new_transfer_button.setToolTip(
+                "Mover plata de una cuenta a otra."
+            )
+
+        self.new_movement_button.setVisible(can_create)
+        self.new_movement_button.setEnabled(can_create and bool(active_accounts))
+        if not can_create:
+            self.new_movement_button.setToolTip(
+                "No tiene permiso para crear movimientos de tesorería."
+            )
+        elif not active_accounts:
+            self.new_movement_button.setToolTip(
+                "Necesita una cuenta activa para registrar un gasto o ingreso."
+            )
+        else:
+            self.new_movement_button.setToolTip(
+                "Registrar un gasto o un ingreso."
+            )
+
+        selected_movement = self._selected_movement()
+        self.reverse_movement_button.setVisible(can_annul)
+        self.reverse_movement_button.setEnabled(
+            can_annul and selected_movement is not None
+        )
+        if not can_annul:
+            self.reverse_movement_button.setToolTip(
+                "No tiene permiso para reversar movimientos."
+            )
+        elif selected_movement is None:
+            self.reverse_movement_button.setToolTip(
+                "Seleccione un movimiento para reversarlo."
+            )
+        else:
+            self.reverse_movement_button.setToolTip(
+                "Generar el movimiento contrario del seleccionado."
+            )
+
+        selected_transfer = self._selected_transfer()
+        self.annul_transfer_button.setVisible(can_annul)
+        self.annul_transfer_button.setEnabled(
+            can_annul
+            and selected_transfer is not None
+            and selected_transfer.is_active
+        )
+        if not can_annul:
+            self.annul_transfer_button.setToolTip(
+                "No tiene permiso para anular transferencias."
+            )
+        elif selected_transfer is None:
+            self.annul_transfer_button.setToolTip(
+                "Seleccione una transferencia para anularla."
+            )
+        elif not selected_transfer.is_active:
+            self.annul_transfer_button.setToolTip(
+                "La transferencia seleccionada ya está anulada."
+            )
+        else:
+            self.annul_transfer_button.setToolTip(
+                "Anular la transferencia y devolver el par de movimientos."
+            )
+
         if not can_view:
             self.date_from.setEnabled(False)
             self.date_to.setEnabled(False)
@@ -482,6 +669,166 @@ class TreasuryPage(QWidget):
 
     def _save_edited_account(self, account: CashAccount, values: dict) -> CashAccount:
         return self.service.update_account(account, **values)
+
+    # ------------------------------------------------- transferencias
+    def create_transfer(self) -> CashTransfer | None:
+        """Abre el formulario de transferencia y la registra si se confirma."""
+        if not can_create_treasury_accounts(self.user):
+            QMessageBox.warning(
+                self,
+                "Transferencia",
+                "No tiene permiso para crear movimientos de tesorería.",
+            )
+            return None
+        accounts = self.service.list_accounts(include_inactive=False)
+        dialog = TreasuryTransferDialog(
+            accounts=accounts,
+            balances=self.service.balances(),
+            save_callback=self._save_transfer,
+            parent=self,
+        )
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+        self.refresh()
+        return dialog.saved_transfer
+
+    def _save_transfer(self, values: dict) -> CashTransfer:
+        return self.service.register_transfer(**values)
+
+    # ---------------------------------------------------- gastos/ingresos
+    def create_movement(self) -> CashMovement | None:
+        """Abre el formulario de gasto/ingreso y lo registra si se confirma."""
+        if not can_create_treasury_accounts(self.user):
+            QMessageBox.warning(
+                self,
+                "Gasto / Ingreso",
+                "No tiene permiso para crear movimientos de tesorería.",
+            )
+            return None
+        accounts = self.service.list_accounts(include_inactive=False)
+        dialog = TreasuryMovementDialog(
+            accounts=accounts,
+            save_callback=self._save_movement,
+            parent=self,
+        )
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+        self.refresh()
+        return dialog.saved_movement
+
+    def _save_movement(self, values: dict) -> CashMovement:
+        return self.service.register_movement(**values)
+
+    # ------------------------------------------------------------ anular
+    def annul_selected_transfer(self) -> CashTransfer | None:
+        """Anula la transferencia seleccionada en la grilla."""
+        return self.annul_transfer(self._selected_transfer())
+
+    def annul_transfer(self, transfer: CashTransfer | None) -> CashTransfer | None:
+        """Pide el motivo y anula la transferencia, devolviendo el par."""
+        if not can_annul_treasury(self.user):
+            QMessageBox.warning(
+                self,
+                "Anular transferencia",
+                "No tiene permiso para anular transferencias.",
+            )
+            return None
+        if transfer is None:
+            QMessageBox.warning(
+                self,
+                "Anular transferencia",
+                "Seleccione una transferencia para anularla.",
+            )
+            return None
+        if not transfer.is_active:
+            QMessageBox.warning(
+                self,
+                "Anular transferencia",
+                "La transferencia seleccionada ya está anulada.",
+            )
+            return None
+        dialog = AuditReasonDialog(
+            title="Anular transferencia",
+            prompt=(
+                "Indique el motivo de la anulación. Se generará el movimiento "
+                "contrario de las dos patas y la transferencia quedará marcada "
+                "como anulada."
+            ),
+            confirm_text="Anular transferencia",
+            parent=self,
+        )
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+        try:
+            anulada = self.service.annul_transfer(transfer, reason=dialog.reason())
+        except TreasuryError as exc:
+            QMessageBox.warning(self, "Anular transferencia", str(exc))
+            return None
+        self.refresh()
+        return anulada
+
+    # ----------------------------------------------------------- reversar
+    def reverse_selected_movement(self) -> CashMovement | None:
+        """Reversa el movimiento seleccionado en la grilla."""
+        return self.reverse_movement(self._selected_movement())
+
+    def reverse_movement(self, movement) -> CashMovement | None:
+        """Pide el motivo y genera el movimiento contrario del seleccionado."""
+        if not can_annul_treasury(self.user):
+            QMessageBox.warning(
+                self,
+                "Reversar movimiento",
+                "No tiene permiso para reversar movimientos.",
+            )
+            return None
+        if movement is None:
+            QMessageBox.warning(
+                self,
+                "Reversar movimiento",
+                "Seleccione un movimiento para reversarlo.",
+            )
+            return None
+        if (
+            movement.source == CashMovement.SOURCE_REVERSAL
+            or movement.reversal_of_id is not None
+        ):
+            QMessageBox.warning(
+                self,
+                "Reversar movimiento",
+                "No se puede reversar un movimiento de reverso.",
+            )
+            return None
+        if (
+            movement.source == CashMovement.SOURCE_TRANSFER
+            or movement.transfer_id is not None
+        ):
+            QMessageBox.warning(
+                self,
+                "Reversar movimiento",
+                "Es una pata de una transferencia: anule la transferencia para "
+                "devolver el par completo.",
+            )
+            return None
+        dialog = AuditReasonDialog(
+            title="Reversar movimiento",
+            prompt=(
+                "Indique el motivo del reverso. Se generará un movimiento "
+                "contrario en la misma cuenta y con la misma fecha."
+            ),
+            confirm_text="Reversar movimiento",
+            parent=self,
+        )
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+        try:
+            reversal = self.service.reverse_movement(
+                movement, reason=dialog.reason()
+            )
+        except TreasuryError as exc:
+            QMessageBox.warning(self, "Reversar movimiento", str(exc))
+            return None
+        self.refresh()
+        return reversal
 
     def seed_default_accounts(self) -> list[CashAccount]:
         """Crea las tres cuentas históricas si todavía no existen."""

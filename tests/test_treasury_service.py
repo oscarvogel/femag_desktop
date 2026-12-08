@@ -487,3 +487,65 @@ def test_source_ref_repetido_con_otros_datos_falla(db):
         )
 
     assert CashMovement.select().count() == 1
+
+
+# ----------------------------------------------------------------------
+# Listado de transferencias y permisos (#1042)
+# ----------------------------------------------------------------------
+def test_list_transfers_ordena_descendente_y_filtra(db):
+    caja = _cuenta("Caja 1", opening_balance="1000.00")
+    banco = _cuenta("Banco", kind=CashAccount.KIND_BANK)
+    servicio = _servicio()
+    for dia, importe in ((5, "10.00"), (10, "20.00"), (10, "30.00")):
+        servicio.register_transfer(
+            from_account=caja,
+            to_account=banco,
+            amount=importe,
+            transfer_date=date(2026, 1, dia),
+            concept="Depósito",
+        )
+    anulada = servicio.register_transfer(
+        from_account=caja,
+        to_account=banco,
+        amount="40.00",
+        transfer_date=date(2026, 1, 15),
+        concept="Depósito",
+    )
+    servicio.annul_transfer(anulada, reason="Carga duplicada")
+
+    todas = servicio.list_transfers()
+
+    assert [transfer.transfer_date for transfer in todas] == [
+        date(2026, 1, 15),
+        date(2026, 1, 10),
+        date(2026, 1, 10),
+        date(2026, 1, 5),
+    ]
+    assert todas[0].id > todas[1].id
+
+    del_dia = servicio.list_transfers(
+        date_from=date(2026, 1, 10), date_to=date(2026, 1, 10)
+    )
+    assert len(del_dia) == 2
+    assert all(transfer.transfer_date == date(2026, 1, 10) for transfer in del_dia)
+
+    activas = servicio.list_transfers(include_annulled=False)
+    assert len(activas) == 3
+    assert all(transfer.status == CashTransfer.STATUS_ACTIVE for transfer in activas)
+
+
+def test_can_annul_treasury_por_perfil(db):
+    from app.services.auth_service import AuthService
+    from app.services.permission_service import PermissionService
+    from app.services.treasury_service import can_annul_treasury
+
+    PermissionService().seed_defaults()
+    auth = AuthService()
+    admin = auth.create_user("admin_anular_tesoreria", "clave", "Administrador")
+    secretaria = auth.create_user("secretaria_anular_tesoreria", "clave", "Secretaría")
+    gerencia = auth.create_user("gerencia_anular_tesoreria", "clave", "Gerencia")
+
+    assert can_annul_treasury(admin)
+    assert not can_annul_treasury(secretaria)
+    assert not can_annul_treasury(gerencia)
+    assert not can_annul_treasury(None)

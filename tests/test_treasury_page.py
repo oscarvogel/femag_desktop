@@ -32,6 +32,39 @@ def _servicio(user="admin"):
     return TreasuryService(user)
 
 
+def _stub_save_dialog(saved_attr, values):
+    """Reemplaza un dialogo modal por uno que confirma y guarda ``values``."""
+    from PyQt5.QtWidgets import QDialog
+
+    class StubDialog:
+        def __init__(self, **kwargs):
+            self.save_callback = kwargs.get("save_callback")
+            setattr(self, saved_attr, None)
+
+        def exec_(self):
+            setattr(self, saved_attr, self.save_callback(values))
+            return QDialog.Accepted
+
+    return StubDialog
+
+
+def _stub_reason_dialog(reason="Motivo de prueba"):
+    """Reemplaza el modal de motivo por uno que confirma con un texto."""
+    from PyQt5.QtWidgets import QDialog
+
+    class StubReasonDialog:
+        def __init__(self, **kwargs):
+            pass
+
+        def exec_(self):
+            return QDialog.Accepted
+
+        def reason(self):
+            return reason
+
+    return StubReasonDialog
+
+
 @pytest.fixture()
 def datos(db):
     from app.models.treasury import CashAccount, CashMovement
@@ -270,3 +303,253 @@ def test_desktop_registra_la_pantalla_de_tesoreria(db):
     page = window.stack.widget(window._route_indexes["treasury"])
     assert isinstance(page, TreasuryPage)
     window.close()
+
+
+# ----------------------------------------------------------------------
+# Operaciones desde la pantalla (#1042)
+# ----------------------------------------------------------------------
+def test_la_transferencia_desde_la_pantalla_mueve_los_saldos(datos, monkeypatch):
+    from app.ui import treasury_page
+    from app.ui.treasury_page import TreasuryPage
+
+    _app()
+    admin = _user("admin_transferencia_pantalla", "Administrador")
+    page = TreasuryPage(user=admin, current_username=admin.username)
+    values = {
+        "from_account": datos["caja"],
+        "to_account": datos["banco"],
+        "amount": Decimal("300.00"),
+        "transfer_date": date(2026, 1, 15),
+        "concept": "Depósito",
+        "detail": "",
+    }
+    monkeypatch.setattr(
+        treasury_page,
+        "TreasuryTransferDialog",
+        _stub_save_dialog("saved_transfer", values),
+    )
+
+    transferencia = page.create_transfer()
+
+    assert transferencia is not None
+    assert page.service.balance(
+        datos["caja"], at=date(2026, 2, 1)
+    ) == Decimal("1150.00")
+    assert page.service.balance(
+        datos["banco"], at=date(2026, 2, 1)
+    ) == Decimal("800.00")
+    assert page.transfers_table.rowCount() == 1
+    assert page.transfers_table.item(0, 0).text() == "15/01/2026"
+    assert page.transfers_table.item(0, 1).text() == "Caja 1"
+    assert page.transfers_table.item(0, 2).text() == "Banco"
+    assert page.transfers_table.item(0, 3).text() == "300,00"
+    assert page.transfers_table.item(0, 4).text() == "Depósito"
+    assert page.transfers_table.item(0, 5).text() == "Activa"
+    assert page.transfers_table.item(0, 6).text() == admin.username
+    page.close()
+
+
+def test_el_gasto_desde_la_pantalla_baja_el_saldo(datos, monkeypatch):
+    from app.models.treasury import CashMovement
+    from app.ui import treasury_page
+    from app.ui.treasury_page import TreasuryPage
+
+    _app()
+    admin = _user("admin_gasto_pantalla", "Administrador")
+    page = TreasuryPage(user=admin, current_username=admin.username)
+    values = {
+        "account": datos["caja"],
+        "movement_date": date(2026, 1, 20),
+        "direction": CashMovement.DIRECTION_OUT,
+        "source": CashMovement.SOURCE_EXPENSE,
+        "amount": Decimal("100.00"),
+        "concept": "Luz",
+        "detail": "",
+    }
+    monkeypatch.setattr(
+        treasury_page,
+        "TreasuryMovementDialog",
+        _stub_save_dialog("saved_movement", values),
+    )
+
+    movimiento = page.create_movement()
+
+    assert movimiento is not None
+    assert movimiento.source == CashMovement.SOURCE_EXPENSE
+    assert page.service.balance(
+        datos["caja"], at=date(2026, 2, 1)
+    ) == Decimal("1350.00")
+    page.close()
+
+
+def test_el_reverso_desde_la_pantalla_devuelve_el_saldo(datos, monkeypatch):
+    from app.models.treasury import CashMovement
+    from app.ui import treasury_page
+    from app.ui.treasury_page import TreasuryPage
+
+    _app()
+    admin = _user("admin_reverso_pantalla", "Administrador")
+    page = TreasuryPage(user=admin, current_username=admin.username)
+    monkeypatch.setattr(
+        treasury_page, "AuditReasonDialog", _stub_reason_dialog("Carga duplicada")
+    )
+
+    # El segundo renglón es el egreso de $ 50 del fixture.
+    page.movements_table.selectRow(1)
+    reverso = page.reverse_selected_movement()
+
+    assert reverso is not None
+    assert reverso.source == CashMovement.SOURCE_REVERSAL
+    assert reverso.reversal_of_id is not None
+    assert reverso.detail == "Carga duplicada"
+    assert page.service.balance(
+        datos["caja"], at=date(2026, 2, 1)
+    ) == Decimal("1500.00")
+
+    # Un reverso no se reversa.
+    mensajes = []
+    monkeypatch.setattr(
+        treasury_page.QMessageBox,
+        "warning",
+        lambda *_args, **_kwargs: mensajes.append(_args[2] if len(_args) > 2 else ""),
+    )
+    assert page.reverse_movement(reverso) is None
+    assert mensajes and "reverso" in mensajes[-1].lower()
+    page.close()
+
+
+def test_no_reversa_una_pata_de_transferencia_y_pide_anularla(
+    datos, monkeypatch
+):
+    from app.models.treasury import CashMovement
+    from app.ui import treasury_page
+    from app.ui.treasury_page import TreasuryPage
+
+    _app()
+    admin = _user("admin_pata_transferencia", "Administrador")
+    page = TreasuryPage(user=admin, current_username=admin.username)
+    transferencia = datos["service"].register_transfer(
+        from_account=datos["caja"],
+        to_account=datos["banco"],
+        amount="100.00",
+        transfer_date=date(2026, 1, 15),
+        concept="Depósito",
+    )
+    pata = CashMovement.get(
+        CashMovement.transfer == transferencia,
+        CashMovement.account == datos["caja"],
+    )
+    mensajes = []
+    monkeypatch.setattr(
+        treasury_page.QMessageBox,
+        "warning",
+        lambda *_args, **_kwargs: mensajes.append(_args[2] if len(_args) > 2 else ""),
+    )
+
+    assert page.reverse_movement(pata) is None
+
+    assert mensajes and "anule la transferencia" in mensajes[-1].lower()
+    assert CashMovement.select().where(
+        CashMovement.source == CashMovement.SOURCE_REVERSAL
+    ).count() == 0
+    page.close()
+
+
+def test_anular_la_transferencia_desde_la_pantalla_devuelve_el_par(
+    datos, monkeypatch
+):
+    from app.models.treasury import CashTransfer
+    from app.ui import treasury_page
+    from app.ui.treasury_page import TreasuryPage
+
+    _app()
+    admin = _user("admin_anular_transferencia", "Administrador")
+    page = TreasuryPage(user=admin, current_username=admin.username)
+    transferencia = datos["service"].register_transfer(
+        from_account=datos["caja"],
+        to_account=datos["banco"],
+        amount="250.00",
+        transfer_date=date(2026, 1, 15),
+        concept="Depósito",
+    )
+    page.refresh()
+    monkeypatch.setattr(
+        treasury_page, "AuditReasonDialog", _stub_reason_dialog("Carga duplicada")
+    )
+    page.transfers_table.selectRow(0)
+
+    anulada = page.annul_selected_transfer()
+
+    assert anulada is not None
+    assert anulada.status == CashTransfer.STATUS_ANNULLED
+    assert anulada.annulled_by == admin.username
+    assert page.service.balance(
+        datos["caja"], at=date(2026, 2, 1)
+    ) == Decimal("1450.00")
+    assert page.service.balance(
+        datos["banco"], at=date(2026, 2, 1)
+    ) == Decimal("500.00")
+    assert page.transfers_table.item(0, 5).text() == "Anulada"
+    page.close()
+
+
+def test_solo_consulta_no_ve_los_botones_de_operacion(datos):
+    from app.ui.treasury_page import TreasuryPage
+
+    _app()
+    consulta = _user("consulta_botones_operacion", "Solo consulta")
+    page = TreasuryPage(user=consulta, current_username=consulta.username)
+
+    assert page.new_transfer_button.isHidden()
+    assert page.new_movement_button.isHidden()
+    assert page.reverse_movement_button.isHidden()
+    assert page.annul_transfer_button.isHidden()
+    page.close()
+
+
+def test_sin_permiso_de_anular_no_anula_ni_reversa(datos, monkeypatch):
+    from app.models.treasury import CashMovement, CashTransfer
+    from app.services.treasury_service import can_annul_treasury
+    from app.ui import treasury_page
+    from app.ui.treasury_page import TreasuryPage
+
+    _app()
+    secretaria = _user("secretaria_sin_anular", "Secretaría")
+    assert not can_annul_treasury(secretaria)
+    page = TreasuryPage(user=secretaria, current_username=secretaria.username)
+
+    # Puede crear movimientos, pero no anular ni reversar.
+    assert not page.new_transfer_button.isHidden()
+    assert not page.new_movement_button.isHidden()
+    assert page.reverse_movement_button.isHidden()
+    assert page.annul_transfer_button.isHidden()
+
+    transferencia = datos["service"].register_transfer(
+        from_account=datos["caja"],
+        to_account=datos["banco"],
+        amount="10.00",
+        transfer_date=date(2026, 1, 15),
+        concept="Depósito",
+    )
+    movimiento = CashMovement.get(CashMovement.concept == "Venta")
+    mensajes = []
+    monkeypatch.setattr(
+        treasury_page.QMessageBox,
+        "warning",
+        lambda *_args, **_kwargs: mensajes.append(_args[2] if len(_args) > 2 else ""),
+    )
+
+    assert page.annul_transfer(transferencia) is None
+    assert page.reverse_movement(movimiento) is None
+
+    assert len(mensajes) == 2
+    assert "permiso" in mensajes[0].lower()
+    assert "permiso" in mensajes[1].lower()
+    assert (
+        CashTransfer.get_by_id(transferencia.id).status
+        == CashTransfer.STATUS_ACTIVE
+    )
+    assert CashMovement.select().where(
+        CashMovement.source == CashMovement.SOURCE_REVERSAL
+    ).count() == 0
+    page.close()
