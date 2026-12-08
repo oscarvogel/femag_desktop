@@ -59,6 +59,7 @@ from app.models.suppliers import (
     SupplierPayment,
     SupplierPaymentAllocation,
 )
+from app.models.treasury import CashAccount, CashMovement, CashTransfer
 
 
 ALL_MODELS = [
@@ -131,6 +132,9 @@ ALL_MODELS = [
     SupplierAccountMovement,
     SupplierCompensation,
     SupplierDiscount,
+    CashAccount,
+    CashTransfer,
+    CashMovement,
 ]
 from app.models.sync import (
     SyncConflict,
