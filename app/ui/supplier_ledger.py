@@ -44,6 +44,7 @@ from app.models.suppliers import (
     SupplierDocument,
     SupplierPayment,
 )
+from app.models.treasury import CashAccount
 from app.reports.promissory_note_pdf import (
     export_promissory_note_pdf,
     export_promissory_note_pdf_a4_one_up,
@@ -93,6 +94,7 @@ from app.services.supplier_promissory_note_service import (
     can_issue_promissory_notes,
     can_reprint_promissory_notes,
 )
+from app.services.treasury_service import TreasuryService
 from app.ui.combo_autocomplete import SearchableComboBox
 from app.ui.supplier_cancellation_dialog import SupplierCancellationDialog
 from app.ui.supplier_compensation_dialog import SupplierCompensationDialog
@@ -681,13 +683,13 @@ class SupplierLedgerPage(QWidget):
             table.setItem(row_index, 0, number)
             table.setItem(row_index, 1, QTableWidgetItem(_date_text(payment.payment_date)))
             table.setItem(row_index, 2, QTableWidgetItem(METHOD_LABELS.get(payment.method, payment.method)))
-            table.setItem(
-                row_index,
-                3,
-                QTableWidgetItem(
-                    SupplierPayment.CASH_BOX_LABELS.get(payment.cash_box, "")
-                ),
-            )
+            # La cuenta de tesoreria manda (#1042). Los pagos historicos, que
+            # solo tienen la caja del legacy, siguen mostrando su etiqueta.
+            if payment.cash_account_id:
+                caja = payment.cash_account.name
+            else:
+                caja = SupplierPayment.CASH_BOX_LABELS.get(payment.cash_box, "")
+            table.setItem(row_index, 3, QTableWidgetItem(caja))
             table.setItem(row_index, 4, QTableWidgetItem(payment.reference or ""))
             table.setItem(row_index, 5, _money_item(Decimal(str(payment.amount))))
             status = QTableWidgetItem("Activo" if payment.is_active else "Anulado")
@@ -925,8 +927,20 @@ class SupplierLedgerPage(QWidget):
     def _ledger(self) -> SupplierLedgerService:
         return SupplierLedgerService(self.current_username)
 
-    def _make_payment_dialog(self, supplier_name: str, tickets) -> SupplierPaymentDialog:
-        return SupplierPaymentDialog(supplier_name, tickets, parent=self)
+    def _make_payment_dialog(
+        self,
+        supplier_name: str,
+        tickets,
+        accounts: list[CashAccount] | None = None,
+        balances: dict[int, Decimal] | None = None,
+    ) -> SupplierPaymentDialog:
+        return SupplierPaymentDialog(
+            supplier_name,
+            tickets,
+            parent=self,
+            accounts=accounts,
+            balances=balances,
+        )
 
     def register_payment(self) -> SupplierPayment | None:
         supplier_id = self._selected_supplier_id()
@@ -934,7 +948,17 @@ class SupplierLedgerPage(QWidget):
         if supplier_id is None or not tickets:
             return None
         supplier = SupplierDocument.get_by_id(tickets[0].document_id).supplier
-        dialog = self._make_payment_dialog(supplier.name, tickets)
+        # Las cuentas y sus saldos alimentan el combo "Cuenta" del dialogo; el
+        # pago asienta el egreso en la cuenta elegida (#1042).
+        accounts = list(
+            CashAccount.select()
+            .where(CashAccount.active == True)  # noqa: E712 - expresion de peewee
+            .order_by(CashAccount.name)
+        )
+        balances = TreasuryService(self.current_username).balances()
+        dialog = self._make_payment_dialog(
+            supplier.name, tickets, accounts=accounts, balances=balances
+        )
         while dialog.exec_() == QDialog.Accepted:
             allocations = dialog.allocations()
             discounts = dialog.discounts()
@@ -954,6 +978,7 @@ class SupplierLedgerPage(QWidget):
                     reference=dialog.reference(),
                     observations=dialog.observations(),
                     idempotency_key=dialog.idempotency_key,
+                    cash_account=dialog.cash_account(),
                     discounts=[
                         DiscountRequest(
                             document=SupplierDocument.get_by_id(row.document_id),

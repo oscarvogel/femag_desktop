@@ -232,8 +232,10 @@ def test_registrar_y_anular_un_pago_desde_la_pantalla(datos, monkeypatch):
 
     captured = {}
 
-    def fake_dialog(name, tickets):
-        dialog = page.__class__._make_payment_dialog(page, name, tickets)
+    def fake_dialog(name, tickets, accounts=None, balances=None):
+        dialog = page.__class__._make_payment_dialog(
+            page, name, tickets, accounts=accounts, balances=balances
+        )
         # Solo tickets: el pagare no se ofrece para imputar.
         assert [t.code for t in dialog.tickets] == ["000000044143", "000000044150"]
         dialog.set_allocation(0, 120000)
@@ -522,6 +524,41 @@ def test_la_pestana_pagos_muestra_y_filtra_por_caja(datos):
 
     combo.setCurrentIndex(0)
     assert page.payment_table.rowCount() == 2
+
+
+def test_el_pago_con_cuenta_muestra_el_nombre_de_la_cuenta(datos):
+    from app.models.treasury import CashAccount
+    from app.services.supplier_ledger_service import (
+        AllocationRequest,
+        SupplierLedgerService,
+    )
+    from app.ui.supplier_ledger import SupplierLedgerPage
+
+    _app()
+    admin = _user("admin_cuenta", "Administrador")
+    cuenta = CashAccount.create(
+        name="Banco Galicia",
+        kind=CashAccount.KIND_BANK,
+        currency="ARS",
+        opening_balance=Decimal("5000.00"),
+        opening_date=date(2026, 1, 1),
+        active=True,
+    )
+    SupplierLedgerService(admin.username).register_payment(
+        supplier=datos["coop"],
+        amount=Decimal("1000"),
+        method="transferencia",
+        allocations=[AllocationRequest(datos["coop_t1"], Decimal("1000"))],
+        cash_account=cuenta,
+        payment_date=date(2026, 11, 22),
+    )
+
+    page = SupplierLedgerPage(user=admin, current_username=admin.username)
+    page._select_supplier(datos["coop"].id)
+    page.detail_tabs.setCurrentIndex(1)
+
+    assert page.payment_table.rowCount() == 1
+    assert page.payment_table.item(0, 3).text() == "Banco Galicia"
 
 
 def test_cancelacion_de_tickets_desde_la_pantalla(datos, monkeypatch):

@@ -34,8 +34,10 @@ from app.models.suppliers import (
     SupplierPaymentAllocation,
 )
 from app.models.system import NumberSequence
+from app.models.treasury import CashAccount, CashMovement
 from app.services.audit_service import AuditService
 from app.services.permission_service import PermissionService
+from app.services.treasury_service import CURRENCY, TreasuryError, TreasuryService
 
 PAYMENT_SEQUENCE_NAME = "supplier_payment_order"
 AUDIT_MODULE = "Cuenta corriente proveedores"
@@ -44,6 +46,13 @@ MENU_SECTION = "Producción"
 MENU_TITLE = "Cuenta corriente productores"
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
+# Las cuentas con los nombres del legacy mapean a su caja para que el filtro
+# de la pestana Pagos siga funcionando mientras no migre a cuentas (#1042).
+CASH_BOX_BY_ACCOUNT_NAME = {
+    "Caja 1": SupplierPayment.CASH_BOX_1,
+    "Caja 2": SupplierPayment.CASH_BOX_2,
+    "Otros/Cheques": SupplierPayment.CASH_BOX_OTHER,
+}
 
 
 class SupplierLedgerError(ValueError):
@@ -321,6 +330,7 @@ class SupplierLedgerService:
         idempotency_key: str | None = None,
         discounts: list[DiscountRequest] | None = None,
         cash_box: str | None = None,
+        cash_account: CashAccount | None = None,
     ) -> SupplierPayment:
         if supplier is None or not isinstance(supplier, Supplier):
             raise SupplierLedgerError("Debe seleccionar un proveedor.")
@@ -333,9 +343,14 @@ class SupplierLedgerService:
         idempotency_key = (idempotency_key or "").strip() or None
         if idempotency_key and len(idempotency_key) > 64:
             raise SupplierLedgerError("La clave de idempotencia es demasiado larga.")
-        cash_box = (cash_box or "").strip() or None
-        if cash_box is not None and cash_box not in SupplierPayment.CASH_BOXES:
-            raise SupplierLedgerError(f"Caja invalida: {cash_box!r}.")
+        cash_account = self._resolve_cash_account(cash_account)
+        if cash_account is not None:
+            # La cuenta manda: el filtro por caja del legacy se deriva de ella.
+            cash_box = CASH_BOX_BY_ACCOUNT_NAME.get(cash_account.name)
+        else:
+            cash_box = (cash_box or "").strip() or None
+            if cash_box is not None and cash_box not in SupplierPayment.CASH_BOXES:
+                raise SupplierLedgerError(f"Caja invalida: {cash_box!r}.")
         reference = (reference or "").strip() or None
         observations = (observations or "").strip() or None
         normalized = self._normalize_allocations(supplier, allocations, total)
@@ -374,6 +389,7 @@ class SupplierLedgerService:
                     amount=total,
                     method=method,
                     cash_box=cash_box,
+                    cash_account=cash_account,
                     reference=reference,
                     observations=observations,
                     created_by=self.current_user,
@@ -438,6 +454,14 @@ class SupplierLedgerService:
                         source_ref=f"SupplierDiscount:{retencion.id}:movement",
                         created_by=self.current_user,
                     )
+                if cash_account is not None:
+                    self._register_payment_cash_movement(
+                        payment,
+                        supplier,
+                        cash_account,
+                        reference=reference,
+                        observations=observations,
+                    )
                 self.audit_service.record(
                     user=self.current_user,
                     module=AUDIT_MODULE,
@@ -449,6 +473,9 @@ class SupplierLedgerService:
                         "amount": str(total),
                         "method": method,
                         "cash_box": cash_box,
+                        "cash_account_id": (
+                            cash_account.id if cash_account is not None else None
+                        ),
                         "payment_date": payment.payment_date.isoformat(),
                         "reference": reference,
                         "allocations": [
@@ -472,6 +499,64 @@ class SupplierLedgerService:
                     return self._resolve_idempotent(existing, supplier, total)
             raise SupplierLedgerError(f"No se pudo registrar el pago: {exc}") from exc
         return payment
+
+    @staticmethod
+    def _resolve_cash_account(cash_account) -> CashAccount | None:
+        """Valida la cuenta de tesoreria antes de asentar el pago (#1042).
+
+        La cuenta tiene que existir, estar activa y operar en ARS: si no, el
+        egreso quedaria en un libro que no se puede consultar. La validacion se
+        repite en :class:`TreasuryService`, pero aca se traduce a
+        ``SupplierLedgerError`` para que la pantalla muestre el motivo real.
+        """
+        if cash_account is None:
+            return None
+        if not isinstance(cash_account, CashAccount):
+            raise SupplierLedgerError("La cuenta de tesoreria indicada no es valida.")
+        try:
+            account = CashAccount.get_by_id(cash_account.id)
+        except CashAccount.DoesNotExist as exc:
+            raise SupplierLedgerError(
+                "La cuenta de tesoreria seleccionada no existe."
+            ) from exc
+        if not account.active:
+            raise SupplierLedgerError(f"La cuenta {account.name} esta inactiva.")
+        if account.currency != CURRENCY:
+            raise SupplierLedgerError(
+                f"La cuenta {account.name} no opera en {CURRENCY}."
+            )
+        return account
+
+    def _register_payment_cash_movement(
+        self,
+        payment: SupplierPayment,
+        supplier: Supplier,
+        account: CashAccount,
+        *,
+        reference: str | None,
+        observations: str | None,
+    ) -> CashMovement:
+        """Asienta el egreso del pago en el libro de la cuenta elegida (#1042).
+
+        Se hace dentro de la transaccion del pago: si el movimiento falla, el
+        pago no queda registrado. ``source_ref`` lo ata al pago, asi que un
+        reintento devuelve el mismo movimiento en vez de duplicarlo.
+        """
+        try:
+            return TreasuryService(self.current_user).register_movement(
+                account=account,
+                movement_date=payment.payment_date,
+                direction=CashMovement.DIRECTION_OUT,
+                amount=payment.amount,
+                concept=f"Pago {payment.number}"[:120],
+                detail=reference or observations,
+                source=CashMovement.SOURCE_PAYMENT,
+                payment=payment,
+                supplier=supplier,
+                source_ref=f"SupplierPayment:{payment.id}:cash",
+            )
+        except TreasuryError as exc:
+            raise SupplierLedgerError(str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Retenciones sin pago (#1037)
@@ -723,6 +808,7 @@ class SupplierLedgerService:
             payment.annulled_by = authorized_by.username
             payment.annulment_reason = reason
             payment.save()
+            cash_reversal_id = self._reverse_payment_cash_movement(payment, reason)
             self.audit_service.record(
                 user=self.current_user,
                 module=AUDIT_MODULE,
@@ -735,9 +821,38 @@ class SupplierLedgerService:
                     "annulled_by": authorized_by.username,
                     "annulment_reason": reason,
                     "reversal_movement_ids": reversal_ids,
+                    "cash_reversal_movement_id": cash_reversal_id,
                 },
             )
         return payment
+
+    def _reverse_payment_cash_movement(
+        self, payment: SupplierPayment, reason: str
+    ) -> int | None:
+        """Revierte el egreso del pago en la cuenta, si lo tiene (#1042).
+
+        El movimiento original no se borra: se le agrega el reverso con
+        :meth:`TreasuryService.reverse_movement`, que es idempotente por
+        movimiento. Un pago historico sin movimiento de caja no hace nada.
+        """
+        movimiento = (
+            CashMovement.select()
+            .where(
+                CashMovement.payment == payment,
+                CashMovement.source == CashMovement.SOURCE_PAYMENT,
+            )
+            .order_by(CashMovement.id)
+            .first()
+        )
+        if movimiento is None:
+            return None
+        try:
+            reversal = TreasuryService(self.current_user).reverse_movement(
+                movimiento, reason=reason
+            )
+        except TreasuryError as exc:
+            raise SupplierLedgerError(str(exc)) from exc
+        return reversal.id
 
     # ------------------------------------------------------------------
     # Anulacion de una retencion (#1006)
