@@ -1416,7 +1416,10 @@ class SupplierLedgerPage(QWidget):
             Supplier.select().where(Supplier.active == True).order_by(Supplier.name)  # noqa: E712
         )
         return SupplierPromissoryNoteDialog(
-            proveedores, suggested_number=suggested_number, parent=self
+            proveedores,
+            suggested_number=suggested_number,
+            selected_supplier_id=self._selected_supplier_id(),
+            parent=self,
         )
 
     def emit_promissory_note(self):
