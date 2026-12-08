@@ -75,6 +75,15 @@ def can_edit_treasury_accounts(user: User | None) -> bool:
     return _has_menu_permission(user, "modificar")
 
 
+def can_annul_treasury(user: User | None) -> bool:
+    """Puede anular transferencias y reversar movimientos.
+
+    Es la accion sensible del modulo: la usa la pantalla para mostrar los
+    botones de anulacion y reverso.
+    """
+    return _has_menu_permission(user, "anular")
+
+
 class TreasuryService:
     """Registra movimientos y transferencias y calcula el saldo de las cuentas."""
 
@@ -223,6 +232,32 @@ class TreasuryService:
             query = query.where(CashMovement.movement_date <= date_to)
         return list(
             query.order_by(CashMovement.movement_date, CashMovement.id)
+        )
+
+    def list_transfers(
+        self,
+        *,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        include_annulled: bool = True,
+    ) -> list[CashTransfer]:
+        """Transferencias entre cuentas, de la mas nueva a la mas vieja.
+
+        El filtro de fechas es inclusivo. Por defecto se incluyen las anuladas,
+        porque el libro conserva el rastro de lo que paso; la pantalla las
+        muestra con su estado.
+        """
+        query = CashTransfer.select()
+        if not include_annulled:
+            query = query.where(CashTransfer.status == CashTransfer.STATUS_ACTIVE)
+        if date_from is not None:
+            query = query.where(CashTransfer.transfer_date >= date_from)
+        if date_to is not None:
+            query = query.where(CashTransfer.transfer_date <= date_to)
+        return list(
+            query.order_by(
+                CashTransfer.transfer_date.desc(), CashTransfer.id.desc()
+            )
         )
 
     # ------------------------------------------------------------------
