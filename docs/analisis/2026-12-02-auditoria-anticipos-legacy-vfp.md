@@ -4,19 +4,28 @@
 
 > Este documento reemplaza a `docs/auditoria_adelantos_materia_prima_vfp.md`, que era referenciado por `docs/BASES_LEGACY.md` pero **no existía**: el archivo tenía 40 KB de un bundle de Vue (`@vue/reactivity`), no una auditoría.
 
+> **Corrección del 08/12/2026:** el formulario legacy `Cancelacion de Ticket` **sí
+> hace la compensación pagaré↔ticket**. Esta auditoría midió los efectos en
+> `documentos` y `movcaja`, pero no tenía el formulario a la vista: interpretó la
+> baja del saldo como un consumo fuera de toda pantalla. La conclusión sobre el
+> `Descuento aplicado` como **retención** se mantiene. Lo que falta en el legacy es
+> el **vínculo pagaré→ticket**, no la operación. La reconstrucción del formulario
+> está en
+> [`2026-12-08-cancelacion-tickets-legacy.md`](2026-12-08-cancelacion-tickets-legacy.md).
+
 ---
 
 ## 1. Por qué esta auditoría
 
 El tracking #937 daba por sentado que el `Descuento aplicado` del legacy era la **compensación de un pagaré contra un ticket**, y que faltaba implementarla en FEMAG Desktop. Esa premisa no estaba verificada: era una lectura de un texto libre.
 
-La operación que la planta hace todas las semanas (emitir un pagaré, firmarlo, y después descontarlo del pago de los tickets) no existe en ninguna parte de FEMAG Desktop. Antes de construirla había que responder, con datos, tres preguntas:
+La operación que la planta hace todas las semanas (emitir un pagaré, firmarlo, y después descontarlo del pago de los tickets) no existía en FEMAG Desktop al momento de esta auditoría. Antes de construirla había que responder, con datos, tres preguntas:
 
 1. ¿Cuánto anticipo está pendiente y cuánto se consumió sin rastro?
 2. ¿Qué es el `Descuento aplicado` de la caja: una retención sobre el pago, o la compensación de un pagaré?
 3. ¿A cuántos productores les aplica hoy una compensación?
 
-**Respuesta corta:** el `Descuento aplicado` **no** es la compensación pagaré↔ticket. Es una **retención sobre el pago del ticket**. Los pagarés se consumen de otra manera, a mano y sin rastro. La compensación hay que crearla: en el legacy no existe.
+**Respuesta corta:** el `Descuento aplicado` **no** es la compensación pagaré↔ticket. Es una **retención sobre el pago del ticket**. La compensación pagaré↔ticket **sí existe**: está en el formulario `Cancelacion de Ticket`, donde el operador decide cuánto aplicar de cada pagaré. Lo que el legacy no deja es el **rastro** de qué pagaré se aplicó a qué ticket (corrección del 08/12/2026).
 
 ---
 
@@ -37,7 +46,7 @@ El importe original de un ticket se calcula con la fórmula del legacy y la del 
 | Pagarés (`femagfab.documentos`) | 144 |
 | Con saldo pendiente | **55** por **37.829.752,60 ARS** |
 | Productores con anticipo pendiente | 43 |
-| Con `SALDO ≠ IMPORTE` (consumidos a mano) | **101** |
+| Con `SALDO ≠ IMPORTE` (consumidos en `Cancelacion de Ticket`) | **101** |
 | Importe consumido **sin rastro** | **86.377.796,75 ARS** |
 
 Emitidos por año: 2016: 1 · 2017: 2 · 2018: 2 · 2019: 2 · 2020: 2 · 2021: 3 · 2022: 4 · 2023: 2 · 2024: 5 · 2025: 13 · 2026: 19.
@@ -104,7 +113,7 @@ Ejemplos verificados:
 | 29/05/2026 | 0004 | 4.492.131,45 | 3.644.373,20 | 847.758,25 |
 | 01/06/2026 | 0945 | 860.352,61 | 210.352,61 | 650.000,00 |
 
-### Por qué NO es la compensación pagaré↔ticket
+### Por qué el `Descuento aplicado` NO es la compensación pagaré↔ticket
 
 | Comprobación | Resultado |
 |---|---|
@@ -112,9 +121,9 @@ Ejemplos verificados:
 | De ellos, **sin ningún pagaré** | **208** |
 | Productores con pagaré pendiente **y** ticket pendiente (los únicos compensables) | **3** |
 
-El `Descuento aplicado` ocurre para productores que **no tienen un solo pagaré**. Y los pagarés que sí existen se consumen de otra forma: en la pantalla `Documentos` del legacy, bajando el `SALDO` a mano. Por eso 101 de 144 pagarés tienen `SALDO ≠ IMPORTE` y no hay forma de saber a qué ticket se imputó cada consumo.
+El `Descuento aplicado` ocurre para productores que **no tienen un solo pagaré**. Los pagarés que sí existen se consumen en el formulario `Cancelacion de Ticket`: el operador escribe cuánto aplicar de cada uno en la columna `A Saldar`, y el formulario baja el `SALDO` del pagaré. Por eso 101 de 144 pagarés tienen `SALDO ≠ IMPORTE`; lo que no queda guardado es a qué ticket se imputó cada consumo (corrección del 08/12/2026).
 
-**Conclusión:** el `Descuento aplicado` es una **retención sobre el pago**: la empresa paga menos que la deuda y se queda esa diferencia. La compensación pagaré↔ticket es una operación **distinta** que el legacy **no tiene**.
+**Conclusión:** el `Descuento aplicado` es una **retención sobre el pago**: la empresa paga menos que la deuda y se queda esa diferencia. La compensación pagaré↔ticket es una operación **distinta**, y el legacy **sí la tiene** en `Cancelacion de Ticket`; lo que no tiene es el **vínculo** entre el pagaré y el ticket.
 
 ---
 
@@ -143,6 +152,8 @@ El legacy "no tiene pagos parciales" (afirmación de `docs/BASES_LEGACY.md`), pe
 
 Los saldos residuales (130.000, 155.000, 190.000) son redondos y no coinciden con ningún pago de caja de los importadores. **No se pudo determinar** qué cubrió la diferencia: es el caso abierto de esta auditoría. La hipótesis más simple es que el legacy aplicó un anticipo o una retención de manera que el `SALDO` quedó con un resto, pero los datos no lo dicen. Queda registrado como pendiente, no como afirmación.
 
+El formulario recuperado **no explica** estos casos: cuando un ticket tiene `pagos > 0`, `Cancelacion de Ticket` lo deja en `saldo = 0`. Por eso los 5 tickets con saldo residual siguen abiertos (corrección del 08/12/2026).
+
 ---
 
 ## 6. Qué implica para el diseño
@@ -150,7 +161,7 @@ Los saldos residuales (130.000, 155.000, 190.000) son redondos y no coinciden co
 | Hallazgo | Consecuencia en FEMAG Desktop |
 |---|---|
 | La planta emite pagarés todas las semanas y los firma a mano | Hay que **emitir** el pagaré e **imprimirlo** con el formato del legacy → issue **#1004** |
-| El legacy no tiene compensación pagaré↔ticket | Hay que crearla, con rastro → issue **#1005** |
+| El legacy **sí tiene** la compensación pagaré↔ticket en `Cancelacion de Ticket`, pero no guarda el vínculo pagaré→ticket | La operación se implementa con rastro (#1005); la pantalla que reproduce el formulario y resuelve el vínculo FIFO es **#1037** |
 | La planta retiene parte de los pagos (26,4 M acumulados, el último hace un mes) y FEMAG no tiene cómo registrarlo | Hay que registrar la **retención** → issue **#1006** |
 | El legacy emite ~10 pagarés por mes, el último de hoy | La numeración de FEMAG tiene que **continuar la del legacy** leyéndola viva, o se pisan |
 | 086.377.796,75 de anticipos ya consumidos sin rastro | La deuda histórica no se puede reconstruir; queda como está (la fecha de corte sigue pendiente en #937) |
@@ -173,4 +184,4 @@ El script solo lee el archivo. No se conecta a ninguna base ni escribe nada.
 1. **La base viva de `femagfab`**: este análisis es sobre un dump del 02/12/2026. Sigue faltando acceso directo a la base para validar en caliente.
 2. **Los 5 tickets con pago parcial**: no se pudo determinar qué cubrió la diferencia.
 3. **Qué es la retención en concreto** (comisión, quita por calidad, ajuste): el legacy solo guarda el texto `Descuento aplicado`. Lo define la planta.
-4. **El consumo manual de los pagarés**: 86,4 millones aplicados a mano, sin rastro. Sólo la fecha de corte del tracking puede acotarlo.
+4. **El consumo de los pagarés**: 86,4 millones aplicados a mano en `Cancelacion de Ticket`, sin vínculo con el ticket. El formulario reconstruido confirma la operación, no el rastro. Sólo la fecha de corte del tracking puede acotarlo.
