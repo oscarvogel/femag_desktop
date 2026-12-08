@@ -97,7 +97,7 @@ de este corte). Lo que cambia al 02/12/2026, con el script
 | Pagarés con saldo pendiente | 50 | **55** |
 | Saldo pendiente de los pagarés | 31.429.752,60 | **37.829.752,60** |
 | Productores con anticipo pendiente | 41 | **43** |
-| Pagarés con `SALDO ≠ IMPORTE` (consumidos a mano) | 101 de 139 | **101 de 144** |
+| Pagarés con `SALDO ≠ IMPORTE` (consumidos en `Cancelacion de Ticket`) | 101 de 139 | **101 de 144** |
 | Importe consumido sin rastro | — | **86.377.796,75** |
 | Tickets con pago parcial | 0 | **5** |
 
@@ -106,11 +106,18 @@ Dos correcciones al relato que se tenía hasta ahora:
 - **El `Descuento aplicado` de la caja no es la compensación pagaré↔ticket.** Es
   una **retención sobre el pago**: en 70 de 95 casos verificados la deuda del
   ticket bajó con efectivo **más** retención, y 208 de los 250 productores con
-  retención no tienen ningún pagaré. Los pagarés se consumen a mano, en la
-  pantalla `Documentos`, sin dejar rastro.
+  retención no tienen ningún pagaré. Los pagarés se aplican a mano en el
+  formulario `Cancelacion de Ticket` (columna `A Saldar`), que baja el saldo del
+  pagaré pero **no registra qué pagaré se aplicó a qué ticket**.
 - **El legacy no tiene "pagos parciales"** como regla general: hay 5 tickets con
   `0 < SALDO < importe`, con saldos residuales redondos que no coinciden con
   ningún pago de caja. Queda abierto qué cubrió la diferencia.
+
+La auditoría del 02/12 se hizo sin el formulario a la vista. La reconstrucción
+del formulario `Cancelacion de Ticket` del 08/12/2026 corrige esa lectura: la
+operación existe y es el operador el que decide cuánto aplicar de cada pagaré. Lo
+que falta es el vínculo con el ticket. Ver
+`docs/analisis/2026-12-08-cancelacion-tickets-legacy.md`.
 
 El detalle está en `docs/analisis/2026-12-02-auditoria-anticipos-legacy-vfp.md`.
 
@@ -118,8 +125,10 @@ El detalle está en `docs/analisis/2026-12-02-auditoria-anticipos-legacy-vfp.md`
 
 1. **No hay libro de movimientos.** La tabla `femagfab.movimientos` existe y
    está **vacía**: nunca se escribió. El saldo se recalcula mutando `SALDO`.
-2. **No hay imputación pago↔documento.** En `movcaja` el `detalle` es texto
-   libre ("Descuento aplicado"): no dice qué documento canceló.
+2. **No hay imputación pago↔documento.** El formulario `Cancelacion de Ticket`
+   sí aplica pagarés contra tickets, pero en `movcaja` el `detalle` del egreso
+   son solo los números de ticket (o el texto "Descuento aplicado"): no dice qué
+   pagaré canceló qué ticket. La operación existe; el rastro no.
 3. **6 tickets con el `SALDO` mal guardado**: tienen el precio por tonelada en
    vez del total (`SALDO = PRECIO`).
 4. **101 de 139 pagarés con `SALDO ≠ IMPORTE`**, sin estado ni fecha de
@@ -171,6 +180,7 @@ importados quedan con `date_inferred = True` y con la ventana guardada.
 | Servicio de importación de documentos | `app/services/supplier_document_import_service.py` |
 | Modelos | `app/models/suppliers.py` |
 | Auditoría de los adelantos del legacy VFP | `docs/analisis/2026-12-02-auditoria-anticipos-legacy-vfp.md` |
+| Reconstrucción del formulario `Cancelacion de Ticket` | `docs/analisis/2026-12-08-cancelacion-tickets-legacy.md` |
 | Script que reproduce esa auditoría | `scripts/audit_legacy_anticipos.py` |
 | Diseño de anticipos, compensación y retenciones | `docs/superpowers/specs/2026-12-02-anticipos-y-compensacion-productores-design.md` |
 | Análisis de producción y stock legacy | `docs/ANALISIS_LEGACY_PRODUCCION_STOCK.md` |
