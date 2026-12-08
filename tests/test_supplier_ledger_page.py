@@ -216,6 +216,38 @@ def test_el_combo_de_productor_no_acepta_texto_libre(datos):
     assert combo.currentText() != "CUALQUIER COSA"
 
 
+def test_el_dialogo_de_pagare_abre_con_el_productor_de_la_grilla(datos):
+    """El pagaré abre con el productor ya elegido en la posición (#1040)."""
+    from app.ui.supplier_ledger import SupplierLedgerPage
+
+    _app()
+    admin = _user("admin_pagare_sel", "Administrador")
+    page = SupplierLedgerPage(user=admin, current_username=admin.username)
+    page._select_supplier(datos["coop"].id)
+
+    dialog = page._make_promissory_note_dialog("0700")
+
+    assert dialog.supplier_combo.currentData() == datos["coop"].id
+    assert dialog.supplier_combo.isEditable()
+    page.close()
+
+
+def test_sin_productor_seleccionado_el_dialogo_de_pagare_no_se_rompe(datos):
+    from app.ui.supplier_ledger import SupplierLedgerPage
+
+    _app()
+    admin = _user("admin_pagare_sin_sel", "Administrador")
+    page = SupplierLedgerPage(user=admin, current_username=admin.username)
+    page.position_table.clearSelection()
+    assert page._selected_supplier_id() is None
+
+    dialog = page._make_promissory_note_dialog("0700")
+
+    assert dialog.supplier_combo.currentIndex() == 0
+    assert dialog.supplier_combo.currentData() is not None
+    page.close()
+
+
 def test_registrar_y_anular_un_pago_desde_la_pantalla(datos, monkeypatch):
     from PyQt5.QtWidgets import QDialog, QMessageBox
 

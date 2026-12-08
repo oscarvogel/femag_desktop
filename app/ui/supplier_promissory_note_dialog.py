@@ -40,6 +40,7 @@ class SupplierPromissoryNoteDialog(QDialog):
         suppliers: list[Supplier],
         *,
         suggested_number: str = "",
+        selected_supplier_id: int | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -60,6 +61,10 @@ class SupplierPromissoryNoteDialog(QDialog):
             if supplier.locality:
                 etiqueta = f"{supplier.name} ({supplier.locality})"
             self.supplier_combo.addItem(etiqueta, supplier.id)
+        if selected_supplier_id is not None:
+            indice = self.supplier_combo.findData(selected_supplier_id)
+            if indice >= 0:
+                self.supplier_combo.setCurrentIndex(indice)
         form.addRow("Productor:", self.supplier_combo)
 
         self.number_input = QLineEdit(suggested_number)

@@ -92,6 +92,40 @@ def test_el_dialogo_propone_el_numero_y_muestra_el_importe_en_letras(db):
     assert datos["concept"] == "ANTICIPO"
 
 
+def test_el_dialogo_preselecciona_el_productor_recibido(db):
+    """El diálogo abre con el productor que ya estaba elegido en la grilla."""
+    from app.ui.supplier_promissory_note_dialog import SupplierPromissoryNoteDialog
+
+    _app()
+    primero = _supplier(name="ALVAREZ MARIA", codes=("0800",), tax_id="20111111112")
+    segundo = _supplier(name="BENITEZ JOSE", codes=("0801",), tax_id="20222222223")
+
+    dialog = SupplierPromissoryNoteDialog(
+        [primero, segundo], suggested_number="0639", selected_supplier_id=segundo.id
+    )
+
+    assert dialog.supplier_combo.currentData() == segundo.id
+    assert dialog.supplier_combo.isEditable()
+    dialog.amount_input.setValue(1000.0)
+    assert dialog.values()["supplier_id"] == segundo.id
+
+
+def test_el_dialogo_sin_seleccion_o_con_id_desconocido_usa_el_primero(db):
+    from app.ui.supplier_promissory_note_dialog import SupplierPromissoryNoteDialog
+
+    _app()
+    primero = _supplier(name="ALVAREZ MARIA", codes=("0800",), tax_id="20111111112")
+    segundo = _supplier(name="BENITEZ JOSE", codes=("0801",), tax_id="20222222223")
+
+    sin_seleccion = SupplierPromissoryNoteDialog([primero, segundo])
+    assert sin_seleccion.supplier_combo.currentData() == primero.id
+
+    desconocido = SupplierPromissoryNoteDialog(
+        [primero, segundo], selected_supplier_id=999999
+    )
+    assert desconocido.supplier_combo.currentData() == primero.id
+
+
 def test_el_pdf_tiene_el_texto_legal_y_el_importe_en_letras(db, tmp_path):
     from app.reports.promissory_note_pdf import export_promissory_note_pdf
     from app.models.suppliers import SupplierDocument
