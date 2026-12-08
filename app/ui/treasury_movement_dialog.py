@@ -1,9 +1,10 @@
-"""Dialogo de gasto o ingreso de tesoreria (#1042).
+"""Dialogo de gasto o ingreso de tesoreria (#1042, #1049).
 
 Registra un movimiento manual sobre una caja o un banco: el egreso de un gasto
-o el ingreso de una cobranza. El origen del movimiento se limita a ``gasto``,
-``ingreso`` y ``otro``: un pago a proveedor o una transferencia se registran
-desde su circuito, no desde aca. Valida y muestra el error sin cerrarse.
+o el ingreso de una cobranza. El origen se deriva de la direccion: un egreso es
+``gasto`` y un ingreso es ``ingreso``. El detalle real va en Concepto/Detalle.
+Un pago a proveedor o una transferencia se registran desde su propio circuito.
+Valida y muestra el error sin cerrarse.
 """
 
 from __future__ import annotations
@@ -28,14 +29,6 @@ from app.models.treasury import CashAccount, CashMovement
 from app.services.money import quantize_money
 from app.services.treasury_service import TreasuryError
 from app.ui.money import configure_money_input
-
-#: Origenes que se pueden elegir desde este formulario. Un pago a proveedor o
-#: una transferencia se registran desde su propio circuito.
-SOURCE_LABELS = {
-    CashMovement.SOURCE_EXPENSE: "Gasto",
-    CashMovement.SOURCE_INCOME: "Ingreso",
-    CashMovement.SOURCE_OTHER: "Otro",
-}
 
 DIRECTION_LABELS = {
     CashMovement.DIRECTION_IN: "Ingreso",
@@ -89,12 +82,6 @@ class TreasuryMovementDialog(QDialog):
             self.direction_combo.addItem(label, direction)
         form.addRow("Dirección:", self.direction_combo)
 
-        self.source_combo = QComboBox()
-        self.source_combo.setObjectName("treasuryMovementSource")
-        for source, label in SOURCE_LABELS.items():
-            self.source_combo.addItem(label, source)
-        form.addRow("Origen:", self.source_combo)
-
         self.amount_input = configure_money_input(QDoubleSpinBox())
         self.amount_input.setObjectName("treasuryMovementAmount")
         form.addRow("Importe:", self.amount_input)
@@ -142,12 +129,11 @@ class TreasuryMovementDialog(QDialog):
         direccion = self.direction_combo.currentData()
         if direccion not in CashMovement.DIRECTIONS:
             raise TreasuryError("Seleccione si es un ingreso o un egreso.")
-        origen = self.source_combo.currentData()
-        if origen not in SOURCE_LABELS:
-            raise TreasuryError(
-                "El origen tiene que ser Gasto, Ingreso u Otro. Un pago a "
-                "proveedor o una transferencia se registran desde su circuito."
-            )
+        origen = (
+            CashMovement.SOURCE_EXPENSE
+            if direccion == CashMovement.DIRECTION_OUT
+            else CashMovement.SOURCE_INCOME
+        )
         try:
             importe = quantize_money(self.amount_input.value())
         except (InvalidOperation, TypeError, ValueError) as exc:
