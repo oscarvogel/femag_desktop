@@ -107,6 +107,7 @@ from app.services.whatsapp_contact_service import prefill_cliente, prefill_vende
 from app.ui.connection_dialog import ConnectionDialog
 from app.ui.customer_ledger import CustomerLedgerPage
 from app.ui.supplier_ledger import SupplierLedgerPage
+from app.ui.treasury_page import TreasuryPage
 from app.ui.supplier_master import build_supplier_master_page
 from app.ui.manual_budget_dialog import ManualBudgetDialog
 from app.ui.collection_due_report import CollectionDueReportDialog
@@ -632,6 +633,12 @@ class FemagDesktopWindow(QMainWindow):
         self._add_page(
             "supplier_ledger",
             SupplierLedgerPage(
+                user=self.user, current_username=self.shell.username, parent=self
+            ),
+        )
+        self._add_page(
+            "treasury",
+            TreasuryPage(
                 user=self.user, current_username=self.shell.username, parent=self
             ),
         )

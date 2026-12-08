@@ -32,6 +32,7 @@ MENU = {
         "Inventario inicial",
         "Conteo físico",
         "Cuenta corriente productores",
+        "Tesorería",
     ],
     "Cuenta corriente": ["Clientes con saldo", "Movimientos", "Registrar pago", "Recibos", "Anulación de pagos"],
     "Maestros": [
@@ -145,6 +146,10 @@ class PermissionService:
         if profile_name == "Administrador":
             return action in allowed_actions
         if profile_name == "Gerencia":
+            # Gerencia ve el estado de cajas y bancos aunque el resto de las
+            # pantallas operativas queden para los perfiles de trabajo.
+            if title == "Tesorería":
+                return action == "ver"
             return (
                 action == "ver"
                 and section == "Inicio"
