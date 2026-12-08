@@ -97,6 +97,7 @@ def build_sidebar_tree_spec(user: User, *, active_route: str = "dashboard") -> S
             approved_item("Inventario inicial"),
             approved_item("Conteo físico"),
             approved_item("Cuenta corriente productores"),
+            approved_item("Tesorería", route_key="treasury"),
         )
         if item.route_key != "placeholder" or item.action_key is not None
     ]

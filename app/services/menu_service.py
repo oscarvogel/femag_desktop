@@ -22,6 +22,7 @@ REAL_MODULES = {
     "Inventario inicial": "stock_initial_inventory",
     "Conteo físico": "stock_count",
     "Cuenta corriente productores": "supplier_ledger",
+    "Tesorería": "treasury",
     "Cuenta corriente": "customer_ledger",
     "Clientes": "clients",
     "Vendedores": "salespeople",

@@ -329,6 +329,7 @@ def test_production_menu_group_exposes_receipt_import_route(db):
         "Inventario inicial",
         "Conteo físico",
         "Cuenta corriente productores",
+        "Tesorería",
     ]
     child = produccion.children[0]
     assert child.route_key == "raw_material_receipts"

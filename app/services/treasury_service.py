@@ -28,12 +28,18 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from app.models.base import utc_now
+from app.models.security import User
 from app.models.suppliers import Supplier, SupplierPayment
 from app.models.treasury import CashAccount, CashMovement, CashTransfer
 from app.services.money import quantize_money
+from app.services.permission_service import PermissionService
 
 #: Unica moneda que admite esta etapa del modulo.
 CURRENCY = "ARS"
+
+#: Item del menu con el que se controlan los permisos de la pantalla.
+MENU_SECTION = "Producción"
+MENU_TITLE = "Tesorería"
 
 ZERO = Decimal("0.00")
 
@@ -46,6 +52,29 @@ class TreasuryError(ValueError):
     """Error de negocio al operar sobre cuentas, movimientos o transferencias."""
 
 
+def _has_menu_permission(user: User | None, action: str) -> bool:
+    if user is None or not getattr(user, "active", False):
+        return False
+    if PermissionService.is_administrator(user):
+        return True
+    return PermissionService().has_permission(user, MENU_SECTION, action, MENU_TITLE)
+
+
+def can_view_treasury(user: User | None) -> bool:
+    """Puede abrir la pantalla de tesoreria."""
+    return _has_menu_permission(user, "ver")
+
+
+def can_create_treasury_accounts(user: User | None) -> bool:
+    """Puede dar de alta una cuenta de tesoreria."""
+    return _has_menu_permission(user, "crear")
+
+
+def can_edit_treasury_accounts(user: User | None) -> bool:
+    """Puede editar una cuenta de tesoreria existente."""
+    return _has_menu_permission(user, "modificar")
+
+
 class TreasuryService:
     """Registra movimientos y transferencias y calcula el saldo de las cuentas."""
 
@@ -56,6 +85,88 @@ class TreasuryService:
                 "La operacion de tesoreria necesita un usuario responsable."
             )
         self.current_user = current_user
+
+    # ------------------------------------------------------------------
+    # Cuentas
+    # ------------------------------------------------------------------
+    def create_account(
+        self,
+        *,
+        name,
+        kind,
+        opening_balance=0,
+        opening_date=None,
+        active=True,
+        notes=None,
+    ) -> CashAccount:
+        """Da de alta una caja o un banco con su saldo de apertura.
+
+        El nombre es unico: se compara sin distinguir mayusculas ni espacios
+        sobrantes para no terminar con dos "Caja 1". La moneda de esta etapa es
+        siempre ARS y el importe se guarda cuantizado a dos decimales. El saldo
+        de apertura puede ser negativo (un banco en descubierto).
+        """
+        nombre = self._required_text(name, "el nombre de la cuenta", 60)
+        self._check_account_name_available(nombre)
+        tipo = self._account_kind(kind)
+        saldo = self._money_amount(opening_balance, "El saldo de apertura")
+        fecha = self._account_date(opening_date, "la fecha de apertura")
+        return CashAccount.create(
+            name=nombre,
+            kind=tipo,
+            currency=CURRENCY,
+            opening_balance=saldo,
+            opening_date=fecha,
+            active=bool(active),
+            notes=self._optional_text(notes),
+        )
+
+    def update_account(
+        self,
+        account,
+        *,
+        name=None,
+        kind=None,
+        opening_balance=None,
+        opening_date=None,
+        active=None,
+        notes=None,
+    ) -> CashAccount:
+        """Actualiza una cuenta existente.
+
+        ``None`` deja el campo como estaba. Este servicio valida tipos y
+        unicidad, pero no bloquea cambios de apertura ni la desactivacion: la
+        pantalla es la que advierte cuando la cuenta ya tiene movimientos o
+        saldo, porque es ahi donde el operador puede decidir.
+        """
+        cuenta = self._account(account)
+        if name is not None:
+            nombre = self._required_text(name, "el nombre de la cuenta", 60)
+            self._check_account_name_available(nombre, exclude=cuenta)
+            cuenta.name = nombre
+        if kind is not None:
+            cuenta.kind = self._account_kind(kind)
+        if opening_balance is not None:
+            cuenta.opening_balance = self._money_amount(
+                opening_balance, "El saldo de apertura"
+            )
+        if opening_date is not None:
+            cuenta.opening_date = self._account_date(
+                opening_date, "la fecha de apertura"
+            )
+        if active is not None:
+            cuenta.active = bool(active)
+        if notes is not None:
+            cuenta.notes = self._optional_text(notes)
+        cuenta.save()
+        return cuenta
+
+    def list_accounts(self, *, include_inactive: bool = True) -> list[CashAccount]:
+        """Cuentas de tesoreria, en el orden en que se dieron de alta."""
+        query = CashAccount.select()
+        if not include_inactive:
+            query = query.where(CashAccount.active == True)  # noqa: E712
+        return list(query.order_by(CashAccount.id))
 
     # ------------------------------------------------------------------
     # Consultas
@@ -415,6 +526,49 @@ class TreasuryService:
             source_ref=ref,
             created_by=self.current_user,
         )
+
+    @staticmethod
+    def _check_account_name_available(
+        name: str, *, exclude: CashAccount | None = None
+    ) -> None:
+        buscado = name.casefold()
+        for cuenta in CashAccount.select():
+            if exclude is not None and cuenta.id == exclude.id:
+                continue
+            if cuenta.name.strip().casefold() == buscado:
+                raise TreasuryError(
+                    f"Ya existe una cuenta llamada {cuenta.name!r}. "
+                    "Elija otro nombre."
+                )
+
+    @staticmethod
+    def _account_kind(kind) -> str:
+        tipo = "" if kind is None else str(kind).strip().lower()
+        if tipo not in CashAccount.KINDS:
+            raise TreasuryError(
+                f"El tipo de cuenta {kind!r} no es valido. Use "
+                f"{CashAccount.KIND_CASH!r} (caja) o {CashAccount.KIND_BANK!r} "
+                "(banco)."
+            )
+        return tipo
+
+    @staticmethod
+    def _money_amount(value, label: str) -> Decimal:
+        try:
+            amount = quantize_money(value)
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise TreasuryError(f"{label} no es valido: {value!r}") from exc
+        if not amount.is_finite():
+            raise TreasuryError(f"{label} no es valido: {value!r}")
+        return amount
+
+    @staticmethod
+    def _account_date(value, label: str) -> date:
+        if value is None:
+            return date.today()
+        if not isinstance(value, date):
+            raise TreasuryError(f"{label} no es valida: {value!r}")
+        return value
 
     @staticmethod
     def _account(account, label: str = "cuenta") -> CashAccount:
