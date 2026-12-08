@@ -473,7 +473,8 @@ def test_el_boton_cancelacion_de_tickets_respeta_permiso_y_pendientes(datos):
     assert "tickets" in page.cancel_tickets_button.toolTip().lower()
 
 
-def test_la_pestana_pagos_muestra_y_filtra_por_caja(datos):
+def test_la_pestana_pagos_muestra_y_filtra_por_cuenta(datos):
+    from app.models.treasury import CashAccount
     from app.services.supplier_ledger_service import (
         AllocationRequest,
         SupplierLedgerService,
@@ -482,19 +483,43 @@ def test_la_pestana_pagos_muestra_y_filtra_por_caja(datos):
 
     _app()
     admin = _user("admin_caja", "Administrador")
+    caja = CashAccount.create(
+        name="Caja 1",
+        kind=CashAccount.KIND_CASH,
+        currency="ARS",
+        opening_balance=Decimal("0.00"),
+        opening_date=date(2026, 1, 1),
+        active=True,
+    )
+    banco = CashAccount.create(
+        name="Banco Galicia",
+        kind=CashAccount.KIND_BANK,
+        currency="ARS",
+        opening_balance=Decimal("5000.00"),
+        opening_date=date(2026, 1, 1),
+        active=True,
+    )
     ledger = SupplierLedgerService(admin.username)
     ledger.register_payment(
         supplier=datos["coop"],
         amount=Decimal("1000"),
         method="efectivo",
         allocations=[AllocationRequest(datos["coop_t1"], Decimal("1000"))],
-        cash_box="caja_1",
+        cash_account=caja,
     )
     ledger.register_payment(
         supplier=datos["coop"],
         amount=Decimal("500"),
-        method="cheque",
+        method="transferencia",
         allocations=[AllocationRequest(datos["coop_t2"], Decimal("500"))],
+        cash_account=banco,
+    )
+    # Pago historico: solo tiene la caja del legacy, no una cuenta.
+    ledger.register_payment(
+        supplier=datos["coop"],
+        amount=Decimal("300"),
+        method="cheque",
+        allocations=[AllocationRequest(datos["coop_t2"], Decimal("300"))],
         cash_box="otros",
     )
 
@@ -507,23 +532,29 @@ def test_la_pestana_pagos_muestra_y_filtra_por_caja(datos):
         for index in range(page.payment_table.columnCount())
     ]
     assert "Caja" in headers
-    assert page.payment_table.rowCount() == 2
+    assert page.payment_table.rowCount() == 3
     assert {
         page.payment_table.item(row, 3).text()
         for row in range(page.payment_table.rowCount())
-    } == {"Caja 1", "Otros"}
+    } == {"Caja 1", "Banco Galicia", "Otros"}
 
-    combo = page.cash_box_filter
-    combo.setCurrentIndex(combo.findData("caja_1"))
+    combo = page.cash_account_filter
+    assert [combo.itemText(index) for index in range(combo.count())] == [
+        "Todas",
+        "Banco Galicia",
+        "Caja 1",
+    ]
+    combo.setCurrentIndex(combo.findData(banco.id))
+    assert page.payment_table.rowCount() == 1
+    assert page.payment_table.item(0, 3).text() == "Banco Galicia"
+
+    combo.setCurrentIndex(combo.findData(caja.id))
     assert page.payment_table.rowCount() == 1
     assert page.payment_table.item(0, 3).text() == "Caja 1"
 
-    combo.setCurrentIndex(combo.findData("otros"))
-    assert page.payment_table.rowCount() == 1
-    assert page.payment_table.item(0, 3).text() == "Otros"
-
+    # Los historicos sin cuenta quedan bajo "Todas".
     combo.setCurrentIndex(0)
-    assert page.payment_table.rowCount() == 2
+    assert page.payment_table.rowCount() == 3
 
 
 def test_el_pago_con_cuenta_muestra_el_nombre_de_la_cuenta(datos):
@@ -564,6 +595,7 @@ def test_el_pago_con_cuenta_muestra_el_nombre_de_la_cuenta(datos):
 def test_cancelacion_de_tickets_desde_la_pantalla(datos, monkeypatch):
     from PyQt5.QtCore import Qt
 
+    from app.models.treasury import CashAccount
     from app.services.supplier_ledger_service import SupplierLedgerService
     from app.ui.supplier_ledger import SupplierLedgerPage
 
@@ -576,13 +608,21 @@ def test_cancelacion_de_tickets_desde_la_pantalla(datos, monkeypatch):
         "app.ui.supplier_ledger.QMessageBox.warning",
         staticmethod(lambda *args, **kwargs: pytest.fail(args[2])),
     )
+    CashAccount.create(
+        name="Caja 1",
+        kind=CashAccount.KIND_CASH,
+        currency="ARS",
+        opening_balance=Decimal("0.00"),
+        opening_date=date(2026, 1, 1),
+        active=True,
+    )
     admin = _user("admin_cancelar_ui", "Administrador")
 
     def _aceptar(self):
         self.tickets_table.item(0, 0).setCheckState(Qt.Checked)
         self._note_spins[0].setValue(50000)
         pendiente = Decimal(str(self._ticket_rows[0].pending))
-        self.caja_1_input.setValue(float(pendiente - Decimal("50000")))
+        self._account_spins[0].setValue(float(pendiente - Decimal("50000")))
         return 1
 
     monkeypatch.setattr(
