@@ -445,3 +445,121 @@ def test_los_colores_del_saldo_cambian_con_el_tema(datos, monkeypatch):
     monkeypatch.setattr(theme, "load_theme", lambda *a, **k: theme.Theme.LIGHT)
     page.refresh()
     assert page.position_table.item(0, 4).foreground().color().name() == "#b91c1c"
+
+
+def test_el_boton_cancelacion_de_tickets_respeta_permiso_y_pendientes(datos):
+    from app.ui.supplier_ledger import SupplierLedgerPage
+
+    _app()
+    admin = _user("admin_cancelacion", "Administrador")
+    page = SupplierLedgerPage(user=admin, current_username=admin.username)
+    page._select_supplier(datos["coop"].id)
+
+    assert page.cancel_tickets_button.text() == "Cancelación de tickets"
+    assert page.cancel_tickets_button.isEnabled()
+
+    consulta = _user("consulta_cancelacion", "Solo consulta")
+    page.user = consulta
+    page._sync_actions()
+    assert not page.cancel_tickets_button.isEnabled()
+    assert "permiso" in page.cancel_tickets_button.toolTip().lower()
+
+    # Un productor sin tickets pendientes no puede cancelar nada.
+    page.user = admin
+    page._select_supplier(datos["zelaya"].id)
+    assert not page.cancel_tickets_button.isEnabled()
+    assert "tickets" in page.cancel_tickets_button.toolTip().lower()
+
+
+def test_la_pestana_pagos_muestra_y_filtra_por_caja(datos):
+    from app.services.supplier_ledger_service import (
+        AllocationRequest,
+        SupplierLedgerService,
+    )
+    from app.ui.supplier_ledger import SupplierLedgerPage
+
+    _app()
+    admin = _user("admin_caja", "Administrador")
+    ledger = SupplierLedgerService(admin.username)
+    ledger.register_payment(
+        supplier=datos["coop"],
+        amount=Decimal("1000"),
+        method="efectivo",
+        allocations=[AllocationRequest(datos["coop_t1"], Decimal("1000"))],
+        cash_box="caja_1",
+    )
+    ledger.register_payment(
+        supplier=datos["coop"],
+        amount=Decimal("500"),
+        method="cheque",
+        allocations=[AllocationRequest(datos["coop_t2"], Decimal("500"))],
+        cash_box="otros",
+    )
+
+    page = SupplierLedgerPage(user=admin, current_username=admin.username)
+    page._select_supplier(datos["coop"].id)
+    page.detail_tabs.setCurrentIndex(1)
+
+    headers = [
+        page.payment_table.horizontalHeaderItem(index).text()
+        for index in range(page.payment_table.columnCount())
+    ]
+    assert "Caja" in headers
+    assert page.payment_table.rowCount() == 2
+    assert {
+        page.payment_table.item(row, 3).text()
+        for row in range(page.payment_table.rowCount())
+    } == {"Caja 1", "Otros"}
+
+    combo = page.cash_box_filter
+    combo.setCurrentIndex(combo.findData("caja_1"))
+    assert page.payment_table.rowCount() == 1
+    assert page.payment_table.item(0, 3).text() == "Caja 1"
+
+    combo.setCurrentIndex(combo.findData("otros"))
+    assert page.payment_table.rowCount() == 1
+    assert page.payment_table.item(0, 3).text() == "Otros"
+
+    combo.setCurrentIndex(0)
+    assert page.payment_table.rowCount() == 2
+
+
+def test_cancelacion_de_tickets_desde_la_pantalla(datos, monkeypatch):
+    from PyQt5.QtCore import Qt
+
+    from app.services.supplier_ledger_service import SupplierLedgerService
+    from app.ui.supplier_ledger import SupplierLedgerPage
+
+    _app()
+    monkeypatch.setattr(
+        "app.ui.supplier_ledger.QMessageBox.information",
+        staticmethod(lambda *args, **kwargs: None),
+    )
+    monkeypatch.setattr(
+        "app.ui.supplier_ledger.QMessageBox.warning",
+        staticmethod(lambda *args, **kwargs: pytest.fail(args[2])),
+    )
+    admin = _user("admin_cancelar_ui", "Administrador")
+
+    def _aceptar(self):
+        self.tickets_table.item(0, 0).setCheckState(Qt.Checked)
+        self._note_spins[0].setValue(50000)
+        pendiente = Decimal(str(self._ticket_rows[0].pending))
+        self.caja_1_input.setValue(float(pendiente - Decimal("50000")))
+        return 1
+
+    monkeypatch.setattr(
+        "app.ui.supplier_ledger.SupplierCancellationDialog.exec_", _aceptar
+    )
+
+    page = SupplierLedgerPage(user=admin, current_username=admin.username)
+    page._select_supplier(datos["coop"].id)
+    resultado = page.cancel_tickets()
+
+    assert resultado is not None
+    assert SupplierLedgerService.document_pending(datos["coop_t1"]) == Decimal("0.00")
+    assert SupplierLedgerService.document_pending(datos["coop_t2"]) == Decimal("100000.00")
+    assert len(resultado.payments) == 1
+    assert resultado.payments[0].cash_box == "caja_1"
+    assert page.payment_table.rowCount() == 1
+    assert page.payment_table.item(0, 3).text() == "Caja 1"

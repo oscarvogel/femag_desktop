@@ -320,6 +320,7 @@ class SupplierLedgerService:
         observations: str | None = None,
         idempotency_key: str | None = None,
         discounts: list[DiscountRequest] | None = None,
+        cash_box: str | None = None,
     ) -> SupplierPayment:
         if supplier is None or not isinstance(supplier, Supplier):
             raise SupplierLedgerError("Debe seleccionar un proveedor.")
@@ -332,6 +333,9 @@ class SupplierLedgerService:
         idempotency_key = (idempotency_key or "").strip() or None
         if idempotency_key and len(idempotency_key) > 64:
             raise SupplierLedgerError("La clave de idempotencia es demasiado larga.")
+        cash_box = (cash_box or "").strip() or None
+        if cash_box is not None and cash_box not in SupplierPayment.CASH_BOXES:
+            raise SupplierLedgerError(f"Caja invalida: {cash_box!r}.")
         reference = (reference or "").strip() or None
         observations = (observations or "").strip() or None
         normalized = self._normalize_allocations(supplier, allocations, total)
@@ -369,6 +373,7 @@ class SupplierLedgerService:
                     payment_date=payment_date or date.today(),
                     amount=total,
                     method=method,
+                    cash_box=cash_box,
                     reference=reference,
                     observations=observations,
                     created_by=self.current_user,
@@ -443,6 +448,7 @@ class SupplierLedgerService:
                         "number": payment.number,
                         "amount": str(total),
                         "method": method,
+                        "cash_box": cash_box,
                         "payment_date": payment.payment_date.isoformat(),
                         "reference": reference,
                         "allocations": [
@@ -466,6 +472,86 @@ class SupplierLedgerService:
                     return self._resolve_idempotent(existing, supplier, total)
             raise SupplierLedgerError(f"No se pudo registrar el pago: {exc}") from exc
         return payment
+
+    # ------------------------------------------------------------------
+    # Retenciones sin pago (#1037)
+    # ------------------------------------------------------------------
+    def register_discounts(
+        self,
+        *,
+        supplier: Supplier,
+        discounts: list[DiscountRequest],
+        discount_date: date | None = None,
+    ) -> list[SupplierDiscount]:
+        """Crea las retenciones y sus movimientos **sin** un pago asociado.
+
+        La cancelacion de tickets puede tener efectivo cero: todo lo que no
+        cubren los pagarés se reparte entre las cajas y la retencion. En ese
+        caso la retencion necesita existir por si sola, con su movimiento, y no
+        como parte de un ``SupplierPayment``. Reutiliza la misma validacion y
+        la misma forma de movimiento que ``register_payment`` para que el libro
+        no tenga dos versiones de la misma operacion.
+        """
+        if supplier is None or not isinstance(supplier, Supplier):
+            raise SupplierLedgerError("Debe seleccionar un proveedor.")
+        normalized = self._normalize_discounts(supplier, discounts or [])
+        if not normalized:
+            return []
+        fecha = discount_date or date.today()
+        database = SupplierDiscount._meta.database
+        creadas: list[SupplierDiscount] = []
+        with database.atomic():
+            # Lo retenido en esta llamada se acumula por documento: dos
+            # retenciones al mismo ticket no pueden superar juntas el pendiente.
+            por_documento: dict[int, Decimal] = {}
+            for document, amount, _reason in normalized:
+                por_documento[document.id] = (
+                    por_documento.get(document.id, ZERO) + amount
+                )
+            for document, total in por_documento.items():
+                pending = self.document_pending(
+                    SupplierDocument.get_by_id(document)
+                )
+                if total > pending:
+                    raise SupplierLedgerError(
+                        f"La retencion de {total:,.2f} supera el saldo pendiente "
+                        f"de {pending:,.2f}: el documento quedaria en negativo."
+                    )
+            for document, amount, reason in normalized:
+                retencion = SupplierDiscount.create(
+                    supplier=supplier,
+                    ticket=document,
+                    amount=amount,
+                    currency="ARS",
+                    discount_date=fecha,
+                    reason=reason,
+                    payment=None,
+                    created_by=self.current_user,
+                    status=SupplierDiscount.STATUS_ACTIVE,
+                )
+                SupplierAccountMovement.create(
+                    supplier=supplier,
+                    document=document,
+                    payment=None,
+                    discount=retencion,
+                    movement_type=SupplierAccountMovement.TYPE_DISCOUNT,
+                    amount=-amount,
+                    currency=retencion.currency,
+                    movement_date=fecha,
+                    description=(
+                        f"Retencion sobre {document.kind_label.lower()} "
+                        f"{document.source_code}"
+                    )[:200],
+                    observations=reason
+                    or (
+                        f"Retencion registrada por {self.current_user}. No "
+                        "sale plata de la caja."
+                    ),
+                    source_ref=f"SupplierDiscount:{retencion.id}:movement",
+                    created_by=self.current_user,
+                )
+                creadas.append(retencion)
+        return creadas
 
     @staticmethod
     def _normalize_allocations(

@@ -1,0 +1,477 @@
+"""Dialogo "Cancelación de tickets" (#1037).
+
+Reproduce el formulario legacy ``Cancelacion de Ticket``:
+
+- arriba, los pagarés con el importe que decide aplicar el operador;
+- abajo, los tickets que se cancelan enteros;
+- el total de tickets menos los pagarés es lo que se reparte entre Caja 1,
+  Caja 2, Otros y el descuento (retencion).
+
+El dialogo **no escribe nada**: valida el reparto y expone los datos para que
+la pantalla llame al servicio de cancelacion.
+"""
+
+from __future__ import annotations
+
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+from PyQt5.QtCore import QDate, Qt
+from PyQt5.QtWidgets import (
+    QDateEdit,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+
+from app.models.suppliers import SupplierDocument
+from app.services.supplier_cancellation_service import CashSplit, NoteApplication
+from app.ui.money import configure_money_input
+from app.ui.supplier_payment_dialog import format_money
+
+ZERO = Decimal("0.00")
+CENT = Decimal("0.01")
+
+
+def _dec(value) -> Decimal:
+    try:
+        return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        return ZERO
+
+
+def _date_text(value) -> str:
+    return value.strftime("%d/%m/%Y") if value else ""
+
+
+class SupplierCancellationDialog(QDialog):
+    NOTES_HEADERS = ("Fecha", "Comprobante", "Pendiente", "A aplicar")
+    TICKETS_HEADERS = (
+        "Cancelar",
+        "Fecha",
+        "Comprobante",
+        "Producto",
+        "Kg",
+        "Precio",
+        "Pendiente",
+    )
+
+    def __init__(self, supplier_name: str, notes: list, tickets: list, parent=None):
+        """``notes`` y ``tickets`` son filas de documento del productor.
+
+        Cada fila tiene ``document_id``, ``code``, ``issued_at`` y ``pending``.
+        Los campos que solo trae el documento (producto, kg, precio) se leen
+        de la base con el ``document_id``.
+        """
+        super().__init__(parent)
+        self.setObjectName("supplierCancellationDialog")
+        self.setWindowTitle(f"Cancelación de tickets — {supplier_name}")
+        self.resize(1000, 720)
+        self.supplier_name = supplier_name
+        self._note_rows = list(notes)
+        self._ticket_rows = list(tickets)
+        self._note_spins: list[QDoubleSpinBox] = []
+        self._ticket_documents: dict[int, SupplierDocument] = {}
+        self._updating = False
+        self._build_ui()
+        self._refresh_totals()
+
+    # ------------------------------------------------------------------ UI
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+
+        title = QLabel(f"Cancelación de tickets — {self.supplier_name}")
+        title.setStyleSheet("font-size:18px;font-weight:700;")
+        root.addWidget(title)
+        hint = QLabel(
+            "Aplique lo que corresponda de cada pagaré, marque los tickets que "
+            "se cancelan enteros y reparta el saldo entre las cajas y el descuento."
+        )
+        hint.setStyleSheet("color:#64748b;")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+
+        fecha_row = QHBoxLayout()
+        fecha_row.addWidget(QLabel("Fecha:"))
+        self.date_input = QDateEdit(QDate.currentDate())
+        self.date_input.setObjectName("supplierCancellationDate")
+        self.date_input.setDisplayFormat("dd/MM/yyyy")
+        self.date_input.setCalendarPopup(True)
+        fecha_row.addWidget(self.date_input)
+        fecha_row.addStretch(1)
+        root.addLayout(fecha_row)
+
+        root.addWidget(QLabel("Pagarés"))
+        self.notes_table = QTableWidget(len(self._note_rows), len(self.NOTES_HEADERS))
+        self.notes_table.setObjectName("supplierCancellationNotes")
+        self.notes_table.setHorizontalHeaderLabels(self.NOTES_HEADERS)
+        self.notes_table.verticalHeader().setVisible(False)
+        self.notes_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.notes_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.notes_table.horizontalHeader().setStretchLastSection(True)
+        for row_index, note in enumerate(self._note_rows):
+            self.notes_table.setItem(
+                row_index, 0, QTableWidgetItem(_date_text(note.issued_at))
+            )
+            self.notes_table.setItem(row_index, 1, QTableWidgetItem(note.code))
+            pendiente = QTableWidgetItem(format_money(note.pending))
+            pendiente.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.notes_table.setItem(row_index, 2, pendiente)
+            spin = configure_money_input(QDoubleSpinBox())
+            spin.setObjectName(f"supplierCancellationNoteAmount_{row_index}")
+            spin.setMinimum(0.0)
+            spin.setMaximum(float(note.pending))
+            spin.setValue(0.0)
+            spin.setAlignment(Qt.AlignRight)
+            spin.valueChanged.connect(self._refresh_totals)
+            self.notes_table.setCellWidget(row_index, 3, spin)
+            self._note_spins.append(spin)
+        for column, width in enumerate((90, 140, 120)):
+            self.notes_table.setColumnWidth(column, width)
+        root.addWidget(self.notes_table, 1)
+
+        root.addWidget(QLabel("Tickets"))
+        self.tickets_table = QTableWidget(
+            len(self._ticket_rows), len(self.TICKETS_HEADERS)
+        )
+        self.tickets_table.setObjectName("supplierCancellationTickets")
+        self.tickets_table.setHorizontalHeaderLabels(self.TICKETS_HEADERS)
+        self.tickets_table.verticalHeader().setVisible(False)
+        self.tickets_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.tickets_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.tickets_table.horizontalHeader().setStretchLastSection(True)
+        for row_index, ticket in enumerate(self._ticket_rows):
+            check = QTableWidgetItem()
+            check.setFlags(check.flags() | Qt.ItemIsUserCheckable)
+            check.setCheckState(Qt.Unchecked)
+            check.setData(Qt.UserRole, ticket.document_id)
+            check.setToolTip("Marque el ticket para cancelarlo entero.")
+            self.tickets_table.setItem(row_index, 0, check)
+            self.tickets_table.setItem(
+                row_index, 1, QTableWidgetItem(_date_text(ticket.issued_at))
+            )
+            self.tickets_table.setItem(row_index, 2, QTableWidgetItem(ticket.code))
+            document = SupplierDocument.get_or_none(
+                SupplierDocument.id == ticket.document_id
+            )
+            if document is not None:
+                self._ticket_documents[ticket.document_id] = document
+            producto = (document.product_code or "") if document else ""
+            kg = (
+                f"{Decimal(str(document.quantity_kg)):,.2f}"
+                if document is not None and document.quantity_kg is not None
+                else ""
+            )
+            precio = (
+                format_money(document.price_per_ton)
+                if document is not None and document.price_per_ton is not None
+                else ""
+            )
+            self.tickets_table.setItem(row_index, 3, QTableWidgetItem(producto))
+            kg_item = QTableWidgetItem(kg)
+            kg_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.tickets_table.setItem(row_index, 4, kg_item)
+            precio_item = QTableWidgetItem(precio)
+            precio_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.tickets_table.setItem(row_index, 5, precio_item)
+            pendiente = QTableWidgetItem(format_money(ticket.pending))
+            pendiente.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.tickets_table.setItem(row_index, 6, pendiente)
+        for column, width in enumerate((70, 90, 140, 90, 100, 110, 120)):
+            self.tickets_table.setColumnWidth(column, width)
+        self.tickets_table.itemChanged.connect(self._refresh_totals)
+        root.addWidget(self.tickets_table, 1)
+
+        totals = QGridLayout()
+        self.documents_label = QLabel()
+        self.documents_label.setObjectName("supplierCancellationDocumentsTotal")
+        self.tickets_label = QLabel()
+        self.tickets_label.setObjectName("supplierCancellationTicketsTotal")
+        self.pagar_label = QLabel()
+        self.pagar_label.setObjectName("supplierCancellationPagarTotal")
+        self.total_cash_label = QLabel()
+        self.total_cash_label.setObjectName("supplierCancellationTotalCash")
+        for label in (
+            self.documents_label,
+            self.tickets_label,
+            self.pagar_label,
+            self.total_cash_label,
+        ):
+            label.setStyleSheet("font-weight:600;")
+        totals.addWidget(QLabel("Documentos (pagarés aplicados):"), 0, 0)
+        totals.addWidget(self.documents_label, 0, 1)
+        totals.addWidget(QLabel("Tickets:"), 0, 2)
+        totals.addWidget(self.tickets_label, 0, 3)
+        totals.addWidget(QLabel("Pagar:"), 1, 0)
+        totals.addWidget(self.pagar_label, 1, 1)
+        totals.addWidget(QLabel("Descuento:"), 1, 2)
+        self.discount_input = configure_money_input(QDoubleSpinBox())
+        self.discount_input.setObjectName("supplierCancellationDiscount")
+        self.discount_input.setAlignment(Qt.AlignRight)
+        self.discount_input.valueChanged.connect(self._refresh_totals)
+        totals.addWidget(self.discount_input, 1, 3)
+        totals.addWidget(QLabel("Total a pagar (cajas):"), 2, 0)
+        totals.addWidget(self.total_cash_label, 2, 1)
+        totals.setColumnStretch(4, 1)
+        root.addLayout(totals)
+
+        cajas = QGridLayout()
+        self.caja_1_input = self._cash_box_input("supplierCancellationCaja1")
+        self.caja_2_input = self._cash_box_input("supplierCancellationCaja2")
+        self.otros_input = self._cash_box_input("supplierCancellationOtros")
+        self.compensate_caja_1 = self._compensate_button(
+            "supplierCancellationCompensateCaja1",
+            self.caja_1_input,
+            (self.caja_2_input, self.otros_input),
+        )
+        self.compensate_caja_2 = self._compensate_button(
+            "supplierCancellationCompensateCaja2",
+            self.caja_2_input,
+            (self.caja_1_input, self.otros_input),
+        )
+        self.compensate_otros = self._compensate_button(
+            "supplierCancellationCompensateOtros",
+            self.otros_input,
+            (self.caja_1_input, self.caja_2_input),
+        )
+        for column, (label, box_input, button) in enumerate(
+            (
+                ("Caja 1", self.caja_1_input, self.compensate_caja_1),
+                ("Caja 2", self.caja_2_input, self.compensate_caja_2),
+                ("Otros", self.otros_input, self.compensate_otros),
+            )
+        ):
+            cajas.addWidget(QLabel(label), 0, column * 2)
+            cajas.addWidget(box_input, 1, column * 2)
+            cajas.addWidget(button, 1, column * 2 + 1)
+        cajas.setColumnStretch(6, 1)
+        root.addLayout(cajas)
+
+        self.status_label = QLabel()
+        self.status_label.setObjectName("supplierCancellationStatus")
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons.button(QDialogButtonBox.Ok).setText("Aceptar")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        root.addWidget(self.buttons)
+
+    def _cash_box_input(self, object_name: str) -> QDoubleSpinBox:
+        box = configure_money_input(QDoubleSpinBox())
+        box.setObjectName(object_name)
+        box.setMinimum(0.0)
+        box.setMaximum(0.0)
+        box.setValue(0.0)
+        box.setAlignment(Qt.AlignRight)
+        box.valueChanged.connect(self._refresh_totals)
+        return box
+
+    def _compensate_button(
+        self,
+        object_name: str,
+        box_input: QDoubleSpinBox,
+        others: tuple[QDoubleSpinBox, ...],
+    ) -> QPushButton:
+        button = QPushButton("Compensar")
+        button.setObjectName(object_name)
+        button.setToolTip(
+            "Llena esta caja con lo que queda por pagar despues del descuento "
+            "y de las otras cajas."
+        )
+        button.clicked.connect(lambda: self._fill_box(box_input, others))
+        return button
+
+    # -------------------------------------------------------------- datos
+    def selected_tickets(self) -> list:
+        """Filas de ticket marcadas con el check ``Cancelar``."""
+        result = []
+        for row_index, ticket in enumerate(self._ticket_rows):
+            item = self.tickets_table.item(row_index, 0)
+            if item is not None and item.checkState() == Qt.Checked:
+                result.append(ticket)
+        return result
+
+    def note_applications(self) -> list[tuple]:
+        """Pares (fila de pagaré, importe) con importe mayor a cero."""
+        result = []
+        for note, spin in zip(self._note_rows, self._note_spins):
+            amount = _dec(spin.value())
+            if amount > ZERO:
+                result.append((note, amount))
+        return result
+
+    def _tickets_total(self) -> Decimal:
+        return sum(
+            (Decimal(str(ticket.pending)) for ticket in self.selected_tickets()),
+            ZERO,
+        )
+
+    def _documents_total(self) -> Decimal:
+        return sum((amount for _note, amount in self.note_applications()), ZERO)
+
+    def _pagar(self) -> Decimal:
+        return self._tickets_total() - self._documents_total()
+
+    def _discount(self) -> Decimal:
+        return _dec(self.discount_input.value())
+
+    def _total_cash(self) -> Decimal:
+        return self._pagar() - self._discount()
+
+    def _cash_total(self) -> Decimal:
+        return (
+            _dec(self.caja_1_input.value())
+            + _dec(self.caja_2_input.value())
+            + _dec(self.otros_input.value())
+        )
+
+    # ----------------------------------------------------------- validacion
+    def _fill_box(
+        self, box_input: QDoubleSpinBox, others: tuple[QDoubleSpinBox, ...]
+    ) -> None:
+        disponible = max(ZERO, self._total_cash())
+        usado = sum((_dec(other.value()) for other in others), ZERO)
+        box_input.setValue(float(max(ZERO, disponible - usado)))
+
+    def _refresh_totals(self, *_args) -> None:
+        if self._updating:
+            return
+        self._updating = True
+        try:
+            tickets_total = self._tickets_total()
+            documents_total = self._documents_total()
+            pagar = tickets_total - documents_total
+            discount = self._discount()
+            total_cash = pagar - discount
+            cash_total = self._cash_total()
+
+            # El descuento y las cajas no pueden superar el saldo a pagar.
+            self.discount_input.setMaximum(float(max(ZERO, pagar)))
+            if self._discount() > pagar:
+                self.discount_input.setValue(float(max(ZERO, pagar)))
+                discount = self._discount()
+                total_cash = pagar - discount
+            for box in (self.caja_1_input, self.caja_2_input, self.otros_input):
+                box.setMaximum(float(max(ZERO, total_cash)))
+
+            self.documents_label.setText(f"$ {format_money(documents_total)}")
+            self.tickets_label.setText(f"$ {format_money(tickets_total)}")
+            self.pagar_label.setText(f"$ {format_money(pagar)}")
+            self.total_cash_label.setText(f"$ {format_money(max(ZERO, total_cash))}")
+
+            tickets = self.selected_tickets()
+            diferencia = pagar - discount - cash_total
+            if not tickets:
+                self._set_status(
+                    "Seleccione al menos un ticket a cancelar.", ok=False
+                )
+            elif pagar < ZERO:
+                self._set_status(
+                    "Los pagarés aplicados superan el total de los tickets.",
+                    ok=False,
+                )
+            elif abs(diferencia) > CENT:
+                if diferencia > ZERO:
+                    self._set_status(
+                        f"Faltan distribuir $ {format_money(diferencia)} entre las "
+                        "cajas.",
+                        ok=False,
+                    )
+                else:
+                    self._set_status(
+                        f"Sobran $ {format_money(-diferencia)} en las cajas.",
+                        ok=False,
+                    )
+            elif documents_total == ZERO and discount == ZERO and cash_total == ZERO:
+                self._set_status(
+                    "Indique una aplicación de pagaré, un descuento o un pago en "
+                    "caja.",
+                    ok=False,
+                )
+            else:
+                self._set_status(
+                    "Listo: los pagarés, el descuento y las cajas cubren el total.",
+                    ok=True,
+                )
+        finally:
+            self._updating = False
+
+    def _set_status(self, text: str, *, ok: bool) -> None:
+        self.status_label.setText(text)
+        color = "#15803d" if ok else "#b45309"
+        self.status_label.setStyleSheet(f"color:{color};font-weight:600;")
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(ok)
+
+    # -------------------------------------------------------------- salida
+    def values(self) -> dict:
+        """Los datos de la cancelacion, ya validados.
+
+        Devuelve los ``SupplierDocument`` reales (no las filas de la grilla)
+        para que la pantalla llame al servicio sin volver a resolver nada.
+        """
+        tickets = []
+        for row in self.selected_tickets():
+            document = self._ticket_documents.get(row.document_id)
+            if document is None:
+                document = SupplierDocument.get_or_none(
+                    SupplierDocument.id == row.document_id
+                )
+            if document is None:
+                raise ValueError("Un ticket seleccionado ya no existe.")
+            tickets.append(document)
+        if not tickets:
+            raise ValueError("Seleccione al menos un ticket a cancelar.")
+
+        notes = []
+        for row, amount in self.note_applications():
+            document = SupplierDocument.get_or_none(
+                SupplierDocument.id == row.document_id
+            )
+            if document is None:
+                raise ValueError("Un pagaré aplicado ya no existe.")
+            notes.append(NoteApplication(document=document, amount=amount))
+
+        tickets_total = sum(
+            (Decimal(str(ticket.pending)) for ticket in self.selected_tickets()),
+            ZERO,
+        )
+        notes_total = sum((note.amount for note in notes), ZERO)
+        pagar = tickets_total - notes_total
+        if pagar < ZERO:
+            raise ValueError(
+                "Los pagarés aplicados superan el total de los tickets."
+            )
+        discount = self._discount()
+        if discount > pagar:
+            raise ValueError(
+                "El descuento no puede superar lo que queda por pagar."
+            )
+        cajas = CashSplit(
+            caja_1=_dec(self.caja_1_input.value()),
+            caja_2=_dec(self.caja_2_input.value()),
+            otros=_dec(self.otros_input.value()),
+        )
+        if abs(cajas.total + discount - pagar) > CENT:
+            raise ValueError(
+                "Las cajas y el descuento tienen que sumar lo que queda por pagar."
+            )
+        if notes_total == ZERO and discount == ZERO and cajas.total == ZERO:
+            raise ValueError(
+                "Indique al menos una aplicación de pagaré, un descuento o un pago "
+                "en caja."
+            )
+        return {
+            "tickets": tickets,
+            "notes": notes,
+            "discount": discount,
+            "cajas": cajas,
+            "cancellation_date": self.date_input.date().toPyDate(),
+        }

@@ -77,6 +77,10 @@ from app.services.supplier_compensation_service import (
     SupplierCompensationService,
     can_compensate,
 )
+from app.services.supplier_cancellation_service import (
+    SupplierCancellationError,
+    SupplierCancellationService,
+)
 from app.services.supplier_position_service import (
     SupplierDocumentRow,
     SupplierPositionFilters,
@@ -90,6 +94,7 @@ from app.services.supplier_promissory_note_service import (
     can_reprint_promissory_notes,
 )
 from app.ui.combo_autocomplete import SearchableComboBox
+from app.ui.supplier_cancellation_dialog import SupplierCancellationDialog
 from app.ui.supplier_compensation_dialog import SupplierCompensationDialog
 from app.ui.supplier_payment_dialog import METHOD_LABELS, SupplierPaymentDialog, format_money
 from app.ui.supplier_promissory_note_dialog import SupplierPromissoryNoteDialog
@@ -183,7 +188,16 @@ class SupplierLedgerPage(QWidget):
         "Pagado en FEMAG",
         "Pendiente",
     )
-    PAYMENT_HEADERS = ("Número", "Fecha", "Medio", "Referencia", "Importe", "Estado", "Registró")
+    PAYMENT_HEADERS = (
+        "Número",
+        "Fecha",
+        "Medio",
+        "Caja",
+        "Referencia",
+        "Importe",
+        "Estado",
+        "Registró",
+    )
     COMPENSATION_HEADERS = (
         "Fecha",
         "Pagaré",
@@ -352,6 +366,10 @@ class SupplierLedgerPage(QWidget):
         self.register_button.setObjectName("supplierLedgerRegisterPayment")
         self.register_button.setStyleSheet("font-weight:700;")
         self.register_button.clicked.connect(self.register_payment)
+        self.cancel_tickets_button = QPushButton("Cancelación de tickets")
+        self.cancel_tickets_button.setObjectName("supplierLedgerCancelTickets")
+        self.cancel_tickets_button.setStyleSheet("font-weight:700;")
+        self.cancel_tickets_button.clicked.connect(self.cancel_tickets)
         self.annul_button = QPushButton("Anular pago")
         self.annul_button.setObjectName("supplierLedgerAnnulPayment")
         self.annul_button.clicked.connect(self.annul_selected_payment)
@@ -376,6 +394,7 @@ class SupplierLedgerPage(QWidget):
         self.annul_discount_button.setObjectName("supplierLedgerAnnulDiscount")
         self.annul_discount_button.clicked.connect(self.annul_selected_discount)
         detail_header.addWidget(self.register_button)
+        detail_header.addWidget(self.cancel_tickets_button)
         detail_header.addWidget(self.annul_button)
         detail_header.addWidget(self.annul_note_button)
         detail_header.addWidget(self.compensate_button)
@@ -411,6 +430,14 @@ class SupplierLedgerPage(QWidget):
         payments_layout = QVBoxLayout(payments_tab)
         payments_layout.setContentsMargins(0, 0, 0, 0)
         payments_actions = QHBoxLayout()
+        payments_actions.addWidget(QLabel("Caja:"))
+        self.cash_box_filter = QComboBox()
+        self.cash_box_filter.setObjectName("supplierLedgerCashBoxFilter")
+        self.cash_box_filter.addItem("Todas", None)
+        for box, label in SupplierPayment.CASH_BOX_LABELS.items():
+            self.cash_box_filter.addItem(label, box)
+        self.cash_box_filter.currentIndexChanged.connect(self._render_payments)
+        payments_actions.addWidget(self.cash_box_filter)
         payments_actions.addStretch(1)
         payments_actions.addWidget(self.print_receipt_button)
         payments_layout.addLayout(payments_actions)
@@ -641,21 +668,34 @@ class SupplierLedgerPage(QWidget):
 
     def _render_payments(self) -> None:
         table = self.payment_table
-        table.setRowCount(len(self._payments))
-        for row_index, payment in enumerate(self._payments):
+        selected_box = self.cash_box_filter.currentData()
+        payments = [
+            payment
+            for payment in self._payments
+            if selected_box is None or payment.cash_box == selected_box
+        ]
+        table.setRowCount(len(payments))
+        for row_index, payment in enumerate(payments):
             number = QTableWidgetItem(payment.number)
             number.setData(Qt.UserRole, payment.id)
             table.setItem(row_index, 0, number)
             table.setItem(row_index, 1, QTableWidgetItem(_date_text(payment.payment_date)))
             table.setItem(row_index, 2, QTableWidgetItem(METHOD_LABELS.get(payment.method, payment.method)))
-            table.setItem(row_index, 3, QTableWidgetItem(payment.reference or ""))
-            table.setItem(row_index, 4, _money_item(Decimal(str(payment.amount))))
+            table.setItem(
+                row_index,
+                3,
+                QTableWidgetItem(
+                    SupplierPayment.CASH_BOX_LABELS.get(payment.cash_box, "")
+                ),
+            )
+            table.setItem(row_index, 4, QTableWidgetItem(payment.reference or ""))
+            table.setItem(row_index, 5, _money_item(Decimal(str(payment.amount))))
             status = QTableWidgetItem("Activo" if payment.is_active else "Anulado")
             if not payment.is_active:
                 status.setForeground(QColor("#94a3b8"))
                 status.setToolTip(payment.annulment_reason or "")
-            table.setItem(row_index, 5, status)
-            table.setItem(row_index, 6, QTableWidgetItem(payment.created_by))
+            table.setItem(row_index, 6, status)
+            table.setItem(row_index, 7, QTableWidgetItem(payment.created_by))
         table.resizeColumnsToContents()
         self.detail_tabs.setTabText(1, f"Pagos ({len(self._payments)})")
 
@@ -735,6 +775,20 @@ class SupplierLedgerPage(QWidget):
             self.register_button.setToolTip("El productor no tiene tickets con saldo pendiente.")
         else:
             self.register_button.setToolTip("Registrar un pago imputado a los tickets pendientes.")
+
+        self.cancel_tickets_button.setEnabled(can_register and has_tickets)
+        if not can_register:
+            self.cancel_tickets_button.setToolTip(
+                "No tiene permiso para registrar pagos a productores."
+            )
+        elif not has_tickets:
+            self.cancel_tickets_button.setToolTip(
+                "El productor no tiene tickets con saldo pendiente."
+            )
+        else:
+            self.cancel_tickets_button.setToolTip(
+                "Cancela tickets aplicando pagarés, retencion y cajas."
+            )
 
         can_annul = can_annul_payments(self.user)
         payment = self._selected_payment()
@@ -927,6 +981,54 @@ class SupplierLedgerPage(QWidget):
             self._select_payment(payment.id)
             return payment
         return None
+
+    def _make_cancellation_dialog(self, supplier_name: str, notes, tickets):
+        return SupplierCancellationDialog(
+            supplier_name, notes, tickets, parent=self
+        )
+
+    def cancel_tickets(self):
+        """Abre la cancelacion de tickets y la ejecuta con el servicio."""
+        supplier_id = self._selected_supplier_id()
+        tickets = self._pending_tickets()
+        if supplier_id is None or not tickets:
+            return None
+        supplier = SupplierDocument.get_by_id(tickets[0].document_id).supplier
+        dialog = self._make_cancellation_dialog(
+            supplier.name, self._pending_notes(), tickets
+        )
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+        try:
+            datos = dialog.values()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cancelación de tickets", str(exc))
+            return None
+        try:
+            resultado = SupplierCancellationService(self.current_username).cancel(
+                supplier=supplier,
+                notes=datos["notes"],
+                tickets=datos["tickets"],
+                discount=datos["discount"],
+                cajas=datos["cajas"],
+                cancellation_date=datos["cancellation_date"],
+            )
+        except (SupplierCancellationError, SupplierLedgerError, PermissionError) as exc:
+            QMessageBox.warning(
+                self, "No se pudo cancelar los tickets", str(exc)
+            )
+            return None
+        self.refresh()
+        self.detail_tabs.setCurrentIndex(1)
+        pagos = ", ".join(payment.number for payment in resultado.payments) or "sin caja"
+        mensaje = (
+            f"Se cancelaron {len(resultado.tickets)} tickets.\n\n"
+            f"Pagarés aplicados: $ {format_money(sum((amount for _note, amount in resultado.note_applications), Decimal('0.00')))}\n"
+            f"Descuento: $ {format_money(resultado.discount)} (no sale de la caja)\n"
+            f"Pagos: {pagos}"
+        )
+        QMessageBox.information(self, "Tickets cancelados", mensaje)
+        return resultado
 
     def _ask_annulment_reason(self, payment: SupplierPayment) -> str | None:
         reason, accepted = QInputDialog.getText(
