@@ -58,12 +58,10 @@ def test_registra_un_gasto_y_baja_el_saldo(db):
     dialog.direction_combo.setCurrentIndex(
         dialog.direction_combo.findData(CashMovement.DIRECTION_OUT)
     )
-    dialog.source_combo.setCurrentIndex(
-        dialog.source_combo.findData(CashMovement.SOURCE_EXPENSE)
-    )
     dialog.amount_input.setValue(150.25)
     dialog.concept_input.setText("  Pago de luz  ")
     dialog.detail_input.setPlainText("  Factura 123  ")
+    assert dialog.values()["source"] == CashMovement.SOURCE_EXPENSE
     dialog.accept()
 
     assert dialog.result() == QDialog.Accepted
@@ -97,11 +95,9 @@ def test_registra_un_ingreso_y_sube_el_saldo(db):
     dialog.direction_combo.setCurrentIndex(
         dialog.direction_combo.findData(CashMovement.DIRECTION_IN)
     )
-    dialog.source_combo.setCurrentIndex(
-        dialog.source_combo.findData(CashMovement.SOURCE_INCOME)
-    )
     dialog.amount_input.setValue(50.00)
     dialog.concept_input.setText("Cobranza")
+    assert dialog.values()["source"] == CashMovement.SOURCE_INCOME
 
     dialog.accept()
 
@@ -111,20 +107,35 @@ def test_registra_un_ingreso_y_sube_el_saldo(db):
     assert service.balance(cuenta, at=date(2026, 2, 1)) == Decimal("150.00")
 
 
-def test_no_permite_origen_pago_a_proveedor_ni_transferencia(db):
-    from app.models.treasury import CashMovement
+def test_el_dialogo_no_tiene_combo_de_origen(db):
+    from PyQt5.QtWidgets import QComboBox
 
     _app()
     cuenta = _cuenta()
     dialog = _dialog(accounts=[cuenta])
 
-    assert dialog.source_combo.findData(CashMovement.SOURCE_PAYMENT) == -1
-    assert dialog.source_combo.findData(CashMovement.SOURCE_TRANSFER) == -1
-    assert dialog.source_combo.findData(CashMovement.SOURCE_REVERSAL) == -1
-    assert [
-        dialog.source_combo.itemText(index)
-        for index in range(dialog.source_combo.count())
-    ] == ["Gasto", "Ingreso", "Otro"]
+    assert not hasattr(dialog, "source_combo")
+    assert dialog.findChild(QComboBox, "treasuryMovementSource") is None
+
+
+def test_values_deriva_el_origen_de_la_direccion(db):
+    from app.models.treasury import CashMovement
+
+    _app()
+    cuenta = _cuenta()
+    dialog = _dialog(accounts=[cuenta])
+    dialog.amount_input.setValue(10.00)
+    dialog.concept_input.setText("Movimiento")
+
+    dialog.direction_combo.setCurrentIndex(
+        dialog.direction_combo.findData(CashMovement.DIRECTION_OUT)
+    )
+    assert dialog.values()["source"] == CashMovement.SOURCE_EXPENSE
+
+    dialog.direction_combo.setCurrentIndex(
+        dialog.direction_combo.findData(CashMovement.DIRECTION_IN)
+    )
+    assert dialog.values()["source"] == CashMovement.SOURCE_INCOME
 
 
 def test_solo_ofrece_cuentas_activas(db):
