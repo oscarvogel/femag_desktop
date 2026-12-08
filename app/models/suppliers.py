@@ -220,6 +220,19 @@ class SupplierPayment(BaseModel):
     METHOD_OTHER = "otros"
     METHODS = (METHOD_CASH, METHOD_TRANSFER, METHOD_CHECK, METHOD_OTHER)
 
+    # Caja del legacy donde se asento el pago (#1037). ``null`` para los pagos
+    # historicos, que no la tenian. El medio de pago sigue siendo propio del
+    # pago; la caja es el lugar fisico donde entro o salio la plata.
+    CASH_BOX_1 = "caja_1"
+    CASH_BOX_2 = "caja_2"
+    CASH_BOX_OTHER = "otros"
+    CASH_BOXES = (CASH_BOX_1, CASH_BOX_2, CASH_BOX_OTHER)
+    CASH_BOX_LABELS = {
+        CASH_BOX_1: "Caja 1",
+        CASH_BOX_2: "Caja 2",
+        CASH_BOX_OTHER: "Otros",
+    }
+
     STATUS_ACTIVE = "activo"
     STATUS_ANNULLED = "anulado"
     STATUSES = (STATUS_ACTIVE, STATUS_ANNULLED)
@@ -232,6 +245,9 @@ class SupplierPayment(BaseModel):
     amount = DecimalField(max_digits=14, decimal_places=2)
     currency = CharField(max_length=8, default="ARS")
     method = CharField(max_length=32)
+    # Caja donde se asento el pago (Caja 1 / Caja 2 / Otros). El legacy lo
+    # guardaba en ``movcaja``; aca se guarda en el propio pago (#1037).
+    cash_box = CharField(max_length=16, null=True)
     reference = CharField(max_length=120, null=True)
     observations = TextField(null=True)
     created_by = CharField(max_length=80)
