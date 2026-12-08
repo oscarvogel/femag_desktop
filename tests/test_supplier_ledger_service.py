@@ -62,7 +62,37 @@ def _user(username="admin", profile="Administrador"):
     return User.create(username=username, password_hash="x", profile=perfil)
 
 
-def _pay(service, supplier, *pairs, amount=None, key=None, when=date(2026, 11, 22)):
+def _cuenta(
+    name="Caja 1",
+    *,
+    kind=None,
+    opening_balance="1000.00",
+    active=True,
+    currency="ARS",
+):
+    from datetime import date as _date
+
+    from app.models.treasury import CashAccount
+
+    return CashAccount.create(
+        name=name,
+        kind=kind or CashAccount.KIND_CASH,
+        currency=currency,
+        opening_balance=Decimal(opening_balance),
+        opening_date=_date(2026, 1, 1),
+        active=active,
+    )
+
+
+def _pay(
+    service,
+    supplier,
+    *pairs,
+    amount=None,
+    key=None,
+    when=date(2026, 11, 22),
+    cash_account=None,
+):
     allocations = [AllocationRequest(document=doc, amount=Decimal(val)) for doc, val in pairs]
     total = amount if amount is not None else sum(Decimal(v) for _, v in pairs)
     return service.register_payment(
@@ -72,6 +102,7 @@ def _pay(service, supplier, *pairs, amount=None, key=None, when=date(2026, 11, 2
         allocations=allocations,
         payment_date=when,
         idempotency_key=key,
+        cash_account=cash_account,
     )
 
 
@@ -284,3 +315,123 @@ def test_el_pago_crea_el_saldo_inicial_si_el_libro_no_estaba_abierto(libro):
     )
     assert Decimal(str(apertura.amount)) == Decimal("299060.00")
     assert service.balance(supplier) == Decimal("298060.00")
+
+
+# ----------------------------------------------------------------------
+# Pago con cuenta de tesoreria (#1042)
+# ----------------------------------------------------------------------
+def test_pago_con_cuenta_asienta_el_egreso_en_el_libro_de_la_cuenta(libro):
+    from app.models.suppliers import SupplierPayment
+    from app.models.treasury import CashMovement
+    from app.services.treasury_service import TreasuryService
+
+    service, supplier, t1, *_ = libro
+    service.open_ledger_from_imports(cutoff=CUTOFF)
+    cuenta = _cuenta(opening_balance="1000.00")
+
+    pago = _pay(service, supplier, (t1, "150.00"), cash_account=cuenta)
+
+    movimiento = CashMovement.get(
+        CashMovement.source_ref == f"SupplierPayment:{pago.id}:cash"
+    )
+    assert movimiento.account_id == cuenta.id
+    assert movimiento.direction == CashMovement.DIRECTION_OUT
+    assert Decimal(str(movimiento.amount)) == Decimal("150.00")
+    assert movimiento.payment_id == pago.id
+    assert movimiento.supplier_id == supplier.id
+    assert movimiento.source == CashMovement.SOURCE_PAYMENT
+    assert movimiento.concept == f"Pago {pago.number}"
+    assert TreasuryService("admin").balance(cuenta) == Decimal("850.00")
+
+    pago = SupplierPayment.get_by_id(pago.id)
+    assert pago.cash_account_id == cuenta.id
+    # La caja del legacy se deriva de la cuenta para que su filtro siga andando.
+    assert pago.cash_box == SupplierPayment.CASH_BOX_1
+
+
+def test_pago_con_cuenta_de_banco_no_fuerza_una_caja_del_legacy(libro):
+    from app.models.suppliers import SupplierPayment
+    from app.models.treasury import CashAccount
+
+    service, supplier, t1, *_ = libro
+    cuenta = _cuenta("Banco Galicia", kind=CashAccount.KIND_BANK)
+
+    pago = _pay(service, supplier, (t1, "100.00"), cash_account=cuenta)
+
+    assert SupplierPayment.get_by_id(pago.id).cash_box is None
+
+
+def test_anular_pago_con_cuenta_revierte_el_egreso_sin_borrar_el_original(libro):
+    from app.models.treasury import CashMovement
+    from app.services.treasury_service import TreasuryService
+
+    service, supplier, t1, *_ = libro
+    service.open_ledger_from_imports(cutoff=CUTOFF)
+    admin = _user()
+    cuenta = _cuenta(opening_balance="1000.00")
+    pago = _pay(service, supplier, (t1, "200.00"), cash_account=cuenta)
+    original = CashMovement.get(
+        CashMovement.source_ref == f"SupplierPayment:{pago.id}:cash"
+    )
+
+    service.annul_payment(pago, authorized_by=admin, reason="Pago duplicado")
+
+    # El original sigue en el libro y aparece su reverso, en la misma cuenta.
+    assert CashMovement.get_by_id(original.id) is not None
+    reverso = CashMovement.get(CashMovement.reversal_of == original)
+    assert reverso.account_id == cuenta.id
+    assert reverso.direction == CashMovement.DIRECTION_IN
+    assert Decimal(str(reverso.amount)) == Decimal("200.00")
+    assert reverso.source == CashMovement.SOURCE_REVERSAL
+    assert TreasuryService("admin").balance(cuenta) == Decimal("1000.00")
+
+
+def test_anular_un_pago_sin_movimiento_de_caja_no_hace_nada(libro):
+    from app.models.treasury import CashMovement
+
+    service, supplier, t1, *_ = libro
+    admin = _user()
+    pago = _pay(service, supplier, (t1, "100.00"))
+
+    service.annul_payment(pago, authorized_by=admin, reason="Error")
+
+    assert CashMovement.select().count() == 0
+
+
+def test_pago_sin_cuenta_no_asienta_movimiento_de_tesoreria(libro):
+    from app.models.treasury import CashMovement
+
+    service, supplier, t1, *_ = libro
+    pago = _pay(service, supplier, (t1, "100.00"), key="sin-cuenta")
+
+    assert pago.cash_account_id is None
+    assert CashMovement.select().count() == 0
+
+
+def test_cuenta_inactiva_o_en_otra_moneda_rechaza_el_pago(libro):
+    from app.models.suppliers import SupplierPayment
+
+    service, supplier, t1, *_ = libro
+    inactiva = _cuenta("Caja vieja", active=False)
+    en_dolares = _cuenta("Caja USD", currency="USD")
+
+    with pytest.raises(SupplierLedgerError, match="inactiva"):
+        _pay(service, supplier, (t1, "100.00"), cash_account=inactiva)
+    with pytest.raises(SupplierLedgerError, match="ARS"):
+        _pay(service, supplier, (t1, "100.00"), cash_account=en_dolares)
+    assert SupplierPayment.select().count() == 0
+
+
+def test_reintentar_pago_con_cuenta_no_duplica_pago_ni_movimiento(libro):
+    from app.models.suppliers import SupplierPayment
+    from app.models.treasury import CashMovement
+
+    service, supplier, t1, *_ = libro
+    cuenta = _cuenta()
+
+    primero = _pay(service, supplier, (t1, "120.00"), key="clic", cash_account=cuenta)
+    segundo = _pay(service, supplier, (t1, "120.00"), key="clic", cash_account=cuenta)
+
+    assert primero.id == segundo.id
+    assert SupplierPayment.select().count() == 1
+    assert CashMovement.select().count() == 1

@@ -4,6 +4,7 @@ from peewee import (
     DateField,
     DateTimeField,
     DecimalField,
+    DeferredForeignKey,
     ForeignKeyField,
     IntegerField,
     TextField,
@@ -248,6 +249,13 @@ class SupplierPayment(BaseModel):
     # Caja donde se asento el pago (Caja 1 / Caja 2 / Otros). El legacy lo
     # guardaba en ``movcaja``; aca se guarda en el propio pago (#1037).
     cash_box = CharField(max_length=16, null=True)
+    # Cuenta de tesoreria donde se asento el pago (#1042). Se referencia por
+    # nombre porque ``app.models.treasury`` ya importa este modulo y el import
+    # inverso seria circular; peewee resuelve la referencia cuando se define
+    # ``CashAccount``. ``null`` para los pagos historicos, que no tienen cuenta.
+    cash_account = DeferredForeignKey(
+        "CashAccount", backref="supplier_payments", null=True
+    )
     reference = CharField(max_length=120, null=True)
     observations = TextField(null=True)
     created_by = CharField(max_length=80)

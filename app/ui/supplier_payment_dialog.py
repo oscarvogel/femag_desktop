@@ -31,6 +31,7 @@ from PyQt5.QtWidgets import (
 )
 
 from app.models.suppliers import SupplierPayment
+from app.models.treasury import CashAccount
 from app.services.supplier_position_service import SupplierDocumentRow
 
 METHOD_LABELS = {
@@ -38,6 +39,14 @@ METHOD_LABELS = {
     SupplierPayment.METHOD_CASH: "Efectivo",
     SupplierPayment.METHOD_CHECK: "Cheque",
     SupplierPayment.METHOD_OTHER: "Otros",
+}
+
+#: Tipo de cuenta que admite cada medio de pago. ``otros`` admite todas.
+ACCOUNT_KINDS_BY_METHOD = {
+    SupplierPayment.METHOD_CASH: (CashAccount.KIND_CASH,),
+    SupplierPayment.METHOD_TRANSFER: (CashAccount.KIND_BANK,),
+    SupplierPayment.METHOD_CHECK: (CashAccount.KIND_BANK,),
+    SupplierPayment.METHOD_OTHER: (CashAccount.KIND_CASH, CashAccount.KIND_BANK),
 }
 
 
@@ -49,12 +58,23 @@ def format_money(value) -> str:
 class SupplierPaymentDialog(QDialog):
     HEADERS = ("Ticket", "Fecha", "Pendiente", "Imputar", "Retención", "Motivo")
 
-    def __init__(self, supplier_name: str, tickets: list[SupplierDocumentRow], parent=None):
+    def __init__(
+        self,
+        supplier_name: str,
+        tickets: list[SupplierDocumentRow],
+        parent=None,
+        accounts: list[CashAccount] | None = None,
+        balances: dict[int, Decimal] | None = None,
+    ):
         super().__init__(parent)
         self.setObjectName("supplierPaymentDialog")
         self.setWindowTitle(f"Registrar pago - {supplier_name}")
         self.resize(880, 560)
         self.tickets = [ticket for ticket in tickets if ticket.pending > 0]
+        # ``None`` significa que el llamador no cableó cuentas: se mantiene el
+        # comportamiento anterior. Una lista vacía es "no hay cuentas".
+        self.accounts = list(accounts) if accounts is not None else None
+        self.balances = dict(balances or {})
         # Una clave por dialogo: si el guardado se dispara dos veces, el libro
         # devuelve el mismo pago en vez de registrar otro.
         self.idempotency_key = uuid.uuid4().hex
@@ -62,6 +82,7 @@ class SupplierPaymentDialog(QDialog):
         self._discount_spins: list[QDoubleSpinBox] = []
         self._reason_edits: list[QLineEdit] = []
         self._build_ui(supplier_name)
+        self._reload_accounts()
         self._update_total()
 
     def _build_ui(self, supplier_name: str) -> None:
@@ -93,6 +114,12 @@ class SupplierPaymentDialog(QDialog):
         self.method_combo = QComboBox()
         for code, label in METHOD_LABELS.items():
             self.method_combo.addItem(label, code)
+        self.cash_account_combo = QComboBox()
+        self.cash_account_combo.setObjectName("supplierPaymentCashAccount")
+        self.account_notice = QLabel()
+        self.account_notice.setObjectName("supplierPaymentAccountNotice")
+        self.account_notice.setStyleSheet("color:#b45309;")
+        self.account_notice.setWordWrap(True)
         self.reference_edit = QLineEdit()
         self.reference_edit.setPlaceholderText("N° de transferencia, cheque, etc.")
         self.reference_edit.setMaxLength(120)
@@ -100,9 +127,12 @@ class SupplierPaymentDialog(QDialog):
         self.observations_edit.setFixedHeight(56)
         form.addRow("Fecha", self.date_edit)
         form.addRow("Medio", self.method_combo)
+        form.addRow("Cuenta", self.cash_account_combo)
         form.addRow("Referencia", self.reference_edit)
         form.addRow("Observación", self.observations_edit)
         root.addLayout(form)
+        root.addWidget(self.account_notice)
+        self.method_combo.currentIndexChanged.connect(self._on_method_changed)
 
         self.table = QTableWidget(len(self.tickets), len(self.HEADERS))
         self.table.setObjectName("supplierPaymentAllocations")
@@ -179,6 +209,68 @@ class SupplierPaymentDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         root.addWidget(self.buttons)
 
+    # ------------------------------------------------------------- cuentas
+    def accounts_for_method(self) -> list[CashAccount]:
+        """Las cuentas activas que admite el medio de pago elegido."""
+        if self.accounts is None:
+            return []
+        kinds = ACCOUNT_KINDS_BY_METHOD.get(self.method(), ())
+        return [account for account in self.accounts if account.kind in kinds]
+
+    def _reload_accounts(self) -> None:
+        """Reconstruye el combo de cuentas y conserva la seleccion valida."""
+        combo = self.cash_account_combo
+        previous = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        for account in self.accounts_for_method():
+            balance = self.balances.get(account.id)
+            text = (
+                account.name
+                if balance is None
+                else f"{account.name} — $ {format_money(balance)}"
+            )
+            combo.addItem(text, account.id)
+        index = combo.findData(previous) if previous is not None else -1
+        if index < 0 and combo.count():
+            index = 0
+        combo.setCurrentIndex(index)
+        combo.blockSignals(False)
+        combo.setEnabled(combo.count() > 0)
+        self._update_account_notice()
+        self._update_total()
+
+    def _update_account_notice(self) -> None:
+        if self.accounts is None:
+            self.cash_account_combo.setVisible(False)
+            self.account_notice.setVisible(False)
+            return
+        self.cash_account_combo.setVisible(True)
+        if self.cash_account_combo.count():
+            self.account_notice.setVisible(False)
+            return
+        medio = METHOD_LABELS.get(self.method(), "").lower()
+        self.account_notice.setText(
+            f"No hay cuentas de tesorería activas para {medio}: cree o active "
+            "una en Tesorería para poder registrar el pago."
+        )
+        self.account_notice.setVisible(True)
+
+    def _on_method_changed(self, *_args) -> None:
+        self._reload_accounts()
+
+    def cash_account(self) -> CashAccount | None:
+        """La cuenta de tesoreria elegida, o ``None`` si no aplica."""
+        if self.accounts is None:
+            return None
+        account_id = self.cash_account_combo.currentData()
+        if account_id is None:
+            return None
+        return next(
+            (account for account in self.accounts if account.id == account_id),
+            None,
+        )
+
     def set_allocation(self, row: int, value) -> None:
         self._spins[row].setValue(float(value))
 
@@ -238,7 +330,12 @@ class SupplierPaymentDialog(QDialog):
         self.discount_total_label.setText(
             f"Total retenido: $ {format_money(retenido)} (no sale de la caja)"
         )
-        self.buttons.button(QDialogButtonBox.Save).setEnabled(total > 0)
+        has_account = (
+            self.accounts is None or self.cash_account_combo.currentData() is not None
+        )
+        self.buttons.button(QDialogButtonBox.Save).setEnabled(
+            total > 0 and has_account
+        )
 
     def payment_date(self) -> date:
         return self.date_edit.date().toPyDate()
