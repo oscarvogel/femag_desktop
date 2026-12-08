@@ -1,14 +1,16 @@
-"""Dialogo "Cancelación de tickets" (#1037).
+"""Dialogo "Cancelación de tickets" (#1037, #1042).
 
 Reproduce el formulario legacy ``Cancelacion de Ticket``:
 
 - arriba, los pagarés con el importe que decide aplicar el operador;
 - abajo, los tickets que se cancelan enteros;
-- el total de tickets menos los pagarés es lo que se reparte entre Caja 1,
-  Caja 2, Otros y el descuento (retencion).
+- el total de tickets menos los pagarés es lo que se reparte entre las cuentas
+  de tesorería (cajas y bancos) y el descuento (retencion).
 
-El dialogo **no escribe nada**: valida el reparto y expone los datos para que
-la pantalla llame al servicio de cancelacion.
+El dialogo **no escribe nada** en el libro: valida el reparto y expone los
+datos para que la pantalla llame al servicio de cancelacion. La unica excepcion
+es «Usar cuentas iniciales», que da de alta las tres cuentas historicas en
+Tesorería cuando no hay ninguna: sin cuentas no se puede asentar el egreso.
 """
 
 from __future__ import annotations
@@ -31,12 +33,19 @@ from PyQt5.QtWidgets import (
 )
 
 from app.models.suppliers import SupplierDocument
-from app.services.supplier_cancellation_service import CashSplit, NoteApplication
+from app.models.treasury import CashAccount
+from app.services.supplier_cancellation_service import AccountAmount, NoteApplication
+from app.services.treasury_service import TreasuryError, TreasuryService
 from app.ui.money import configure_money_input
 from app.ui.supplier_payment_dialog import format_money
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
+
+ACCOUNT_KIND_LABELS = {
+    CashAccount.KIND_CASH: "Caja",
+    CashAccount.KIND_BANK: "Banco",
+}
 
 
 def _dec(value) -> Decimal:
@@ -61,25 +70,55 @@ class SupplierCancellationDialog(QDialog):
         "Precio",
         "Pendiente",
     )
+    ACCOUNT_HEADERS = ("Cuenta", "Tipo", "Saldo", "Importe", "Compensar")
 
-    def __init__(self, supplier_name: str, notes: list, tickets: list, parent=None):
+    def __init__(
+        self,
+        supplier_name: str,
+        notes: list,
+        tickets: list,
+        parent=None,
+        *,
+        accounts: list[CashAccount] | None = None,
+        balances: dict[int, Decimal] | None = None,
+        current_user: str | None = None,
+    ):
         """``notes`` y ``tickets`` son filas de documento del productor.
 
         Cada fila tiene ``document_id``, ``code``, ``issued_at`` y ``pending``.
         Los campos que solo trae el documento (producto, kg, precio) se leen
         de la base con el ``document_id``.
+
+        ``accounts`` son las cuentas activas de Tesorería y ``balances`` su
+        saldo por id. Si no se pasan cuentas, el dialogo muestra el aviso para
+        crearlas en Tesorería o dar de alta las iniciales (#1042).
         """
         super().__init__(parent)
         self.setObjectName("supplierCancellationDialog")
         self.setWindowTitle(f"Cancelación de tickets — {supplier_name}")
-        self.resize(1000, 720)
+        self.resize(1080, 820)
         self.supplier_name = supplier_name
         self._note_rows = list(notes)
         self._ticket_rows = list(tickets)
         self._note_spins: list[QDoubleSpinBox] = []
         self._ticket_documents: dict[int, SupplierDocument] = {}
+        self._account_spins: list[QDoubleSpinBox] = []
+        self._account_buttons: list[QPushButton] = []
         self._updating = False
+        # Solo se pueden usar cuentas activas: una cuenta dada de baja no puede
+        # recibir un egreso nuevo.
+        self.accounts = sorted(
+            (
+                account
+                for account in (accounts or [])
+                if getattr(account, "active", False)
+            ),
+            key=lambda account: account.name,
+        )
+        self.balances = dict(balances or {})
+        self.current_user = (current_user or "").strip() or None
         self._build_ui()
+        self._reload_accounts()
         self._refresh_totals()
 
     # ------------------------------------------------------------------ UI
@@ -91,7 +130,8 @@ class SupplierCancellationDialog(QDialog):
         root.addWidget(title)
         hint = QLabel(
             "Aplique lo que corresponda de cada pagaré, marque los tickets que "
-            "se cancelan enteros y reparta el saldo entre las cajas y el descuento."
+            "se cancelan enteros y reparta el saldo entre las cuentas de "
+            "tesorería y el descuento."
         )
         hint.setStyleSheet("color:#64748b;")
         hint.setWordWrap(True)
@@ -216,42 +256,39 @@ class SupplierCancellationDialog(QDialog):
         self.discount_input.setAlignment(Qt.AlignRight)
         self.discount_input.valueChanged.connect(self._refresh_totals)
         totals.addWidget(self.discount_input, 1, 3)
-        totals.addWidget(QLabel("Total a pagar (cajas):"), 2, 0)
+        totals.addWidget(QLabel("Total a pagar (cuentas):"), 2, 0)
         totals.addWidget(self.total_cash_label, 2, 1)
         totals.setColumnStretch(4, 1)
         root.addLayout(totals)
 
-        cajas = QGridLayout()
-        self.caja_1_input = self._cash_box_input("supplierCancellationCaja1")
-        self.caja_2_input = self._cash_box_input("supplierCancellationCaja2")
-        self.otros_input = self._cash_box_input("supplierCancellationOtros")
-        self.compensate_caja_1 = self._compensate_button(
-            "supplierCancellationCompensateCaja1",
-            self.caja_1_input,
-            (self.caja_2_input, self.otros_input),
+        accounts_header = QHBoxLayout()
+        accounts_header.addWidget(QLabel("Cuentas de tesorería"))
+        accounts_header.addStretch(1)
+        self.seed_accounts_button = QPushButton("Usar cuentas iniciales")
+        self.seed_accounts_button.setObjectName("supplierCancellationSeedAccounts")
+        self.seed_accounts_button.setToolTip(
+            "Da de alta Caja 1, Caja 2 y Otros/Cheques en Tesorería si no existen."
         )
-        self.compensate_caja_2 = self._compensate_button(
-            "supplierCancellationCompensateCaja2",
-            self.caja_2_input,
-            (self.caja_1_input, self.otros_input),
-        )
-        self.compensate_otros = self._compensate_button(
-            "supplierCancellationCompensateOtros",
-            self.otros_input,
-            (self.caja_1_input, self.caja_2_input),
-        )
-        for column, (label, box_input, button) in enumerate(
-            (
-                ("Caja 1", self.caja_1_input, self.compensate_caja_1),
-                ("Caja 2", self.caja_2_input, self.compensate_caja_2),
-                ("Otros", self.otros_input, self.compensate_otros),
-            )
-        ):
-            cajas.addWidget(QLabel(label), 0, column * 2)
-            cajas.addWidget(box_input, 1, column * 2)
-            cajas.addWidget(button, 1, column * 2 + 1)
-        cajas.setColumnStretch(6, 1)
-        root.addLayout(cajas)
+        self.seed_accounts_button.clicked.connect(self.use_initial_accounts)
+        accounts_header.addWidget(self.seed_accounts_button)
+        root.addLayout(accounts_header)
+
+        self.accounts_table = QTableWidget(0, len(self.ACCOUNT_HEADERS))
+        self.accounts_table.setObjectName("supplierCancellationAccounts")
+        self.accounts_table.setHorizontalHeaderLabels(self.ACCOUNT_HEADERS)
+        self.accounts_table.verticalHeader().setVisible(False)
+        self.accounts_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.accounts_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.accounts_table.horizontalHeader().setStretchLastSection(True)
+        self.accounts_table.setMinimumHeight(150)
+        self.accounts_table.setMaximumHeight(230)
+        root.addWidget(self.accounts_table)
+
+        self.account_notice = QLabel()
+        self.account_notice.setObjectName("supplierCancellationAccountNotice")
+        self.account_notice.setStyleSheet("color:#b45309;")
+        self.account_notice.setWordWrap(True)
+        root.addWidget(self.account_notice)
 
         self.status_label = QLabel()
         self.status_label.setObjectName("supplierCancellationStatus")
@@ -264,30 +301,103 @@ class SupplierCancellationDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         root.addWidget(self.buttons)
 
-    def _cash_box_input(self, object_name: str) -> QDoubleSpinBox:
-        box = configure_money_input(QDoubleSpinBox())
-        box.setObjectName(object_name)
-        box.setMinimum(0.0)
-        box.setMaximum(0.0)
-        box.setValue(0.0)
-        box.setAlignment(Qt.AlignRight)
-        box.valueChanged.connect(self._refresh_totals)
-        return box
+    # -------------------------------------------------------------- cuentas
+    def _reload_accounts(self) -> None:
+        """Dibuja una fila por cuenta activa con su importe y su Compensar."""
+        self.accounts_table.setRowCount(len(self.accounts))
+        self._account_spins = []
+        self._account_buttons = []
+        for row, account in enumerate(self.accounts):
+            name = QTableWidgetItem(account.name)
+            name.setData(Qt.UserRole, account.id)
+            self.accounts_table.setItem(row, 0, name)
+            self.accounts_table.setItem(
+                row,
+                1,
+                QTableWidgetItem(
+                    ACCOUNT_KIND_LABELS.get(account.kind, account.kind)
+                ),
+            )
+            balance = self.balances.get(account.id)
+            saldo = QTableWidgetItem(
+                "" if balance is None else f"$ {format_money(balance)}"
+            )
+            saldo.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.accounts_table.setItem(row, 2, saldo)
+            spin = configure_money_input(QDoubleSpinBox())
+            spin.setObjectName(f"supplierCancellationAccountAmount_{row}")
+            spin.setMinimum(0.0)
+            spin.setMaximum(0.0)
+            spin.setValue(0.0)
+            spin.setAlignment(Qt.AlignRight)
+            spin.valueChanged.connect(self._refresh_totals)
+            self.accounts_table.setCellWidget(row, 3, spin)
+            self._account_spins.append(spin)
+            button = QPushButton("Compensar")
+            button.setObjectName(f"supplierCancellationCompensate_{row}")
+            button.setToolTip(
+                "Llena esta cuenta con lo que queda por pagar después del "
+                "descuento y de las otras cuentas."
+            )
+            button.clicked.connect(
+                lambda _checked=False, index=row: self.compensate_account(index)
+            )
+            self.accounts_table.setCellWidget(row, 4, button)
+            self._account_buttons.append(button)
+        for column, width in enumerate((220, 90, 140, 150)):
+            self.accounts_table.setColumnWidth(column, width)
+        self._update_account_notice()
 
-    def _compensate_button(
-        self,
-        object_name: str,
-        box_input: QDoubleSpinBox,
-        others: tuple[QDoubleSpinBox, ...],
-    ) -> QPushButton:
-        button = QPushButton("Compensar")
-        button.setObjectName(object_name)
-        button.setToolTip(
-            "Llena esta caja con lo que queda por pagar despues del descuento "
-            "y de las otras cajas."
+    def _update_account_notice(self) -> None:
+        if self.accounts:
+            self.account_notice.setVisible(False)
+            self.seed_accounts_button.setVisible(False)
+            return
+        self.account_notice.setText(
+            "No hay cuentas de tesorería activas. Créelas en Tesorería o use "
+            "las cuentas iniciales (Caja 1, Caja 2 y Otros/Cheques)."
         )
-        button.clicked.connect(lambda: self._fill_box(box_input, others))
-        return button
+        self.account_notice.setVisible(True)
+        self.seed_accounts_button.setVisible(True)
+        self.seed_accounts_button.setEnabled(bool(self.current_user))
+
+    def use_initial_accounts(self) -> None:
+        """Crea las cuentas historicas y recarga la grilla (#1042)."""
+        if not self.current_user:
+            self.account_notice.setText(
+                "Inicie sesión para poder crear las cuentas iniciales."
+            )
+            return
+        try:
+            TreasuryService(self.current_user).seed_default_accounts()
+            self.accounts = list(
+                CashAccount.select()
+                .where(CashAccount.active == True)  # noqa: E712 - peewee
+                .order_by(CashAccount.name)
+            )
+            self.balances = TreasuryService(self.current_user).balances()
+        except TreasuryError as exc:
+            self.account_notice.setText(str(exc))
+            return
+        self._reload_accounts()
+        self._refresh_totals()
+
+    def compensate_account(self, index: int) -> None:
+        """Llena la cuenta ``index`` con lo que falta repartir."""
+        if index < 0 or index >= len(self._account_spins):
+            return
+        disponible = max(ZERO, self._total_cash())
+        usado = sum(
+            (
+                _dec(spin.value())
+                for other_index, spin in enumerate(self._account_spins)
+                if other_index != index
+            ),
+            ZERO,
+        )
+        self._account_spins[index].setValue(
+            float(max(ZERO, disponible - usado))
+        )
 
     # -------------------------------------------------------------- datos
     def selected_tickets(self) -> list:
@@ -306,6 +416,15 @@ class SupplierCancellationDialog(QDialog):
             amount = _dec(spin.value())
             if amount > ZERO:
                 result.append((note, amount))
+        return result
+
+    def account_amounts(self) -> list[tuple[CashAccount, Decimal]]:
+        """Pares (cuenta, importe) con importe mayor a cero."""
+        result = []
+        for account, spin in zip(self.accounts, self._account_spins):
+            amount = _dec(spin.value())
+            if amount > ZERO:
+                result.append((account, amount))
         return result
 
     def _tickets_total(self) -> Decimal:
@@ -327,20 +446,11 @@ class SupplierCancellationDialog(QDialog):
         return self._pagar() - self._discount()
 
     def _cash_total(self) -> Decimal:
-        return (
-            _dec(self.caja_1_input.value())
-            + _dec(self.caja_2_input.value())
-            + _dec(self.otros_input.value())
+        return sum(
+            (_dec(spin.value()) for spin in self._account_spins), ZERO
         )
 
     # ----------------------------------------------------------- validacion
-    def _fill_box(
-        self, box_input: QDoubleSpinBox, others: tuple[QDoubleSpinBox, ...]
-    ) -> None:
-        disponible = max(ZERO, self._total_cash())
-        usado = sum((_dec(other.value()) for other in others), ZERO)
-        box_input.setValue(float(max(ZERO, disponible - usado)))
-
     def _refresh_totals(self, *_args) -> None:
         if self._updating:
             return
@@ -353,14 +463,14 @@ class SupplierCancellationDialog(QDialog):
             total_cash = pagar - discount
             cash_total = self._cash_total()
 
-            # El descuento y las cajas no pueden superar el saldo a pagar.
+            # El descuento y las cuentas no pueden superar el saldo a pagar.
             self.discount_input.setMaximum(float(max(ZERO, pagar)))
             if self._discount() > pagar:
                 self.discount_input.setValue(float(max(ZERO, pagar)))
                 discount = self._discount()
                 total_cash = pagar - discount
-            for box in (self.caja_1_input, self.caja_2_input, self.otros_input):
-                box.setMaximum(float(max(ZERO, total_cash)))
+            for spin in self._account_spins:
+                spin.setMaximum(float(max(ZERO, total_cash)))
 
             self.documents_label.setText(f"$ {format_money(documents_total)}")
             self.tickets_label.setText(f"$ {format_money(tickets_total)}")
@@ -378,27 +488,34 @@ class SupplierCancellationDialog(QDialog):
                     "Los pagarés aplicados superan el total de los tickets.",
                     ok=False,
                 )
+            elif not self.accounts and total_cash > ZERO:
+                self._set_status(
+                    "No hay cuentas de tesorería activas: cree una en Tesorería "
+                    "o use las cuentas iniciales.",
+                    ok=False,
+                )
             elif abs(diferencia) > CENT:
                 if diferencia > ZERO:
                     self._set_status(
-                        f"Faltan distribuir $ {format_money(diferencia)} entre las "
-                        "cajas.",
+                        f"Faltan distribuir $ {format_money(diferencia)} entre "
+                        "las cuentas.",
                         ok=False,
                     )
                 else:
                     self._set_status(
-                        f"Sobran $ {format_money(-diferencia)} en las cajas.",
+                        f"Sobran $ {format_money(-diferencia)} en las cuentas.",
                         ok=False,
                     )
             elif documents_total == ZERO and discount == ZERO and cash_total == ZERO:
                 self._set_status(
-                    "Indique una aplicación de pagaré, un descuento o un pago en "
-                    "caja.",
+                    "Indique una aplicación de pagaré, un descuento o un pago "
+                    "con una cuenta.",
                     ok=False,
                 )
             else:
                 self._set_status(
-                    "Listo: los pagarés, el descuento y las cajas cubren el total.",
+                    "Listo: los pagarés, el descuento y las cuentas cubren el "
+                    "total.",
                     ok=True,
                 )
         finally:
@@ -454,19 +571,24 @@ class SupplierCancellationDialog(QDialog):
             raise ValueError(
                 "El descuento no puede superar lo que queda por pagar."
             )
-        cajas = CashSplit(
-            caja_1=_dec(self.caja_1_input.value()),
-            caja_2=_dec(self.caja_2_input.value()),
-            otros=_dec(self.otros_input.value()),
-        )
-        if abs(cajas.total + discount - pagar) > CENT:
+        cajas = [
+            AccountAmount(account=account, amount=amount)
+            for account, amount in self.account_amounts()
+        ]
+        cash_total = sum((item.amount for item in cajas), ZERO)
+        if abs(cash_total + discount - pagar) > CENT:
             raise ValueError(
-                "Las cajas y el descuento tienen que sumar lo que queda por pagar."
+                "Las cuentas y el descuento tienen que sumar lo que queda por "
+                "pagar."
             )
-        if notes_total == ZERO and discount == ZERO and cajas.total == ZERO:
+        if not self.accounts and cash_total > ZERO:
             raise ValueError(
-                "Indique al menos una aplicación de pagaré, un descuento o un pago "
-                "en caja."
+                "No hay cuentas de tesorería activas para asentar el pago."
+            )
+        if notes_total == ZERO and discount == ZERO and cash_total == ZERO:
+            raise ValueError(
+                "Indique al menos una aplicación de pagaré, un descuento o un "
+                "pago con una cuenta."
             )
         return {
             "tickets": tickets,

@@ -1,8 +1,9 @@
-"""Tests de la cancelacion de tickets (#1037).
+"""Tests de la cancelacion de tickets con cuentas de tesoreria (#1037, #1042).
 
 El operador decide cuanto aplicar de cada pagaré; los tickets se cancelan
-enteros; el saldo se reparte entre Caja 1, Caja 2, Otros y el descuento. La
-operacion es atomica y deja el rastro en el libro.
+enteros; el saldo se reparte entre cuentas de tesoreria (cajas y bancos) y el
+descuento. La operacion es atomica, deja el rastro en el libro y asienta el
+egreso de cada cuenta.
 """
 
 import os
@@ -22,9 +23,10 @@ from app.models.suppliers import (
     SupplierDocument,
     SupplierPayment,
 )
+from app.models.treasury import CashAccount, CashMovement
 from app.services.supplier_cancellation_service import (
     DISCOUNT_REASON,
-    CashSplit,
+    AccountAmount,
     NoteApplication,
     SupplierCancellationError,
     SupplierCancellationService,
@@ -34,6 +36,17 @@ from app.services.supplier_ledger_service import AllocationRequest, SupplierLedg
 
 def _supplier(name="COOP NUEVA ARGENTINA"):
     return Supplier.create(name=name, normalized_name=name)
+
+
+def _account(name, kind=CashAccount.KIND_CASH, *, active=True, currency="ARS"):
+    return CashAccount.create(
+        name=name,
+        kind=kind,
+        currency=currency,
+        opening_balance=Decimal("0.00"),
+        opening_date=date(2026, 1, 1),
+        active=active,
+    )
 
 
 def _ticket(supplier, code, balance, issued=date(2026, 5, 1)):
@@ -66,25 +79,28 @@ def _open():
     SupplierLedgerService("admin").open_ledger_from_imports()
 
 
-def _cancel(supplier, *, notes, tickets, discount="0", caja_1="0", caja_2="0", otros="0"):
+def _cancel(supplier, *, notes, tickets, discount="0", accounts=()):
     return SupplierCancellationService("admin").cancel(
         supplier=supplier,
         notes=notes,
         tickets=tickets,
         discount=Decimal(discount),
-        cajas=CashSplit(
-            caja_1=Decimal(caja_1), caja_2=Decimal(caja_2), otros=Decimal(otros)
-        ),
+        cajas=[
+            AccountAmount(account=account, amount=Decimal(amount))
+            for account, amount in accounts
+        ],
         cancellation_date=date(2026, 12, 5),
     )
 
 
-def test_cancela_tickets_con_pagares_descuento_y_tres_cajas(db):
+def test_cancela_con_una_caja_y_un_banco_y_asienta_cada_egreso(db):
     supplier = _supplier()
     t1 = _ticket(supplier, "T1", "600.00", issued=date(2026, 5, 1))
     t2 = _ticket(supplier, "T2", "400.00", issued=date(2026, 5, 10))
     p1 = _note(supplier, "P1", "300.00", issued=date(2026, 4, 1))
     p2 = _note(supplier, "P2", "500.00", issued=date(2026, 4, 2))
+    caja = _account("Caja 1")
+    banco = _account("Banco Galicia", CashAccount.KIND_BANK)
     _open()
 
     resultado = _cancel(
@@ -95,12 +111,14 @@ def test_cancela_tickets_con_pagares_descuento_y_tres_cajas(db):
         ],
         tickets=[t1, t2],
         discount="50.00",
-        caja_1="200.00",
-        caja_2="100.00",
-        otros="150.00",
+        accounts=[(caja, "200.00"), (banco, "250.00")],
     )
 
     assert resultado.pagar == Decimal("500.00")
+    assert [(item.account.name, item.amount) for item in resultado.cajas] == [
+        ("Caja 1", Decimal("200.00")),
+        ("Banco Galicia", Decimal("250.00")),
+    ]
     assert SupplierLedgerService.document_pending(t1) == Decimal("0.00")
     assert SupplierLedgerService.document_pending(t2) == Decimal("0.00")
     assert SupplierLedgerService.document_pending(p1) == Decimal("0.00")
@@ -121,14 +139,38 @@ def test_cancela_tickets_con_pagares_descuento_y_tres_cajas(db):
     assert retencion.payment is None
     assert retencion.reason == DISCOUNT_REASON
 
-    pagos = sorted(SupplierPayment.select(), key=lambda p: p.cash_box)
-    assert [(p.cash_box, p.method, p.amount) for p in pagos] == [
-        ("caja_1", "efectivo", Decimal("200.00")),
-        ("caja_2", "efectivo", Decimal("100.00")),
-        ("otros", "cheque", Decimal("150.00")),
+    pagos = sorted(SupplierPayment.select(), key=lambda p: p.cash_account.name)
+    assert [
+        (p.cash_account.name, p.method, p.amount, p.cash_box) for p in pagos
+    ] == [
+        ("Banco Galicia", "transferencia", Decimal("250.00"), None),
+        ("Caja 1", "efectivo", Decimal("200.00"), "caja_1"),
     ]
     assert "Cancelación de tickets" in pagos[0].reference
     assert all(payment.observations for payment in pagos)
+    assert "Caja 1" in pagos[0].observations
+
+    # Cada cuenta tiene su egreso, atado al pago que lo genero.
+    movimientos = list(CashMovement.select().order_by(CashMovement.account))
+    assert len(movimientos) == 2
+    por_cuenta = {
+        movimiento.account.name: (
+            movimiento.direction,
+            Decimal(str(movimiento.amount)),
+            movimiento.payment.number,
+        )
+        for movimiento in movimientos
+    }
+    assert por_cuenta["Caja 1"] == (
+        CashMovement.DIRECTION_OUT,
+        Decimal("200.00"),
+        pagos[1].number,
+    )
+    assert por_cuenta["Banco Galicia"] == (
+        CashMovement.DIRECTION_OUT,
+        Decimal("250.00"),
+        pagos[0].number,
+    )
 
     # El descuento es un movimiento propio, no un pago.
     descuentos = list(
@@ -151,13 +193,14 @@ def test_fifo_consume_el_ticket_mas_viejo_primero(db):
     t1 = _ticket(supplier, "T1", "60.00", issued=date(2026, 5, 1))
     t2 = _ticket(supplier, "T2", "100.00", issued=date(2026, 5, 2))
     p1 = _note(supplier, "P1", "100.00", issued=date(2026, 4, 1))
+    caja = _account("Caja 1")
     _open()
 
     _cancel(
         supplier,
         notes=[NoteApplication(document=p1, amount=Decimal("100.00"))],
         tickets=[t1, t2],
-        caja_1="60.00",
+        accounts=[(caja, "60.00")],
     )
 
     pares = sorted(
@@ -171,20 +214,49 @@ def test_fifo_consume_el_ticket_mas_viejo_primero(db):
     assert SupplierLedgerService.document_pending(t2) == Decimal("0.00")
 
 
-def test_sin_pagares_todo_se_paga_por_caja(db):
+def test_sin_pagares_todo_se_paga_por_una_cuenta(db):
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "500.00")
+    caja = _account("Caja 1")
     _open()
 
     resultado = _cancel(
-        supplier, notes=[], tickets=[ticket], caja_1="500.00"
+        supplier,
+        notes=[],
+        tickets=[ticket],
+        accounts=[(caja, "500.00")],
     )
 
     assert resultado.compensations == ()
     assert resultado.discounts == ()
     assert len(resultado.payments) == 1
     assert SupplierLedgerService.document_pending(ticket) == Decimal("0.00")
-    assert SupplierPayment.get().cash_box == "caja_1"
+    pago = SupplierPayment.get()
+    assert pago.cash_account.id == caja.id
+    assert pago.cash_box == "caja_1"
+    assert CashMovement.get().account.id == caja.id
+
+
+def test_sin_cuentas_solo_pagares_y_descuento(db):
+    supplier = _supplier()
+    ticket = _ticket(supplier, "T1", "1000.00")
+    note = _note(supplier, "P1", "600.00")
+    _open()
+
+    resultado = _cancel(
+        supplier,
+        notes=[NoteApplication(document=note, amount=Decimal("600.00"))],
+        tickets=[ticket],
+        discount="400.00",
+    )
+
+    assert resultado.cajas == ()
+    assert resultado.payments == ()
+    assert SupplierLedgerService.document_pending(ticket) == Decimal("0.00")
+    assert SupplierLedgerService.document_pending(note) == Decimal("0.00")
+    assert SupplierPayment.select().count() == 0
+    assert CashMovement.select().count() == 0
+    assert SupplierDiscount.get().amount == Decimal("400.00")
 
 
 def test_observaciones_usan_el_pendiente_real_del_ticket(db):
@@ -195,6 +267,7 @@ def test_observaciones_usan_el_pendiente_real_del_ticket(db):
     """
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "1000.00")
+    caja = _account("Caja 1")
     _open()
 
     SupplierLedgerService("admin").register_payment(
@@ -207,16 +280,21 @@ def test_observaciones_usan_el_pendiente_real_del_ticket(db):
         payment_date=date(2026, 12, 1),
     )
 
-    _cancel(supplier, notes=[], tickets=[ticket], caja_1="800.00")
+    _cancel(
+        supplier,
+        notes=[],
+        tickets=[ticket],
+        accounts=[(caja, "800.00")],
+    )
 
-    pago = SupplierPayment.get(SupplierPayment.cash_box == "caja_1")
+    pago = SupplierPayment.get(SupplierPayment.cash_account_id == caja.id)
     assert "T1 $ 800.00" in pago.observations
     assert "1000.00" not in pago.observations
     assert "1,000.00" not in pago.observations
 
 
-def test_solo_caja_2_con_descuento_no_descuenta_dos_veces(db):
-    """El pago de Caja 2 es el efectivo real; la retencion va aparte.
+def test_una_cuenta_con_descuento_no_descuenta_dos_veces(db):
+    """El pago es el efectivo real; la retencion va aparte.
 
     El legacy tiene un bug cuando solo se usa Caja 2: descuenta la retencion del
     neto de la caja. Aca el pago tiene que ser el efectivo real (800) y la
@@ -224,6 +302,7 @@ def test_solo_caja_2_con_descuento_no_descuenta_dos_veces(db):
     """
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "1000.00")
+    caja = _account("Caja 2")
     _open()
 
     _cancel(
@@ -231,10 +310,11 @@ def test_solo_caja_2_con_descuento_no_descuenta_dos_veces(db):
         notes=[],
         tickets=[ticket],
         discount="200.00",
-        caja_2="800.00",
+        accounts=[(caja, "800.00")],
     )
 
     pago = SupplierPayment.get()
+    assert pago.cash_account.id == caja.id
     assert pago.cash_box == "caja_2"
     assert pago.amount == Decimal("800.00")
 
@@ -254,19 +334,120 @@ def test_solo_caja_2_con_descuento_no_descuenta_dos_veces(db):
     assert SupplierLedgerService.document_pending(ticket) == Decimal("0.00")
 
 
-def test_rechaza_si_las_cajas_y_el_descuento_no_suman_pagar(db):
+def test_rechaza_si_las_cuentas_y_el_descuento_no_suman_pagar(db):
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "1000.00")
+    caja = _account("Caja 1")
     _open()
 
     with pytest.raises(SupplierCancellationError, match="sumar exactamente"):
-        _cancel(supplier, notes=[], tickets=[ticket], caja_1="900.00")
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket],
+            accounts=[(caja, "900.00")],
+        )
+
+    assert SupplierPayment.select().count() == 0
+
+
+def test_rechaza_una_cuenta_inactiva(db):
+    supplier = _supplier()
+    ticket = _ticket(supplier, "T1", "100.00")
+    caja = _account("Caja 1", active=False)
+    _open()
+
+    with pytest.raises(SupplierCancellationError, match="inactiva"):
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket],
+            accounts=[(caja, "100.00")],
+        )
+
+    assert SupplierPayment.select().count() == 0
+
+
+def test_rechaza_una_cuenta_repetida(db):
+    supplier = _supplier()
+    ticket = _ticket(supplier, "T1", "100.00")
+    caja = _account("Caja 1")
+    _open()
+
+    with pytest.raises(SupplierCancellationError, match="repetida"):
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket],
+            accounts=[(caja, "50.00"), (caja, "50.00")],
+        )
+
+
+def test_rechaza_una_cuenta_inexistente(db):
+    supplier = _supplier()
+    ticket = _ticket(supplier, "T1", "100.00")
+    caja = _account("Caja 1")
+    CashAccount.delete_by_id(caja.id)
+    _open()
+
+    with pytest.raises(SupplierCancellationError, match="no existe"):
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket],
+            accounts=[(caja, "100.00")],
+        )
+
+
+def test_rechaza_una_cuenta_en_otra_moneda(db):
+    supplier = _supplier()
+    ticket = _ticket(supplier, "T1", "100.00")
+    cuenta = _account("Caja USD", currency="USD")
+    _open()
+
+    with pytest.raises(SupplierCancellationError, match="no opera en ARS"):
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket],
+            accounts=[(cuenta, "100.00")],
+        )
+
+
+def test_rechaza_una_cuenta_con_importe_negativo(db):
+    supplier = _supplier()
+    ticket = _ticket(supplier, "T1", "100.00")
+    caja = _account("Caja 1")
+    _open()
+
+    with pytest.raises(
+        SupplierCancellationError, match="no puede ser negativo"
+    ):
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket],
+            accounts=[(caja, "-1.00")],
+        )
+
+
+def test_resuelve_las_cuentas_del_legacy_por_nombre(db):
+    _account("Caja 1")
+    _account("Otros/Cheques")
+
+    with pytest.raises(SupplierCancellationError, match="Caja 2"):
+        SupplierCancellationService.resolve_legacy_accounts()
+
+    _account("Caja 2")
+    cuentas = SupplierCancellationService.resolve_legacy_accounts()
+    assert list(cuentas) == ["Caja 1", "Caja 2", "Otros/Cheques"]
 
 
 def test_rechaza_un_pagare_mayor_a_su_pendiente(db):
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "1000.00")
     note = _note(supplier, "P1", "300.00")
+    caja = _account("Caja 1")
     _open()
 
     with pytest.raises(SupplierCancellationError, match="no se pueden aplicar"):
@@ -274,7 +455,7 @@ def test_rechaza_un_pagare_mayor_a_su_pendiente(db):
             supplier,
             notes=[NoteApplication(document=note, amount=Decimal("400.00"))],
             tickets=[ticket],
-            caja_1="600.00",
+            accounts=[(caja, "600.00")],
         )
 
 
@@ -301,7 +482,7 @@ def test_rechaza_descuento_mayor_a_lo_que_queda_por_pagar(db):
         _cancel(supplier, notes=[], tickets=[ticket], discount="150.00")
 
 
-def test_rechaza_importes_negativos(db):
+def test_rechaza_importes_negativos_en_pagares_y_descuento(db):
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "100.00")
     note = _note(supplier, "P1", "100.00")
@@ -318,37 +499,21 @@ def test_rechaza_importes_negativos(db):
         _cancel(supplier, notes=[], tickets=[ticket], discount="-1.00")
 
 
-def test_rechaza_cajas_negativas(db):
-    supplier = _supplier()
-    ticket = _ticket(supplier, "T1", "100.00")
-    _open()
-
-    with pytest.raises(
-        SupplierCancellationError, match="Caja 1 no puede ser negativa"
-    ):
-        _cancel(supplier, notes=[], tickets=[ticket], caja_1="-1.00")
-
-    with pytest.raises(
-        SupplierCancellationError, match="Caja 2 no puede ser negativa"
-    ):
-        _cancel(supplier, notes=[], tickets=[ticket], caja_2="-1.00")
-
-    with pytest.raises(SupplierCancellationError, match="Otros no puede ser negativo"):
-        _cancel(supplier, notes=[], tickets=[ticket], otros="-1.00")
-
-    assert SupplierPayment.select().count() == 0
-    assert SupplierLedgerService.document_pending(ticket) == Decimal("100.00")
-
-
 def test_rechaza_documentos_de_otro_productor(db):
     supplier = _supplier()
     otro = _supplier("TERESCHUK ALBERTO CESAR")
     ticket = _ticket(supplier, "T1", "100.00")
     ajeno = _ticket(otro, "T2", "100.00")
+    caja = _account("Caja 1")
     _open()
 
     with pytest.raises(SupplierCancellationError, match="no es de este productor"):
-        _cancel(supplier, notes=[], tickets=[ticket, ajeno], caja_1="200.00")
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket, ajeno],
+            accounts=[(caja, "200.00")],
+        )
 
 
 def test_rechaza_sin_tickets(db):
@@ -362,21 +527,36 @@ def test_rechaza_sin_tickets(db):
 def test_rechaza_ticket_ya_cancelado(db):
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "100.00")
+    caja = _account("Caja 1")
     _open()
-    _cancel(supplier, notes=[], tickets=[ticket], caja_1="100.00")
+    _cancel(
+        supplier,
+        notes=[],
+        tickets=[ticket],
+        accounts=[(caja, "100.00")],
+    )
 
     with pytest.raises(SupplierCancellationError, match="ya no tiene saldo"):
-        _cancel(supplier, notes=[], tickets=[ticket], caja_1="100.00")
+        _cancel(
+            supplier,
+            notes=[],
+            tickets=[ticket],
+            accounts=[(caja, "100.00")],
+        )
 
 
 def test_rechaza_documentos_repetidos(db):
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "100.00")
+    caja = _account("Caja 1")
     _open()
 
     with pytest.raises(SupplierCancellationError, match="repetido"):
         _cancel(
-            supplier, notes=[], tickets=[ticket, ticket], caja_1="200.00"
+            supplier,
+            notes=[],
+            tickets=[ticket, ticket],
+            accounts=[(caja, "200.00")],
         )
 
 
@@ -384,6 +564,7 @@ def test_si_falla_despues_de_compensar_no_queda_nada(db, monkeypatch):
     supplier = _supplier()
     ticket = _ticket(supplier, "T1", "1000.00")
     note = _note(supplier, "P1", "300.00")
+    caja = _account("Caja 1")
     _open()
 
     def _explota(*_args, **_kwargs):
@@ -397,12 +578,13 @@ def test_si_falla_despues_de_compensar_no_queda_nada(db, monkeypatch):
             notes=[NoteApplication(document=note, amount=Decimal("300.00"))],
             tickets=[ticket],
             discount="100.00",
-            caja_1="600.00",
+            accounts=[(caja, "600.00")],
         )
 
     assert SupplierCompensation.select().count() == 0
     assert SupplierPayment.select().count() == 0
     assert SupplierDiscount.select().count() == 0
+    assert CashMovement.select().count() == 0
     assert (
         SupplierAccountMovement.select()
         .where(

@@ -432,14 +432,12 @@ class SupplierLedgerPage(QWidget):
         payments_layout = QVBoxLayout(payments_tab)
         payments_layout.setContentsMargins(0, 0, 0, 0)
         payments_actions = QHBoxLayout()
-        payments_actions.addWidget(QLabel("Caja:"))
-        self.cash_box_filter = QComboBox()
-        self.cash_box_filter.setObjectName("supplierLedgerCashBoxFilter")
-        self.cash_box_filter.addItem("Todas", None)
-        for box, label in SupplierPayment.CASH_BOX_LABELS.items():
-            self.cash_box_filter.addItem(label, box)
-        self.cash_box_filter.currentIndexChanged.connect(self._render_payments)
-        payments_actions.addWidget(self.cash_box_filter)
+        payments_actions.addWidget(QLabel("Cuenta:"))
+        self.cash_account_filter = QComboBox()
+        self.cash_account_filter.setObjectName("supplierLedgerCashAccountFilter")
+        self.cash_account_filter.addItem("Todas", None)
+        self.cash_account_filter.currentIndexChanged.connect(self._render_payments)
+        payments_actions.addWidget(self.cash_account_filter)
         payments_actions.addStretch(1)
         payments_actions.addWidget(self.print_receipt_button)
         payments_layout.addLayout(payments_actions)
@@ -506,6 +504,7 @@ class SupplierLedgerPage(QWidget):
     def refresh(self) -> None:
         selected = self._selected_supplier_id()
         self._load_supplier_combo()
+        self._load_account_filter()
         filters = self.current_filters()
         self._all_documents = self.service.documents(filters)
         self._result = self.service.position(filters, documents=self._all_documents)
@@ -513,6 +512,28 @@ class SupplierLedgerPage(QWidget):
         self._render_position()
         self._select_supplier(selected)
         self._sync_actions()
+
+    def _load_account_filter(self) -> None:
+        """Recarga «Todas» + cuentas activas de tesoreria (#1042).
+
+        Los pagos historicos, que no tienen ``cash_account``, quedan visibles
+        bajo «Todas»: el backfill los completa cuando la cuenta existe.
+        """
+        previous = self.cash_account_filter.currentData()
+        accounts = list(
+            CashAccount.select()
+            .where(CashAccount.active == True)  # noqa: E712 - peewee
+            .order_by(CashAccount.name)
+        )
+        combo = self.cash_account_filter
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Todas", None)
+        for account in accounts:
+            combo.addItem(account.name, account.id)
+        index = combo.findData(previous) if previous is not None else 0
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
 
     def _render_kpis(self) -> None:
         result = self._result
@@ -670,11 +691,12 @@ class SupplierLedgerPage(QWidget):
 
     def _render_payments(self) -> None:
         table = self.payment_table
-        selected_box = self.cash_box_filter.currentData()
+        selected_account = self.cash_account_filter.currentData()
         payments = [
             payment
             for payment in self._payments
-            if selected_box is None or payment.cash_box == selected_box
+            if selected_account is None
+            or payment.cash_account_id == selected_account
         ]
         table.setRowCount(len(payments))
         for row_index, payment in enumerate(payments):
@@ -789,7 +811,8 @@ class SupplierLedgerPage(QWidget):
             )
         else:
             self.cancel_tickets_button.setToolTip(
-                "Cancela tickets aplicando pagarés, retencion y cajas."
+                "Cancela tickets aplicando pagarés, retencion y cuentas de "
+                "tesorería."
             )
 
         can_annul = can_annul_payments(self.user)
@@ -1007,9 +1030,22 @@ class SupplierLedgerPage(QWidget):
             return payment
         return None
 
-    def _make_cancellation_dialog(self, supplier_name: str, notes, tickets):
+    def _make_cancellation_dialog(
+        self,
+        supplier_name: str,
+        notes,
+        tickets,
+        accounts: list[CashAccount] | None = None,
+        balances: dict[int, Decimal] | None = None,
+    ):
         return SupplierCancellationDialog(
-            supplier_name, notes, tickets, parent=self
+            supplier_name,
+            notes,
+            tickets,
+            parent=self,
+            accounts=accounts,
+            balances=balances,
+            current_user=self.current_username,
         )
 
     def cancel_tickets(self):
@@ -1019,8 +1055,20 @@ class SupplierLedgerPage(QWidget):
         if supplier_id is None or not tickets:
             return None
         supplier = SupplierDocument.get_by_id(tickets[0].document_id).supplier
+        # Las cuentas activas y sus saldos alimentan la grilla del dialogo; el
+        # egreso de cada pago se asienta en la cuenta elegida (#1042).
+        accounts = list(
+            CashAccount.select()
+            .where(CashAccount.active == True)  # noqa: E712 - expresion de peewee
+            .order_by(CashAccount.name)
+        )
+        balances = TreasuryService(self.current_username).balances()
         dialog = self._make_cancellation_dialog(
-            supplier.name, self._pending_notes(), tickets
+            supplier.name,
+            self._pending_notes(),
+            tickets,
+            accounts=accounts,
+            balances=balances,
         )
         if dialog.exec_() != QDialog.Accepted:
             return None
@@ -1045,11 +1093,16 @@ class SupplierLedgerPage(QWidget):
             return None
         self.refresh()
         self.detail_tabs.setCurrentIndex(1)
-        pagos = ", ".join(payment.number for payment in resultado.payments) or "sin caja"
+        pagos = ", ".join(payment.number for payment in resultado.payments) or "sin cuenta"
+        cuentas = ", ".join(
+            f"{item.account.name} $ {format_money(item.amount)}"
+            for item in resultado.cajas
+        ) or "sin cuentas"
         mensaje = (
             f"Se cancelaron {len(resultado.tickets)} tickets.\n\n"
             f"Pagarés aplicados: $ {format_money(sum((amount for _note, amount in resultado.note_applications), Decimal('0.00')))}\n"
             f"Descuento: $ {format_money(resultado.discount)} (no sale de la caja)\n"
+            f"Cuentas: {cuentas}\n"
             f"Pagos: {pagos}"
         )
         QMessageBox.information(self, "Tickets cancelados", mensaje)

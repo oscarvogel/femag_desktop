@@ -1,16 +1,21 @@
-"""Cancelacion de tickets contra pagarés, retencion y cajas (#1037).
+"""Cancelacion de tickets contra pagarés, retencion y cuentas (#1037, #1042).
 
-Reproduce el formulario legacy ``Cancelacion de Ticket`` sin inventar un modulo
-de caja:
+Reproduce el formulario legacy ``Cancelacion de Ticket`` y asienta la plata en
+las cuentas de tesoreria:
 
 - el operador decide cuanto aplicar de cada pagaré (puede ser 0, parcial o
   total);
 - los tickets elegidos se cancelan **enteros** (no hay pagos parciales);
 - ``pagar = Σ(tickets) − Σ(pagarés aplicados)``;
-- lo que falta se reparte entre Caja 1, Caja 2, Otros y una retencion
-  (``Descuento aplicado``), con ``caja1 + caja2 + otros + descuento == pagar``;
+- lo que falta se reparte entre cuentas de tesoreria (cajas y bancos) y una
+  retencion (``Descuento aplicado``), con
+  ``Σ(cuentas) + descuento == pagar``;
 - el vínculo pagaré → ticket no lo guarda el legacy: lo decide el operador y
   acá se imputa **FIFO** al ticket pendiente mas viejo.
+
+Cada cuenta elegida asienta su egreso en el libro de tesoreria: el pago crea el
+``CashMovement`` y, si la cuenta tiene un nombre historico (Caja 1, Caja 2,
+Otros/Cheques), deriva de ahi el ``cash_box`` del legacy.
 
 La operacion completa (compensaciones, retenciones, pagos y libro) queda en
 una sola transaccion: si algo falla no queda nada escrito.
@@ -29,6 +34,7 @@ from app.models.suppliers import (
     SupplierDocument,
     SupplierPayment,
 )
+from app.models.treasury import CashAccount
 from app.services.audit_service import AuditService
 from app.services.supplier_compensation_service import SupplierCompensationService
 from app.services.supplier_ledger_service import (
@@ -40,10 +46,21 @@ from app.services.supplier_ledger_service import (
     SupplierLedgerError,
     SupplierLedgerService,
 )
+from app.services.treasury_service import CURRENCY
 
 #: Motivo que queda en la retencion. Es el mismo texto que usaba el legacy y
 #: que el operador puede reconocer en el libro.
 DISCOUNT_REASON = "Descuento aplicado"
+
+#: Cuentas historicas del legacy, por la caja que guardaba ``movcaja``. El
+#: nombre es lo unico que se conserva de aquella epoca, asi que se resuelven
+#: por nombre exacto cuando la cuenta existe en tesoreria.
+LEGACY_ACCOUNT_NAME_BY_CASH_BOX = {
+    SupplierPayment.CASH_BOX_1: "Caja 1",
+    SupplierPayment.CASH_BOX_2: "Caja 2",
+    SupplierPayment.CASH_BOX_OTHER: "Otros/Cheques",
+}
+LEGACY_ACCOUNT_NAMES = tuple(LEGACY_ACCOUNT_NAME_BY_CASH_BOX.values())
 
 
 class SupplierCancellationError(ValueError):
@@ -59,16 +76,11 @@ class NoteApplication:
 
 
 @dataclass(frozen=True)
-class CashSplit:
-    """Reparto del efectivo entre las cajas del legacy."""
+class AccountAmount:
+    """Cuanto se paga con una cuenta de tesoreria (#1042)."""
 
-    caja_1: Decimal = ZERO
-    caja_2: Decimal = ZERO
-    otros: Decimal = ZERO
-
-    @property
-    def total(self) -> Decimal:
-        return self.caja_1 + self.caja_2 + self.otros
+    account: CashAccount
+    amount: Decimal
 
 
 @dataclass(frozen=True)
@@ -77,7 +89,7 @@ class CancellationResult:
     tickets: tuple[SupplierDocument, ...]
     note_applications: tuple[tuple[SupplierDocument, Decimal], ...]
     discount: Decimal
-    cajas: CashSplit
+    cajas: tuple[AccountAmount, ...]
     pagar: Decimal
     compensations: tuple[SupplierCompensation, ...] = field(default_factory=tuple)
     discounts: tuple[SupplierDiscount, ...] = field(default_factory=tuple)
@@ -125,7 +137,7 @@ class SupplierCancellationService:
         notes: list[NoteApplication],
         tickets: list[SupplierDocument],
         discount,
-        cajas: CashSplit,
+        cajas: list[AccountAmount] | None = None,
         cancellation_date: date | None = None,
     ) -> CancellationResult:
         if supplier is None or not isinstance(supplier, Supplier):
@@ -144,7 +156,8 @@ class SupplierCancellationService:
             raise SupplierCancellationError(
                 "El descuento no puede ser negativo."
             )
-        split = self._normalize_cash(cajas)
+        cuentas = self._normalize_cash(cajas)
+        total_cuentas = sum((amount for _account, amount in cuentas), ZERO)
         fecha = cancellation_date or date.today()
 
         database = SupplierDocument._meta.database
@@ -211,10 +224,10 @@ class SupplierCancellationService:
                     f"El descuento de {descuento:,.2f} supera lo que queda por "
                     f"pagar ({pagar:,.2f})."
                 )
-            if split.total + descuento != pagar:
-                diferencia = pagar - descuento - split.total
+            if total_cuentas + descuento != pagar:
+                diferencia = pagar - descuento - total_cuentas
                 raise SupplierCancellationError(
-                    "Las cajas y el descuento tienen que sumar exactamente lo que "
+                    "Las cuentas y el descuento tienen que sumar exactamente lo que "
                     f"queda por pagar ({pagar:,.2f}); "
                     + (
                         f"faltan {diferencia:,.2f}."
@@ -222,10 +235,10 @@ class SupplierCancellationService:
                         else f"sobran {-diferencia:,.2f}."
                     )
                 )
-            if total_notes == ZERO and descuento == ZERO and split.total == ZERO:
+            if total_notes == ZERO and descuento == ZERO and total_cuentas == ZERO:
                 raise SupplierCancellationError(
                     "Indique al menos una aplicación de pagaré, un descuento o un "
-                    "pago en caja."
+                    "pago con una cuenta de tesorería."
                 )
 
             # 1) Compensaciones FIFO: se consume cada pagaré contra el ticket
@@ -271,21 +284,14 @@ class SupplierCancellationService:
                     "No alcanza el saldo de los tickets para la retencion."
                 )
 
-            # 3) Efectivo FIFO: cada caja se llena en orden Caja 1, Caja 2,
-            # Otros; un ticket puede repartirse entre cajas.
-            cash_allocations: dict[str, list[tuple[SupplierDocument, Decimal]]] = {
-                SupplierPayment.CASH_BOX_1: [],
-                SupplierPayment.CASH_BOX_2: [],
-                SupplierPayment.CASH_BOX_OTHER: [],
+            # 3) Cuentas FIFO: cada cuenta se llena en el orden en que la
+            # elige el operador; un ticket puede repartirse entre cuentas.
+            cash_allocations: dict[int, list[tuple[SupplierDocument, Decimal]]] = {
+                account.id: [] for account, _importe in cuentas
             }
-            cajas_orden = (
-                (SupplierPayment.CASH_BOX_1, split.caja_1),
-                (SupplierPayment.CASH_BOX_2, split.caja_2),
-                (SupplierPayment.CASH_BOX_OTHER, split.otros),
-            )
             ticket_index = 0
-            for caja, importe_caja in cajas_orden:
-                por_pagar = importe_caja
+            for account, importe_cuenta in cuentas:
+                por_pagar = importe_cuenta
                 while por_pagar > ZERO and ticket_index < len(sorted_tickets):
                     ticket = sorted_tickets[ticket_index]
                     disponible = remaining[ticket.id]
@@ -293,14 +299,15 @@ class SupplierCancellationService:
                         ticket_index += 1
                         continue
                     tomar = min(disponible, por_pagar)
-                    cash_allocations[caja].append((ticket, tomar))
+                    cash_allocations[account.id].append((ticket, tomar))
                     remaining[ticket.id] -= tomar
                     por_pagar -= tomar
                     if remaining[ticket.id] <= ZERO:
                         ticket_index += 1
                 if por_pagar > ZERO:
                     raise SupplierCancellationError(
-                        "No alcanza el saldo de los tickets para repartir las cajas."
+                        "No alcanza el saldo de los tickets para repartir las "
+                        "cuentas."
                     )
             if any(importe > ZERO for importe in remaining.values()):
                 raise SupplierCancellationError(
@@ -346,15 +353,11 @@ class SupplierCancellationService:
                 pending_by_ticket,
                 note_documents,
                 descuento,
-                split,
+                cuentas,
             )
             payments: list[SupplierPayment] = []
-            for caja, method in (
-                (SupplierPayment.CASH_BOX_1, SupplierPayment.METHOD_CASH),
-                (SupplierPayment.CASH_BOX_2, SupplierPayment.METHOD_CASH),
-                (SupplierPayment.CASH_BOX_OTHER, SupplierPayment.METHOD_CHECK),
-            ):
-                allocations = cash_allocations[caja]
+            for account, _importe in cuentas:
+                allocations = cash_allocations[account.id]
                 if not allocations:
                     continue
                 total = sum((amount for _ticket, amount in allocations), ZERO)
@@ -362,7 +365,7 @@ class SupplierCancellationService:
                     ledger.register_payment(
                         supplier=supplier,
                         amount=total,
-                        method=method,
+                        method=self._method_for_account(account),
                         allocations=[
                             AllocationRequest(document=ticket, amount=amount)
                             for ticket, amount in allocations
@@ -370,7 +373,7 @@ class SupplierCancellationService:
                         payment_date=fecha,
                         reference=reference,
                         observations=observations,
-                        cash_box=caja,
+                        cash_account=account,
                     )
                 )
 
@@ -385,11 +388,14 @@ class SupplierCancellationService:
                     "cancellation_date": fecha.isoformat(),
                     "pagar": str(pagar),
                     "discount": str(descuento),
-                    "cajas": {
-                        "caja_1": str(split.caja_1),
-                        "caja_2": str(split.caja_2),
-                        "otros": str(split.otros),
-                    },
+                    "cajas": [
+                        {
+                            "account_id": account.id,
+                            "account_name": account.name,
+                            "amount": str(importe),
+                        }
+                        for account, importe in cuentas
+                    ],
                     "tickets": [
                         {
                             "document_id": ticket.id,
@@ -433,7 +439,10 @@ class SupplierCancellationService:
             tickets=tuple(ticket_documents),
             note_applications=tuple(note_documents),
             discount=descuento,
-            cajas=split,
+            cajas=tuple(
+                AccountAmount(account=account, amount=importe)
+                for account, importe in cuentas
+            ),
             pagar=pagar,
             compensations=tuple(compensations),
             discounts=tuple(discounts),
@@ -494,19 +503,94 @@ class SupplierCancellationService:
         return result
 
     @staticmethod
-    def _normalize_cash(cajas: CashSplit) -> CashSplit:
-        if cajas is None:
-            cajas = CashSplit()
-        caja_1 = _money(cajas.caja_1, field_name="Caja 1")
-        caja_2 = _money(cajas.caja_2, field_name="Caja 2")
-        otros = _money(cajas.otros, field_name="Otros")
-        if caja_1 < ZERO:
-            raise SupplierCancellationError("Caja 1 no puede ser negativa.")
-        if caja_2 < ZERO:
-            raise SupplierCancellationError("Caja 2 no puede ser negativa.")
-        if otros < ZERO:
-            raise SupplierCancellationError("Otros no puede ser negativo.")
-        return CashSplit(caja_1=caja_1, caja_2=caja_2, otros=otros)
+    def _normalize_cash(
+        cajas: list[AccountAmount] | None,
+    ) -> list[tuple[CashAccount, Decimal]]:
+        """Valida las cuentas elegidas y devuelve (cuenta, importe) normalizado.
+
+        Las cuentas tienen que existir, estar activas y operar en ARS; el
+        importe tiene que ser positivo. Una cuenta no puede repetirse: un mismo
+        pago asienta un solo egreso por cuenta.
+        """
+        result: list[tuple[CashAccount, Decimal]] = []
+        seen: set[int] = set()
+        for index, item in enumerate(cajas or [], start=1):
+            account = getattr(item, "account", None)
+            if account is None or not isinstance(account, CashAccount):
+                raise SupplierCancellationError(
+                    f"La cuenta {index} de tesorería no es válida."
+                )
+            if account.id is None:
+                raise SupplierCancellationError(
+                    "La cuenta de tesorería seleccionada no existe."
+                )
+            account = CashAccount.get_or_none(CashAccount.id == account.id)
+            if account is None:
+                raise SupplierCancellationError(
+                    "La cuenta de tesorería seleccionada no existe."
+                )
+            if account.id in seen:
+                raise SupplierCancellationError(
+                    f"La cuenta {account.name} está repetida."
+                )
+            if not account.active:
+                raise SupplierCancellationError(
+                    f"La cuenta {account.name} está inactiva."
+                )
+            if account.currency != CURRENCY:
+                raise SupplierCancellationError(
+                    f"La cuenta {account.name} no opera en {CURRENCY}."
+                )
+            amount = _money(
+                getattr(item, "amount", ZERO),
+                field_name=f"la cuenta {account.name}",
+            )
+            if amount < ZERO:
+                raise SupplierCancellationError(
+                    f"El importe de la cuenta {account.name} no puede ser "
+                    "negativo."
+                )
+            if amount == ZERO:
+                # Una fila en cero no se usa: la grilla del dialogo envia solo
+                # las cuentas con importe.
+                continue
+            seen.add(account.id)
+            result.append((account, amount))
+        return result
+
+    @staticmethod
+    def _method_for_account(account: CashAccount) -> str:
+        """Medio de pago que corresponde al tipo de cuenta elegida."""
+        if account.kind == CashAccount.KIND_BANK:
+            return SupplierPayment.METHOD_TRANSFER
+        return SupplierPayment.METHOD_CASH
+
+    @classmethod
+    def resolve_legacy_accounts(cls) -> dict[str, CashAccount]:
+        """Las cuentas historicas por nombre exacto (#1042).
+
+        El legacy solo guardaba ``caja_1``, ``caja_2`` y ``otros``. La
+        cancelacion y el backfill las resuelven por los nombres con los que se
+        crean en Tesoreria. Si falta alguna, el error dice que hay que crearla
+        ahi: no se inventan cuentas desde el flujo de cancelacion.
+        """
+        cuentas = {
+            account.name: account
+            for account in CashAccount.select().where(
+                CashAccount.name.in_(LEGACY_ACCOUNT_NAMES)
+            )
+        }
+        faltantes = [
+            name for name in LEGACY_ACCOUNT_NAMES if name not in cuentas
+        ]
+        if faltantes:
+            raise SupplierCancellationError(
+                "Faltan cuentas de tesorería para las cajas del legacy: "
+                + ", ".join(faltantes)
+                + ". Créelas en Tesorería (o use las cuentas iniciales) antes de "
+                "cancelar."
+            )
+        return {name: cuentas[name] for name in LEGACY_ACCOUNT_NAMES}
 
     @staticmethod
     def _load_document(
@@ -536,7 +620,7 @@ class SupplierCancellationService:
         pending_by_ticket: dict[int, Decimal],
         notes: list[tuple[SupplierDocument, Decimal]],
         discount: Decimal,
-        cajas: CashSplit,
+        cajas: list[tuple[CashAccount, Decimal]],
     ) -> str:
         detalle_tickets = ", ".join(
             f"{ticket.source_code} $ {pending_by_ticket[ticket.id]:,.2f}"
@@ -545,10 +629,12 @@ class SupplierCancellationService:
         detalle_pagares = ", ".join(
             f"{note.source_code} $ {amount}" for note, amount in notes
         ) or "ninguno"
+        detalle_cuentas = ", ".join(
+            f"{account.name}=$ {amount}" for account, amount in cajas
+        ) or "ninguna"
         return (
             f"Cancelacion de tickets. Tickets: {detalle_tickets}. "
             f"Pagarés aplicados: {detalle_pagares}. "
             f"Descuento: $ {discount}. "
-            f"Cajas: 1=$ {cajas.caja_1}, 2=$ {cajas.caja_2}, "
-            f"otros=$ {cajas.otros}. Registrada por {self.current_user}."
+            f"Cuentas: {detalle_cuentas}. Registrada por {self.current_user}."
         )[:2000]
