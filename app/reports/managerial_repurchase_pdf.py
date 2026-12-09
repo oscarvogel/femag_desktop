@@ -147,7 +147,8 @@ def _data_table(
     styles: dict[str, ParagraphStyle],
     width: float,
 ) -> Table:
-    right_columns = {3, 4, 5, 6, 7}
+    # Cliente, Teléfono, Vendedor, fecha y los cinco números hasta "Val. actual".
+    right_columns = {4, 5, 6, 7, 8}
     data: list[list[Paragraph]] = [
         [
             _paragraph(header, styles["head_right"] if index in right_columns else styles["head"])
@@ -165,7 +166,9 @@ def _data_table(
             ]
         )
 
-    widths_mm = [70, 36, 22, 22, 22, 22, 19, 28, 26]
+    # 10 columnas: Cliente, Teléfono, Vendedor, fecha, TN ant./actual, Dif. TN,
+    # Var. %, Val. actual y Situación. Se escala al ancho útil de A4 apaisado.
+    widths_mm = [56, 27, 29, 19, 20, 20, 20, 16, 24, 22]
     col_widths = [value * mm for value in widths_mm]
     scale = width / sum(col_widths)
     col_widths = [value * scale for value in col_widths]

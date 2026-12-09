@@ -238,6 +238,7 @@ def test_sidebar_places_customer_ledger_after_managerial_block(db):
             "Devoluciones y reclamos",
             "Vencimientos de cobranzas",
             "Ventas por producto",
+            "Seguimiento de recompra",
         ]
         assert [child.route_key for child in informes.children] == [
             "daily_operations",
@@ -246,6 +247,7 @@ def test_sidebar_places_customer_ledger_after_managerial_block(db):
             "returns_report",
             "collection_due_report",
             "operational_product_sales",
+            "repurchase_followup",
         ]
         pending = next(item for item in informes.children if item.title == "Órdenes pendientes")
         assert pending.placeholder is False

@@ -452,21 +452,21 @@ def test_repurchase_tabla_se_ordena_por_clic_en_columnas(db):
         def names():
             return [dialog.table.item(i, 0).text() for i in range(dialog.table.rowCount())]
 
-        # Dif. TN, primer clic (desc): primero el que más compró.
-        dialog._on_header_clicked(5)
+        # Dif. TN (columna 6), primer clic (desc): primero el que más compró.
+        dialog._on_header_clicked(6)
         assert names()[0] == "Cli Sube"
         assert names()[-1] == "Cli Baja"
         # Segundo clic (asc): primero el que más dejó de comprar.
-        dialog._on_header_clicked(5)
+        dialog._on_header_clicked(6)
         assert names()[0] == "Cli Baja"
         assert names()[-1] == "Cli Sube"
-        # TN actual (desc por defecto).
-        dialog._on_header_clicked(4)
+        # TN actual (columna 5, desc por defecto).
+        dialog._on_header_clicked(5)
         assert names()[0] == "Cli Sube"
-        # Var. % (desc por defecto).
-        dialog._on_header_clicked(6)
+        # Var. % (columna 7, desc por defecto).
+        dialog._on_header_clicked(7)
         assert names()[0] == "Cli Sube"
-        assert dialog.table.horizontalHeader().sortIndicatorSection() == 6
+        assert dialog.table.horizontalHeader().sortIndicatorSection() == 7
         # El orden manual sobrevive un refresh con los mismos filtros.
         dialog.refresh()
         assert names()[0] == "Cli Sube"
