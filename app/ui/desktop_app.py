@@ -87,6 +87,7 @@ from app.services.load_order_closure_service import LoadOrderClosureService
 from app.services.load_order_operation_service import LoadOrderOperationService
 from app.services.load_order_service import LoadOrderService
 from app.services.load_order_traceability_service import LoadOrderTraceabilityService
+from app.services.money import compute_line_amounts
 from app.services.client_fiscal_service import ClientFiscalService
 from app.services.permission_service import PermissionService
 from app.services.client_payment_service import ClientPaymentService
@@ -4353,6 +4354,8 @@ class LoadOrderEntryDialog(QDialog):
                         "product_label": product.product.name,
                         "quantity": product.quantity,
                         "cantidad_facturar_ahora": product.cantidad_facturar_ahora,
+                        "cantidad_segundo_precio": product.cantidad_segundo_precio,
+                        "segundo_precio_neto_unitario": product.segundo_precio_neto_unitario,
                         "unit": product.unit,
                         "precio_neto_unitario": product.precio_neto_unitario,
                         "descuento_porcentaje": product.descuento_porcentaje,
@@ -4863,6 +4866,14 @@ class LoadOrderEntryDialog(QDialog):
             precio = prod.get("precio_neto_unitario", 0.0)
             dto_pct = prod.get("descuento_porcentaje", 0.0)
             total = prod.get("total", 0.0)
+            segundo_precio = prod.get("segundo_precio_neto_unitario")
+            cantidad_segundo = prod.get("cantidad_segundo_precio")
+            if segundo_precio is not None and cantidad_segundo is not None:
+                precio_texto = (
+                    f"$ {precio:,.2f} / {cantidad_segundo:g} a $ {segundo_precio:,.2f}"
+                )
+            else:
+                precio_texto = f"$ {precio:,.2f}"
             ahora, despues = _billing_split_values(prod)
             values = (
                 prod["product_label"],
@@ -4870,7 +4881,7 @@ class LoadOrderEntryDialog(QDialog):
                 f"{ahora:g}",
                 f"{despues:g}",
                 prod["unit"],
-                f"$ {precio:,.2f}",
+                precio_texto,
                 f"{dto_pct:g}%",
                 f"$ {total:,.2f}",
             )
@@ -5124,6 +5135,12 @@ class LoadOrderEntryDialog(QDialog):
                                 "cantidad_facturar_ahora": product.get(
                                     "cantidad_facturar_ahora"
                                 ),
+                                "cantidad_segundo_precio": product.get(
+                                    "cantidad_segundo_precio"
+                                ),
+                                "segundo_precio_neto_unitario": product.get(
+                                    "segundo_precio_neto_unitario"
+                                ),
                                 "precio_neto_unitario": product.get("precio_neto_unitario"),
                                 "descuento_porcentaje": product.get("descuento_porcentaje"),
                                 "iva_porcentaje": product.get("iva_porcentaje"),
@@ -5244,6 +5261,17 @@ class LoadOrderProductDialog(QDialog):
         self.iva_input.setDecimals(2)
         self.iva_input.setSuffix(" %")
         self.iva_input.setEnabled(False)
+        # Segundo precio opcional: parte de la cantidad va a otro precio neto.
+        self.segundo_precio_check = QCheckBox("Segundo precio")
+        self.segundo_precio_check.setObjectName("productDialogSegundoPrecioCheck")
+        self.cantidad_segundo_input = QDoubleSpinBox()
+        self.cantidad_segundo_input.setObjectName("productDialogCantidadSegundoPrecioInput")
+        self.cantidad_segundo_input.setRange(0, 999999)
+        self.cantidad_segundo_input.setDecimals(2)
+        self.segundo_precio_input = QDoubleSpinBox()
+        self.segundo_precio_input.setObjectName("productDialogSegundoPrecioInput")
+        configure_money_input(self.segundo_precio_input)
+        self._set_second_price_fields_enabled(False)
 
         form.addWidget(QLabel("Producto"), 0, 0)
         form.addWidget(self.product_combo, 0, 1, 1, 2)
@@ -5259,6 +5287,11 @@ class LoadOrderProductDialog(QDialog):
         form.addWidget(self.descuento_input, 5, 1)
         form.addWidget(QLabel("IVA"), 5, 2)
         form.addWidget(self.iva_input, 5, 3)
+        form.addWidget(self.segundo_precio_check, 6, 0, 1, 3)
+        form.addWidget(QLabel("Cantidad a otro precio"), 7, 0)
+        form.addWidget(self.cantidad_segundo_input, 7, 1, 1, 2)
+        form.addWidget(QLabel("Otro precio neto unitario"), 8, 0)
+        form.addWidget(self.segundo_precio_input, 8, 1, 1, 2)
         layout.addLayout(form)
 
         totals_grid = QGridLayout()
@@ -5316,6 +5349,9 @@ class LoadOrderProductDialog(QDialog):
         self.cantidad_despues_input.valueChanged.connect(self._on_split_changed)
         self.precio_input.valueChanged.connect(self._recalculate)
         self.descuento_input.valueChanged.connect(self._recalculate)
+        self.segundo_precio_check.toggled.connect(self._on_segundo_precio_toggled)
+        self.cantidad_segundo_input.valueChanged.connect(self._recalculate)
+        self.segundo_precio_input.valueChanged.connect(self._recalculate)
         cancel_button.clicked.connect(self.reject)
         self.add_button.clicked.connect(self._accept_product)
         focus_chain = (
@@ -5325,6 +5361,9 @@ class LoadOrderProductDialog(QDialog):
             self.precio_input,
             self.descuento_input,
             self.add_button,
+            self.segundo_precio_check,
+            self.cantidad_segundo_input,
+            self.segundo_precio_input,
         )
         for current, following in zip(focus_chain, focus_chain[1:]):
             QWidget.setTabOrder(current, following)
@@ -5336,6 +5375,9 @@ class LoadOrderProductDialog(QDialog):
                 self.cantidad_despues_input,
                 self.precio_input,
                 self.descuento_input,
+                self.segundo_precio_check,
+                self.cantidad_segundo_input,
+                self.segundo_precio_input,
             ),
         )
         if product is not None:
@@ -5358,6 +5400,18 @@ class LoadOrderProductDialog(QDialog):
         self.precio_input.setValue(float(product.get("precio_neto_unitario") or 0.0))
         self.descuento_input.setValue(float(product.get("descuento_porcentaje") or 0.0))
         self.iva_input.setValue(float(product.get("iva_porcentaje") or 0.0))
+        self.segundo_precio_check.setChecked(
+            product.get("cantidad_segundo_precio") is not None
+            and product.get("segundo_precio_neto_unitario") is not None
+        )
+        with QSignalBlocker(self.cantidad_segundo_input), QSignalBlocker(self.segundo_precio_input):
+            self.cantidad_segundo_input.setValue(
+                float(product.get("cantidad_segundo_precio") or 0.0)
+            )
+            self.segundo_precio_input.setValue(
+                float(product.get("segundo_precio_neto_unitario") or 0.0)
+            )
+        self.segundo_precio_check.setEnabled(despues <= 0)
         self._recalculate()
 
     def _on_product_changed(self) -> None:
@@ -5379,6 +5433,27 @@ class LoadOrderProductDialog(QDialog):
 
     def _on_split_changed(self, value: float) -> None:
         self._split_editado = True
+        if value > 0 and self.segundo_precio_check.isChecked():
+            # Los dos repartos no se combinan: al cargar la parte diferida se
+            # apaga el segundo precio.
+            self.segundo_precio_check.setChecked(False)
+        self.segundo_precio_check.setEnabled(value <= 0)
+        self._recalculate()
+
+    def _set_second_price_fields_enabled(self, enabled: bool) -> None:
+        self.cantidad_segundo_input.setEnabled(enabled)
+        self.segundo_precio_input.setEnabled(enabled)
+
+    def _on_segundo_precio_toggled(self, checked: bool) -> None:
+        self._set_second_price_fields_enabled(checked)
+        if checked:
+            # Mientras hay segundo precio no se reparte facturacion.
+            with QSignalBlocker(self.cantidad_despues_input):
+                self.cantidad_despues_input.setValue(0.0)
+            self._split_editado = False
+            self.cantidad_despues_input.setEnabled(False)
+        else:
+            self.cantidad_despues_input.setEnabled(True)
         self._recalculate()
 
     def _on_total_changed(self, value: float) -> None:
@@ -5397,29 +5472,52 @@ class LoadOrderProductDialog(QDialog):
                 self.cantidad_despues_input.setValue(value)
         self._recalculate()
 
+    def _line_segments(self) -> list[tuple[float, float]]:
+        """``(cantidad, precio)`` de cada tramo que muestra el diálogo."""
+        quantity = self.quantity_input.value()
+        precio = self.precio_input.value()
+        if self.segundo_precio_check.isChecked():
+            cantidad_segundo = self.cantidad_segundo_input.value()
+            segundo_precio = self.segundo_precio_input.value()
+            if 0 < cantidad_segundo < quantity and segundo_precio > 0:
+                return [
+                    (quantity - cantidad_segundo, precio),
+                    (cantidad_segundo, segundo_precio),
+                ]
+        return [(quantity, precio)]
+
+    def _computed_amounts(self):
+        return [
+            compute_line_amounts(
+                quantity=cantidad,
+                unit_price=precio,
+                discount_percentage=self.descuento_input.value(),
+                vat_percentage=self.iva_input.value(),
+            )
+            for cantidad, precio in self._line_segments()
+        ]
+
     def _recalculate(self) -> None:
         quantity = self.quantity_input.value()
         despues = min(self.cantidad_despues_input.value(), quantity)
         ahora = max(quantity - despues, 0.0)
         self.cantidad_ahora_label.setText(f"{ahora:g}")
-        precio = self.precio_input.value()
-        descuento = self.descuento_input.value()
-        iva_pct = self.iva_input.value()
-        neto_subtotal = quantity * precio
-        descuento_importe = neto_subtotal * descuento / 100.0
-        neto_gravado = neto_subtotal - descuento_importe
-        iva_importe = neto_gravado * iva_pct / 100.0
-        total = neto_gravado + iva_importe
+        amounts = self._computed_amounts()
+        neto_subtotal = sum(amount.net_subtotal for amount in amounts)
+        descuento_importe = sum(amount.discount_amount for amount in amounts)
+        neto_gravado = sum(amount.net_taxable for amount in amounts)
+        iva_importe = sum(amount.vat_amount for amount in amounts)
+        total = sum(amount.total for amount in amounts)
         self.neto_subtotal_label.setText(f"$ {neto_subtotal:,.2f}")
         self.descuento_importe_label.setText(f"$ {descuento_importe:,.2f}")
         self.neto_gravado_label.setText(f"$ {neto_gravado:,.2f}")
         self.iva_importe_label.setText(f"$ {iva_importe:,.2f}")
         self.total_label.setText(f"$ {total:,.2f}")
-        # Las dos partes comparten el precio del renglon, asi que el reparto del
-        # importe es proporcional a la cantidad y suma exactamente el total.
+        # Las dos partes del reparto comparten precio, asi que el importe se
+        # reparte proporcional a la cantidad y suma exactamente el total.
         factor = (ahora / quantity) if quantity else 0.0
-        self.total_facturado_label.setText(f"$ {total * factor:,.2f}")
-        self.total_diferido_label.setText(f"$ {total * (1.0 - factor):,.2f}")
+        self.total_facturado_label.setText(f"$ {float(total) * factor:,.2f}")
+        self.total_diferido_label.setText(f"$ {float(total) * (1.0 - factor):,.2f}")
 
     def _accept_product(self) -> None:
         product_id = self.product_combo.currentData()
@@ -5441,7 +5539,33 @@ class LoadOrderProductDialog(QDialog):
                 focus_widget=self.cantidad_despues_input,
             )
             return
+        cantidad_segundo = None
+        segundo_precio = None
+        if self.segundo_precio_check.isChecked():
+            if cantidad_despues > 0:
+                self.feedback.show_warning(
+                    "El segundo precio no se puede combinar con la cantidad a "
+                    "facturar después.",
+                    focus_widget=self.cantidad_despues_input,
+                )
+                return
+            cantidad_segundo = self.cantidad_segundo_input.value()
+            segundo_precio = self.segundo_precio_input.value()
+            if cantidad_segundo <= 0 or cantidad_segundo >= quantity:
+                self.feedback.show_warning(
+                    "La cantidad a otro precio debe ser mayor a cero y menor que "
+                    "la cantidad total.",
+                    focus_widget=self.cantidad_segundo_input,
+                )
+                return
+            if segundo_precio <= 0:
+                self.feedback.show_warning(
+                    "El otro precio neto unitario debe ser mayor a cero.",
+                    focus_widget=self.segundo_precio_input,
+                )
+                return
         product = Product.get_by_id(product_id)
+        amounts = self._computed_amounts()
         self.product = {
             "product_id": product_id,
             "product_label": product.name,
@@ -5449,15 +5573,17 @@ class LoadOrderProductDialog(QDialog):
             "cantidad_facturar_ahora": (
                 None if cantidad_despues <= 0 else quantity - cantidad_despues
             ),
+            "cantidad_segundo_precio": cantidad_segundo,
+            "segundo_precio_neto_unitario": segundo_precio,
             "unit": product.unit,
             "precio_neto_unitario": self.precio_input.value(),
             "descuento_porcentaje": self.descuento_input.value(),
             "iva_porcentaje": self.iva_input.value(),
-            "neto_subtotal": quantity * self.precio_input.value(),
-            "descuento_importe": quantity * self.precio_input.value() * self.descuento_input.value() / 100.0,
-            "neto_gravado": quantity * self.precio_input.value() * (1 - self.descuento_input.value() / 100.0),
-            "iva_importe": quantity * self.precio_input.value() * (1 - self.descuento_input.value() / 100.0) * self.iva_input.value() / 100.0,
-            "total": quantity * self.precio_input.value() * (1 - self.descuento_input.value() / 100.0) * (1 + self.iva_input.value() / 100.0),
+            "neto_subtotal": float(sum(amount.net_subtotal for amount in amounts)),
+            "descuento_importe": float(sum(amount.discount_amount for amount in amounts)),
+            "neto_gravado": float(sum(amount.net_taxable for amount in amounts)),
+            "iva_importe": float(sum(amount.vat_amount for amount in amounts)),
+            "total": float(sum(amount.total for amount in amounts)),
         }
         self.accept()
 

@@ -672,10 +672,17 @@ class LoadOrderPrintService:
         header.append(self._p("Total", bold=True))
         rows = [header]
         for prod in products:
+            if prod.tiene_segundo_precio:
+                precio_texto = (
+                    f"$ {prod.precio_neto_unitario:,.2f} / "
+                    f"{prod.cantidad_segundo_precio:g} a $ {prod.segundo_precio_neto_unitario:,.2f}"
+                )
+            else:
+                precio_texto = f"$ {prod.precio_neto_unitario:,.2f}"
             row = [
                 _quantity(prod.quantity),
                 self._p(prod.product.name),
-                self._p(f"$ {prod.precio_neto_unitario:,.2f}"),
+                self._p(precio_texto),
                 self._p(f"{prod.descuento_porcentaje:g}%"),
                 self._p(f"$ {prod.neto_subtotal:,.2f}"),
                 self._p(f"$ {prod.descuento_importe:,.2f}"),

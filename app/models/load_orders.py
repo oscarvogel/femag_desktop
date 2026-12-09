@@ -116,6 +116,11 @@ class LoadOrderProduct(BaseModel):
     # reparto explícito" y equivale a facturar la cantidad completa de una vez,
     # que es el comportamiento histórico de las órdenes ya emitidas.
     cantidad_facturar_ahora = FloatField(null=True)
+    # Parte de la cantidad total que se factura a otro precio neto unitario.
+    # ``None`` significa "un solo precio" y es el comportamiento histórico. Se
+    # carga junto con ``segundo_precio_neto_unitario``: nunca uno sin el otro.
+    cantidad_segundo_precio = FloatField(null=True)
+    segundo_precio_neto_unitario = FloatField(null=True)
     unit = CharField()
     observations = TextField(null=True)
     precio_neto_unitario = FloatField(default=0.0)
@@ -151,6 +156,35 @@ class LoadOrderProduct(BaseModel):
     def cantidad_facturacion_diferida(self) -> float:
         """Cantidad de la parte pendiente de facturación."""
         return max(self.quantity - self.cantidad_facturacion_inmediata, 0.0)
+
+    @property
+    def tiene_segundo_precio(self) -> bool:
+        """Indica si el renglón reparte la cantidad entre dos precios."""
+        return (
+            self.cantidad_segundo_precio is not None
+            and self.segundo_precio_neto_unitario is not None
+        )
+
+    def tramos_precio(self) -> list[tuple[float, float]]:
+        """Devuelve ``(cantidad, precio neto unitario)`` de cada tramo.
+
+        Sin segundo precio hay un solo tramo con la cantidad completa, que es
+        el comportamiento histórico. Con segundo precio, el tramo 1 es la
+        cantidad restante al precio de la línea y el tramo 2 son las unidades
+        cargadas al otro precio. La suma de las dos cantidades es ``quantity``.
+        """
+        if not self.tiene_segundo_precio:
+            return [(self.quantity, self.precio_neto_unitario)]
+        return [
+            (
+                self.quantity - self.cantidad_segundo_precio,
+                self.precio_neto_unitario,
+            ),
+            (
+                self.cantidad_segundo_precio,
+                self.segundo_precio_neto_unitario,
+            ),
+        ]
 
 
 class LoadOrderPallet(BaseModel):

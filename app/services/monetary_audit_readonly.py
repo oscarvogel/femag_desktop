@@ -415,19 +415,25 @@ def _order_row_amounts(row: LoadOrderProduct) -> Amounts:
 
     Se recalcula con ``compute_line_amounts`` en lugar de leer los importes
     guardados: si el renglón quedó con importes viejos, la auditoría debe ver el
-    valor que la orden representa hoy, no el que alguna vez se calculó.
+    valor que la orden representa hoy, no el que alguna vez se calculó. Un
+    renglón con segundo precio suma los importes de sus dos tramos, igual que
+    los dos renglones del presupuesto.
     """
-    amounts = compute_line_amounts(
-        quantity=row.quantity,
-        unit_price=row.precio_neto_unitario,
-        discount_percentage=row.descuento_porcentaje,
-        vat_percentage=row.iva_porcentaje,
-    )
+    tramos = [
+        compute_line_amounts(
+            quantity=cantidad,
+            unit_price=precio,
+            discount_percentage=row.descuento_porcentaje,
+            vat_percentage=row.iva_porcentaje,
+        )
+        for cantidad, precio in row.tramos_precio()
+        if cantidad > 0
+    ]
     return Amounts.build(
-        net=amounts.net_subtotal,
-        discount=amounts.discount_amount,
-        vat=amounts.vat_amount,
-        total=amounts.total,
+        net=money_sum(amounts.net_subtotal for amounts in tramos),
+        discount=money_sum(amounts.discount_amount for amounts in tramos),
+        vat=money_sum(amounts.vat_amount for amounts in tramos),
+        total=money_sum(amounts.total for amounts in tramos),
     )
 
 

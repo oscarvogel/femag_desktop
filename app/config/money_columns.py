@@ -126,6 +126,7 @@ MONEY_COLUMNS: tuple[MoneyColumn, ...] = (
     *_spec(
         [
             ("loadorderproduct", "precio_neto_unitario"),
+            ("loadorderproduct", "segundo_precio_neto_unitario"),
             ("loadorderproduct", "neto_subtotal"),
             ("loadorderproduct", "descuento_importe"),
             ("loadorderproduct", "neto_gravado"),
@@ -190,6 +191,7 @@ NON_MONEY_FLOAT_COLUMNS = {
     },
     "loadorderproduct": {
         "quantity": "cantidad de mercadería",
+        "cantidad_segundo_precio": "cantidad de mercadería a otro precio",
         "descuento_porcentaje": "porcentaje de descuento",
         "iva_porcentaje": "porcentaje de IVA",
     },
