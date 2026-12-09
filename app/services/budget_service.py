@@ -348,8 +348,7 @@ class BudgetService:
         # construcción, SUM(renglones) == total general.
         lines = []
         for row in rows:
-            amounts = self._line_amounts_for_timing(row, timing)
-            if amounts is not None:
+            for amounts in self._line_amounts_for_timing(row, timing):
                 lines.append((row, amounts))
         if not lines:
             return None
@@ -586,19 +585,24 @@ class BudgetService:
             clients.append(order.client)
         return clients
 
-    def _line_amounts_from_order_row(self, row: LoadOrderProduct) -> LineAmounts:
+    def _line_amounts_from_order_row(self, row: LoadOrderProduct) -> list[LineAmounts]:
         """Recalcula los importes de un renglón de orden con la rutina única.
 
         Se usan cantidad, precio, descuento e IVA del renglón y se recalcula el
         resto, de modo que el presupuesto no herede totales calculados con
-        otra aritmética.
+        otra aritmética. Un renglón con segundo precio devuelve un importe por
+        tramo, que es lo que después se persiste como dos renglones.
         """
-        return compute_line_amounts(
-            quantity=row.quantity,
-            unit_price=row.precio_neto_unitario,
-            discount_percentage=row.descuento_porcentaje,
-            vat_percentage=row.iva_porcentaje,
-        )
+        return [
+            compute_line_amounts(
+                quantity=cantidad,
+                unit_price=precio,
+                discount_percentage=row.descuento_porcentaje,
+                vat_percentage=row.iva_porcentaje,
+            )
+            for cantidad, precio in row.tramos_precio()
+            if cantidad > 0
+        ]
 
     def _budget_matches_order(
         self, budget: Budget, rows: list[LoadOrderProduct], timing: str
@@ -614,8 +618,7 @@ class BudgetService:
         """
         expected = Counter()
         for row in rows:
-            amounts = self._line_amounts_for_timing(row, timing)
-            if amounts is not None:
+            for amounts in self._line_amounts_for_timing(row, timing):
                 expected[self._merchandise_key(row.product_id, amounts.quantity, amounts.total)] += 1
         actual = Counter()
         for item in budget.items:
@@ -647,8 +650,7 @@ class BudgetService:
         BudgetItem.delete().where(BudgetItem.budget == budget).execute()
         lines = []
         for row in rows:
-            amounts = self._line_amounts_for_timing(row, timing)
-            if amounts is not None:
+            for amounts in self._line_amounts_for_timing(row, timing):
                 lines.append((row, amounts))
         if not lines:
             budget.status = Budget.STATUS_ANNULLED
@@ -705,26 +707,46 @@ class BudgetService:
             for row in self._load_order_rows_for_client(order, client)
         )
 
-    def _line_amounts_for_timing(self, row: LoadOrderProduct, timing: str) -> LineAmounts | None:
-        """Recalcula los importes de una de las dos partes de un renglón.
+    def _line_amounts_for_timing(
+        self, row: LoadOrderProduct, timing: str
+    ) -> list[LineAmounts]:
+        """Recalcula los importes de una de las partes de un renglón.
 
-        Las dos partes comparten el precio, el descuento y el IVA del renglón, así
-        que repartir la cantidad reparte también el subtotal, el descuento y el
-        IVA, y las dos partes suman exactamente el renglón. Devuelve ``None``
-        cuando a esa parte no le corresponde mercadería.
+        Las dos partes del reparto comparten el precio, el descuento y el IVA del
+        renglón, así que repartir la cantidad reparte también el subtotal, el
+        descuento y el IVA, y las dos partes suman exactamente el renglón.
+
+        Con segundo precio no hay reparto de facturación: la línea completa va
+        a la parte inmediata y devuelve un importe por tramo. La combinación de
+        las dos cosas está prohibida desde la validación del servicio.
         """
+        if row.tiene_segundo_precio:
+            if timing == Budget.TIMING_DEFERRED:
+                return []
+            return [
+                compute_line_amounts(
+                    quantity=cantidad,
+                    unit_price=precio,
+                    discount_percentage=row.descuento_porcentaje,
+                    vat_percentage=row.iva_porcentaje,
+                )
+                for cantidad, precio in row.tramos_precio()
+                if cantidad > 0
+            ]
         if timing == Budget.TIMING_DEFERRED:
             cantidad = row.cantidad_facturacion_diferida
         else:
             cantidad = row.cantidad_facturacion_inmediata
         if cantidad <= 0:
-            return None
-        return compute_line_amounts(
-            quantity=cantidad,
-            unit_price=row.precio_neto_unitario,
-            discount_percentage=row.descuento_porcentaje,
-            vat_percentage=row.iva_porcentaje,
-        )
+            return []
+        return [
+            compute_line_amounts(
+                quantity=cantidad,
+                unit_price=row.precio_neto_unitario,
+                discount_percentage=row.descuento_porcentaje,
+                vat_percentage=row.iva_porcentaje,
+            )
+        ]
 
     def totals_for_order_rows(
         self,
@@ -743,10 +765,8 @@ class BudgetService:
         rows = self._load_order_rows_for_client(order, client, address)
         return compute_totals(
             amounts
-            for amounts in (
-                self._line_amounts_for_timing(row, timing) for row in rows
-            )
-            if amounts is not None
+            for row in rows
+            for amounts in self._line_amounts_for_timing(row, timing)
         )
 
     def assert_monetary_integrity(self, budget: Budget) -> None:

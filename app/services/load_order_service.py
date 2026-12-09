@@ -20,7 +20,7 @@ from app.models.system import NumberSequence
 from app.services.audit_service import AuditService
 from app.services.driver_availability_service import DriverAvailabilityService
 from app.services.master_service import MasterService
-from app.services.money import compute_line_amounts, money_to_float
+from app.services.money import compute_line_amounts, money_sum, money_to_float
 from app.services.pallet_composition_service import (
     AllocationDraft,
     LooseAllocationDraft,
@@ -853,6 +853,10 @@ class LoadOrderService:
             quantity = item.get("quantity")
             if quantity is None or quantity <= 0:
                 raise ValueError("La cantidad de producto debe ser mayor a cero.")
+            quantity = float(quantity)
+            cantidad_segundo, segundo_precio = self._normalize_second_price(
+                item, quantity
+            )
             normalized.append(
                 {
                     **item,
@@ -861,9 +865,55 @@ class LoadOrderService:
                     "cantidad_facturar_ahora": self._normalize_billing_split(
                         item.get("cantidad_facturar_ahora"), quantity
                     ),
+                    "cantidad_segundo_precio": cantidad_segundo,
+                    "segundo_precio_neto_unitario": segundo_precio,
                 }
             )
         return normalized
+
+    @staticmethod
+    def _normalize_second_price(
+        item: dict, quantity: float
+    ) -> tuple[float | None, float | None]:
+        """Normaliza el segundo precio opcional de un renglón.
+
+        Los dos campos van juntos: ninguno o ambos. La cantidad tiene que ser
+        mayor a cero y menor que la cantidad total, porque el tramo 1 (la
+        cantidad restante) tiene que llevar mercadería. No se combina con el
+        reparto de facturación ahora/diferido: una línea ya se reparte en dos
+        cantidades y aceptar las dos cosas a la vez duplicaría el reparto.
+        El chequeo usa el reparto ya normalizado: cargar la cantidad total como
+        ``cantidad_facturar_ahora`` no es un reparto real (se guarda como
+        ``None``), así que se acepta junto con el segundo precio.
+        """
+        cantidad = item.get("cantidad_segundo_precio")
+        precio = item.get("segundo_precio_neto_unitario")
+        if (cantidad is None) != (precio is None):
+            raise ValueError(
+                "El segundo precio debe cargar la cantidad y el precio juntos."
+            )
+        if cantidad is None:
+            return None, None
+        if (
+            LoadOrderService._normalize_billing_split(
+                item.get("cantidad_facturar_ahora"), quantity
+            )
+            is not None
+        ):
+            raise ValueError(
+                "El segundo precio no se puede combinar con el reparto a facturar "
+                "ahora y después en la misma línea."
+            )
+        cantidad = float(cantidad)
+        precio = float(precio)
+        if cantidad <= 0 or cantidad >= quantity:
+            raise ValueError(
+                "La cantidad del segundo precio debe ser mayor a cero y menor que "
+                "la cantidad total de la línea."
+            )
+        if precio <= 0:
+            raise ValueError("El segundo precio neto unitario debe ser mayor a cero.")
+        return cantidad, precio
 
     def _merge_destination_traceability(self, order: LoadOrder, destinations: list[dict]) -> list[dict]:
         """Conserva lote y fechas de los renglones que sobreviven a una edicion.
@@ -1109,6 +1159,8 @@ class LoadOrderService:
                         "product": product.product,
                         "quantity": product.quantity,
                         "cantidad_facturar_ahora": product.cantidad_facturar_ahora,
+                        "cantidad_segundo_precio": product.cantidad_segundo_precio,
+                        "segundo_precio_neto_unitario": product.segundo_precio_neto_unitario,
                         "lote": product.lote,
                         "fecha_elaboracion": product.fecha_elaboracion,
                         "fecha_envasado": product.fecha_envasado,
@@ -1327,22 +1379,67 @@ class LoadOrderService:
             tipo_iva = product.tipo_iva
             iva_porcentaje = tipo_iva.porcentaje if tipo_iva else TipoIVA.iva_default().porcentaje
 
-        amounts = compute_line_amounts(
-            quantity=quantity,
-            unit_price=precio,
-            discount_percentage=descuento,
-            vat_percentage=iva_porcentaje,
+        amounts = self._line_amounts_for_product_item(
+            product_item, quantity, precio, descuento, iva_porcentaje
         )
+        if len(amounts) == 2:
+            segundo = amounts[1]
+        else:
+            segundo = None
         return {
-            "precio_neto_unitario": money_to_float(amounts.unit_price),
-            "descuento_porcentaje": money_to_float(amounts.discount_percentage),
-            "neto_subtotal": money_to_float(amounts.net_subtotal),
-            "descuento_importe": money_to_float(amounts.discount_amount),
-            "neto_gravado": money_to_float(amounts.net_taxable),
-            "iva_porcentaje": money_to_float(amounts.vat_percentage),
-            "iva_importe": money_to_float(amounts.vat_amount),
-            "total": money_to_float(amounts.total),
+            "precio_neto_unitario": money_to_float(amounts[0].unit_price),
+            "segundo_precio_neto_unitario": (
+                money_to_float(segundo.unit_price) if segundo is not None else None
+            ),
+            "descuento_porcentaje": money_to_float(amounts[0].discount_percentage),
+            "neto_subtotal": money_to_float(
+                money_sum(amount.net_subtotal for amount in amounts)
+            ),
+            "descuento_importe": money_to_float(
+                money_sum(amount.discount_amount for amount in amounts)
+            ),
+            "neto_gravado": money_to_float(
+                money_sum(amount.net_taxable for amount in amounts)
+            ),
+            "iva_porcentaje": money_to_float(amounts[0].vat_percentage),
+            "iva_importe": money_to_float(
+                money_sum(amount.vat_amount for amount in amounts)
+            ),
+            "total": money_to_float(money_sum(amount.total for amount in amounts)),
         }
+
+    @staticmethod
+    def _line_amounts_for_product_item(
+        product_item: dict,
+        quantity: float,
+        precio: float,
+        descuento: float,
+        iva_porcentaje: float,
+    ) -> list:
+        """Importes de cada tramo del renglón, calculados con la rutina única.
+
+        Sin segundo precio hay un solo tramo con la cantidad completa. Con
+        segundo precio, el tramo 1 es la cantidad restante al precio de la
+        línea y el tramo 2 las unidades cargadas al otro precio.
+        """
+        cantidad_segundo = product_item.get("cantidad_segundo_precio")
+        segundo_precio = product_item.get("segundo_precio_neto_unitario")
+        if cantidad_segundo is not None and segundo_precio is not None:
+            tramos = [
+                (quantity - float(cantidad_segundo), precio),
+                (float(cantidad_segundo), float(segundo_precio)),
+            ]
+        else:
+            tramos = [(quantity, precio)]
+        return [
+            compute_line_amounts(
+                quantity=cantidad,
+                unit_price=valor,
+                discount_percentage=descuento,
+                vat_percentage=iva_porcentaje,
+            )
+            for cantidad, valor in tramos
+        ]
 
     def _price_for_client_list(self, product: Product, client: Client) -> float:
         """Precio del producto segun la lista del cliente.
@@ -1380,6 +1477,7 @@ class LoadOrderService:
                     product=product,
                     quantity=product_item["quantity"],
                     cantidad_facturar_ahora=product_item.get("cantidad_facturar_ahora"),
+                    cantidad_segundo_precio=product_item.get("cantidad_segundo_precio"),
                     unit=product_item.get("unit") or product.unit,
                     observations=product_item.get("observations"),
                     lote=product_item.get("lote"),
