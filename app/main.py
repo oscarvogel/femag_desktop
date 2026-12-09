@@ -7,6 +7,7 @@ from app.ui.desktop_app import run_desktop_app
 from app.ui.load_order_workspace_restore_extension import install_load_order_workspace_restore_extension
 from app.ui.daily_collections_extension import install_daily_collections_extension
 from app.ui.collection_due_report_extension import install_collection_due_report_extension
+from app.ui.repurchase_followup_extension import install_repurchase_followup_extension
 from app.ui.daily_operations_extension import install_daily_operations_extension
 from app.ui.lot_traceability_extension import install_lot_traceability_extension
 from app.ui.pending_orders_aging_extension import install_pending_orders_aging_extension
@@ -111,6 +112,7 @@ def run_ui(*, demo_mode: bool = False, configure: bool = False) -> int:
         install_managerial_clients_extension()
         install_daily_collections_extension()
         install_collection_due_report_extension()
+        install_repurchase_followup_extension()
         install_daily_operations_extension()
         install_lot_traceability_extension()
         install_pending_orders_aging_extension()

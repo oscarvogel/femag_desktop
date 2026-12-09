@@ -70,6 +70,13 @@ def build_sidebar_tree_spec(user: User, *, active_route: str = "dashboard") -> S
         )
         if item.route_key != "placeholder" or item.action_key is not None
     ]
+    # El informe de recompra es para el personal con "Pendientes": si el menú
+    # no trae ese ítem, no se agrega (el resto de informes conserva su regla).
+    repurchase_followup = approved_item(
+        "Seguimiento de recompra", "Pendientes", route_key="repurchase_followup"
+    )
+    if repurchase_followup.action_key is not None:
+        informes_children.append(repurchase_followup)
 
     master_children = [
         item

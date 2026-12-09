@@ -93,7 +93,8 @@ WHATSAPP_STATUS_LABELS = {
 
 # Columnas que se abren ordenadas de mayor a menor al hacer clic: fechas y
 # números. "Dif. TN" ascendente muestra primero al que más dejó de comprar.
-_DESCENDING_BY_DEFAULT = frozenset({2, 3, 4, 5, 6, 7})
+# El teléfono (columna 1) es texto y se ordena ascendente.
+_DESCENDING_BY_DEFAULT = frozenset({3, 4, 5, 6, 7, 8})
 
 
 def _fmt_money(value: float) -> str:
@@ -255,10 +256,14 @@ class ManagerialRepurchaseDialog(QDialog):
         initial_product_id: int | None = None,
         initial_client_query: str | None = None,
         initial_order_by: str | None = None,
+        initial_status: str | None = None,
     ):
         super().__init__(parent)
         self.setObjectName("managerialRepurchaseDialog")
-        self.setWindowTitle("Análisis de recompra por producto (períodos equivalentes)")
+        if initial_status == "sin_recompra":
+            self.setWindowTitle("Seguimiento de recompra: clientes sin recompra")
+        else:
+            self.setWindowTitle("Análisis de recompra por producto (períodos equivalentes)")
         self.setWindowFlags(
             self.windowFlags() | Qt.WindowMaximizeButtonHint | Qt.WindowMinimizeButtonHint
         )
@@ -340,15 +345,21 @@ class ManagerialRepurchaseDialog(QDialog):
         compare.setObjectName("repurchaseCompareButton")
         compare.clicked.connect(self.refresh)
         second.addWidget(compare)
-        export = QPushButton("Exportar Excel")
-        export.setObjectName("repurchaseExportButton")
-        export.clicked.connect(self.export_excel)
-        second.addWidget(export)
-        export_html = QPushButton("Abrir informe web")
-        export_html.setObjectName("repurchaseExportHtmlButton")
-        export_html.setToolTip("Genera el informe en una carpeta temporal y lo abre en el navegador")
-        export_html.clicked.connect(self.export_html)
-        second.addWidget(export_html)
+        self.export_button = QPushButton("Exportar Excel")
+        self.export_button.setObjectName("repurchaseExportButton")
+        self.export_button.clicked.connect(self.export_excel)
+        second.addWidget(self.export_button)
+        self.export_html_button = QPushButton("Abrir informe web")
+        self.export_html_button.setObjectName("repurchaseExportHtmlButton")
+        self.export_html_button.setToolTip("Genera el informe en una carpeta temporal y lo abre en el navegador")
+        self.export_html_button.clicked.connect(self.export_html)
+        second.addWidget(self.export_html_button)
+        # El personal operativo ve el informe, pero las salidas gerenciales
+        # (Excel e informe web) quedan reservadas para quien tiene el permiso
+        # del Dashboard Gerencial. Imprimir y WhatsApp sí quedan visibles.
+        if not self._can_view_managerial():
+            self.export_button.setVisible(False)
+            self.export_html_button.setVisible(False)
         root.addLayout(second)
 
         kpi_row = QHBoxLayout()
@@ -382,10 +393,10 @@ class ManagerialRepurchaseDialog(QDialog):
         self.summary_label.setWordWrap(True)
         root.addWidget(self.summary_label)
 
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 10)
         self.table.setObjectName("repurchaseTable")
         self.table.setHorizontalHeaderLabels(
-            ("Cliente", "Vendedor", "Últ. compra ant.", "TN ant.", "TN actual", "Dif. TN", "Var. %", "Val. actual", "Situación")
+            ("Cliente", "Teléfono", "Vendedor", "Últ. compra ant.", "TN ant.", "TN actual", "Dif. TN", "Var. %", "Val. actual", "Situación")
         )
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -435,6 +446,7 @@ class ManagerialRepurchaseDialog(QDialog):
             product_id=initial_product_id,
             client_query=initial_client_query,
             order_by=initial_order_by,
+            status=initial_status,
         )
         self.refresh()
 
@@ -444,6 +456,7 @@ class ManagerialRepurchaseDialog(QDialog):
         product_id: int | None,
         client_query: str | None,
         order_by: str | None,
+        status: str | None = None,
     ) -> None:
         """Preselección para el drill-down desde el dashboard gerencial.
 
@@ -463,6 +476,12 @@ class ManagerialRepurchaseDialog(QDialog):
                 self.order_combo.blockSignals(True)
                 self.order_combo.setCurrentIndex(index)
                 self.order_combo.blockSignals(False)
+        if status:
+            index = self.status_combo.findData(status)
+            if index >= 0:
+                self.status_combo.blockSignals(True)
+                self.status_combo.setCurrentIndex(index)
+                self.status_combo.blockSignals(False)
         if client_query:
             self.search_input.blockSignals(True)
             self.search_input.setText(client_query)
@@ -494,6 +513,37 @@ class ManagerialRepurchaseDialog(QDialog):
         current = ReportPeriod(self._qdate(self.current_from), self._qdate(self.current_to), "Actual")
         previous = ReportPeriod(self._qdate(self.previous_from), self._qdate(self.previous_to), "Anterior")
         return current, previous
+
+    @staticmethod
+    def _phones_by_client(rows: list[dict]) -> dict[int, str]:
+        """Teléfono a mostrar por cliente, en una sola consulta por refresh.
+
+        Las filas ya traen ``client_id``; se juntan todos los ids y se leen los
+        clientes de una vez para no golpear la base por cada fila. Un cliente
+        sin número o que ya no existe deja la celda vacía, sin romper el
+        refresh.
+        """
+        client_ids: set[int] = set()
+        for row in rows:
+            try:
+                client_ids.add(int(row["client_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not client_ids or database_proxy.obj is None:
+            return {}
+        phones: dict[int, str] = {}
+        try:
+            clients = Client.select(
+                Client.id, Client.phone, Client.whatsapp_phone
+            ).where(Client.id.in_(client_ids))
+            for client in clients:
+                try:
+                    phones[int(client.id)] = prefill_cliente(client) or ""
+                except Exception:  # noqa: BLE001 - la celda vacía no debe romper la tabla
+                    phones[int(client.id)] = ""
+        except Exception:  # noqa: BLE001 - si falla la lectura, se muestran celdas vacías
+            return {}
+        return phones
 
     def refresh(self) -> None:
         current, previous = self._current_periods()
@@ -547,10 +597,16 @@ class ManagerialRepurchaseDialog(QDialog):
             f"({'cuadra' if summary['reconciliation_ok'] else 'NO cuadra'})."
         )
         self.table.setRowCount(len(rows))
+        phones = self._phones_by_client(rows)
         alert_bg, alert_fg = self._alert_colors()
         for i, row in enumerate(rows):
+            try:
+                phone = phones.get(int(row["client_id"]), "")
+            except (KeyError, TypeError, ValueError):
+                phone = ""
             values = (
                 row["client_name"],
+                phone,
                 row.get("salesperson_name") or "—",
                 self._fmt_date(row.get("previous_last_date")),
                 _fmt_tn(row["previous_tonnes"]),
@@ -562,6 +618,7 @@ class ManagerialRepurchaseDialog(QDialog):
             )
             sort_keys = (
                 row["client_name"] or "",
+                phone,
                 row.get("salesperson_name") or "",
                 row.get("previous_last_date") or "",
                 float(row["previous_tonnes"]),
@@ -577,7 +634,7 @@ class ManagerialRepurchaseDialog(QDialog):
                 item = _SortableItem(str(value), sort_key, row["client_name"] or "")
                 if j == 0:
                     item.setData(Qt.UserRole, row)
-                if j in (3, 4, 5, 6, 7):
+                if j in (4, 5, 6, 7, 8):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if row["status"] == "sin_recompra":
                     # Fondo y texto explícitos: el fondo claro fijo con el texto
@@ -655,6 +712,15 @@ class ManagerialRepurchaseDialog(QDialog):
                 return user
             widget = widget.parent()
         return None
+
+    def _can_view_managerial(self) -> bool:
+        user = self._current_user()
+        if user is None:
+            return False
+        try:
+            return PermissionService().can_view_managerial_dashboard(user)
+        except Exception:  # noqa: BLE001 - sin permiso verificable, se ocultan las salidas gerenciales
+            return False
 
     @staticmethod
     def _row_unit(row: dict) -> str:
@@ -894,6 +960,8 @@ class ManagerialRepurchaseDialog(QDialog):
         product_id = self.product_combo.currentData()
         salesperson_id = self.salesperson_combo.currentData()
         try:
+            if not self._can_view_managerial():
+                raise PermissionError("No tiene permiso gerencial para exportar.")
             report = ManagerialRepurchaseHtmlReport(
                 service=self.service,
                 current=current,
@@ -908,6 +976,9 @@ class ManagerialRepurchaseDialog(QDialog):
                 ),
             )
             out = report.open()
+        except PermissionError as exc:
+            QMessageBox.warning(self, "Informe web de recompra", str(exc))
+            return
         except Exception as exc:  # noqa: BLE001 - mostrar error amable en UI
             QMessageBox.warning(self, "Informe web de recompra", f"No se pudo generar:\n{exc}")
             return
