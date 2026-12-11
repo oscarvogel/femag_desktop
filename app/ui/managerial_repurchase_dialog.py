@@ -298,6 +298,15 @@ class ManagerialRepurchaseDialog(QDialog):
         self.previous_to = QDateEdit(QDate(previous.end.year, previous.end.month, previous.end.day))
         self.previous_to.setCalendarPopup(True)
         self.previous_to.setDisplayFormat("dd/MM/yyyy")
+        # El período anterior se recalcula al mover el actual, pero el operador
+        # puede ajustarlo a mano después; el próximo cambio del actual lo pisa.
+        previous_tooltip = (
+            "Se recalcula al cambiar el período actual; se puede ajustar a mano"
+        )
+        self.previous_from.setToolTip(previous_tooltip)
+        self.previous_to.setToolTip(previous_tooltip)
+        self.current_from.dateChanged.connect(self._sync_previous_period)
+        self.current_to.dateChanged.connect(self._sync_previous_period)
         self.product_combo = QComboBox()
         self.product_combo.setObjectName("repurchaseProductCombo")
         self._load_products()
@@ -341,8 +350,9 @@ class ManagerialRepurchaseDialog(QDialog):
         second.addWidget(self.order_combo, 1)
         second.addWidget(QLabel("Cliente:"))
         second.addWidget(self.search_input, 1)
-        compare = QPushButton("Comparar")
+        compare = QPushButton("Consultar")
         compare.setObjectName("repurchaseCompareButton")
+        compare.setToolTip("Actualiza el informe con las fechas elegidas")
         compare.clicked.connect(self.refresh)
         second.addWidget(compare)
         self.export_button = QPushButton("Exportar Excel")
@@ -419,6 +429,16 @@ class ManagerialRepurchaseDialog(QDialog):
         self.table.setHorizontalScrollMode(QTableWidget.ScrollPerPixel)
         self.table.itemSelectionChanged.connect(self._update_whatsapp_button)
         root.addWidget(self.table, 1)
+
+        # Aviso debajo de la tabla (no es una fila): explica por qué no hay
+        # datos sin ensuciar lo que se imprime en el PDF.
+        self.empty_label = QLabel("")
+        self.empty_label.setObjectName("repurchaseEmptyLabel")
+        self.empty_label.setWordWrap(True)
+        self.empty_label.setProperty("uiRole", "muted")
+        self.empty_label.setStyleSheet("color:#64748b;")
+        self.empty_label.setVisible(False)
+        root.addWidget(self.empty_label)
 
         close = QPushButton("Cerrar")
         close.clicked.connect(self.accept)
@@ -514,6 +534,43 @@ class ManagerialRepurchaseDialog(QDialog):
         previous = ReportPeriod(self._qdate(self.previous_from), self._qdate(self.previous_to), "Anterior")
         return current, previous
 
+    def _sync_previous_period(self) -> None:
+        """Lleva el período anterior al equivalente calendario del actual.
+
+        Un rango actual inválido (hasta < desde) no toca el anterior: el aviso
+        se muestra recién al Consultar. Se bloquean las señales de los widgets
+        anteriores para no disparar refrescos de más.
+        """
+        try:
+            current = ReportPeriod(
+                self._qdate(self.current_from), self._qdate(self.current_to), "Actual"
+            )
+        except ValueError:
+            return
+        previous = current.previous_equivalent()
+        for widget, value in (
+            (self.previous_from, previous.start),
+            (self.previous_to, previous.end),
+        ):
+            widget.blockSignals(True)
+            widget.setDate(QDate(value.year, value.month, value.day))
+            widget.blockSignals(False)
+
+    def _update_empty_label(self, has_rows: bool, status_filter: str | None) -> None:
+        if has_rows:
+            self.empty_label.setVisible(False)
+            return
+        if status_filter:
+            self.empty_label.setText(
+                f"No hay clientes en la situación «{self.status_combo.currentText()}» "
+                "para el período elegido."
+            )
+        else:
+            self.empty_label.setText(
+                "No hay clientes con movimiento en el período elegido."
+            )
+        self.empty_label.setVisible(True)
+
     @staticmethod
     def _phones_by_client(rows: list[dict]) -> dict[int, str]:
         """Teléfono a mostrar por cliente, en una sola consulta por refresh.
@@ -546,7 +603,11 @@ class ManagerialRepurchaseDialog(QDialog):
         return phones
 
     def refresh(self) -> None:
-        current, previous = self._current_periods()
+        try:
+            current, previous = self._current_periods()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Período inválido", str(exc))
+            return
         product_id = self.product_combo.currentData()
         salesperson_id = self.salesperson_combo.currentData()
         status_filter = self.status_combo.currentData()
@@ -643,6 +704,7 @@ class ManagerialRepurchaseDialog(QDialog):
                     item.setBackground(alert_bg)
                     item.setForeground(alert_fg)
                 self.table.setItem(i, j, item)
+        self._update_empty_label(bool(rows), status_filter)
         self._update_whatsapp_button()
         self._apply_sort()
 

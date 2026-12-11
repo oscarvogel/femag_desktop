@@ -733,3 +733,170 @@ def test_repurchase_imprimir_genera_pdf_con_reporte_visible(db, tmp_path):
         assert "PdfProd" in text
     finally:
         dialog.close()
+
+
+def test_repurchase_dialogo_recalcula_periodo_anterior(db):
+    from PyQt5.QtCore import QDate
+    from PyQt5.QtWidgets import QApplication
+
+    from app.reports.managerial_dashboard import ReportPeriod
+    from app.ui.managerial_repurchase_dialog import ManagerialRepurchaseDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ManagerialRepurchaseDialog(
+        current=ReportPeriod(date(2026, 10, 1), date(2026, 10, 12), "Actual")
+    )
+    try:
+        dialog.current_from.setDate(QDate(2026, 11, 1))
+        dialog.current_to.setDate(QDate(2026, 11, 30))
+        assert dialog._qdate(dialog.previous_from) == date(2026, 10, 1)
+        assert dialog._qdate(dialog.previous_to) == date(2026, 10, 31)
+
+        # Cambio de año: enero 2027 compara contra diciembre 2026.
+        dialog.current_from.setDate(QDate(2027, 1, 1))
+        dialog.current_to.setDate(QDate(2027, 1, 15))
+        assert dialog._qdate(dialog.previous_from) == date(2026, 12, 1)
+        assert dialog._qdate(dialog.previous_to) == date(2026, 12, 15)
+
+        # Un rango actual inválido no pisa el anterior ya calculado.
+        dialog.current_to.setDate(QDate(2026, 12, 31))
+        assert dialog._qdate(dialog.previous_from) == date(2026, 12, 1)
+        assert dialog._qdate(dialog.previous_to) == date(2026, 12, 15)
+    finally:
+        dialog.close()
+
+
+def test_repurchase_dialogo_sin_recompra_tras_cambiar_periodo(db):
+    from PyQt5.QtCore import QDate
+    from PyQt5.QtWidgets import QApplication, QPushButton
+
+    from app.models.masters import Product
+    from app.reports.managerial_dashboard import ReportPeriod
+    from app.ui.managerial_repurchase_dialog import ManagerialRepurchaseDialog
+
+    app = QApplication.instance() or QApplication([])
+    prod = Product.create(name="SyncProd", unit="bolsa", peso_unitario_kg=10)
+    cli = _mkclient("Cli Sync", "30700001121")
+    # Compró el 20/09: no entra en el anterior inicial (01–12/09).
+    _mkorder(1121, date(2026, 9, 20), cli, prod, 100, 10000)
+    current = ReportPeriod(date(2026, 10, 1), date(2026, 10, 12), "Actual")
+
+    dialog = ManagerialRepurchaseDialog(
+        current=current, initial_product_id=prod.id, initial_status="sin_recompra"
+    )
+    try:
+        assert dialog.table.rowCount() == 0
+        dialog.current_from.setDate(QDate(2026, 10, 1))
+        dialog.current_to.setDate(QDate(2026, 10, 31))
+        assert dialog._qdate(dialog.previous_from) == date(2026, 9, 1)
+        assert dialog._qdate(dialog.previous_to) == date(2026, 9, 30)
+
+        button = dialog.findChild(QPushButton, "repurchaseCompareButton")
+        assert button is not None
+        button.click()
+        assert dialog.table.rowCount() == 1
+        assert dialog.table.item(0, 0).text() == "Cli Sync"
+    finally:
+        dialog.close()
+
+
+def test_repurchase_dialogo_boton_consultar(db):
+    from PyQt5.QtWidgets import QApplication, QPushButton
+
+    from app.reports.managerial_dashboard import ReportPeriod
+    from app.ui.managerial_repurchase_dialog import ManagerialRepurchaseDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ManagerialRepurchaseDialog(
+        current=ReportPeriod(date(2026, 10, 1), date(2026, 10, 12), "Actual")
+    )
+    try:
+        button = dialog.findChild(QPushButton, "repurchaseCompareButton")
+        assert button is not None
+        assert button.text() == "Consultar"
+        assert button.toolTip() == "Actualiza el informe con las fechas elegidas"
+    finally:
+        dialog.close()
+
+
+def test_repurchase_dialogo_aviso_tabla_vacia(db):
+    from PyQt5.QtWidgets import QApplication
+
+    from app.models.masters import Product
+    from app.reports.managerial_dashboard import ReportPeriod
+    from app.ui.managerial_repurchase_dialog import ManagerialRepurchaseDialog
+
+    app = QApplication.instance() or QApplication([])
+    prod = Product.create(name="AvisoProd", unit="bolsa", peso_unitario_kg=10)
+    cli = _mkclient("Cli Aviso", "30700001131")
+    _mkorder(1131, date(2026, 9, 3), cli, prod, 100, 10000)
+    current = ReportPeriod(date(2026, 10, 1), date(2026, 10, 12), "Actual")
+
+    dialog = ManagerialRepurchaseDialog(current=current, initial_product_id=prod.id)
+    try:
+        assert dialog.table.rowCount() == 1
+        assert dialog.empty_label.isHidden()
+        assert not dialog.empty_label.isVisibleTo(dialog)
+
+        dialog.status_combo.setCurrentIndex(
+            dialog.status_combo.findData("compro_menos")
+        )
+        assert dialog.table.rowCount() == 0
+        assert dialog.empty_label.isVisibleTo(dialog)
+        assert "No hay clientes en la situación «Compró menos»" in dialog.empty_label.text()
+        assert "período elegido" in dialog.empty_label.text()
+    finally:
+        dialog.close()
+
+    vacio = Product.create(name="SinMovimiento", unit="bolsa", peso_unitario_kg=10)
+    dialog_vacio = ManagerialRepurchaseDialog(current=current, initial_product_id=vacio.id)
+    try:
+        assert dialog_vacio.table.rowCount() == 0
+        assert dialog_vacio.empty_label.isVisibleTo(dialog_vacio)
+        assert (
+            dialog_vacio.empty_label.text()
+            == "No hay clientes con movimiento en el período elegido."
+        )
+    finally:
+        dialog_vacio.close()
+
+
+def test_repurchase_dialogo_rango_invalido_avisa_sin_romper(db, monkeypatch):
+    from PyQt5.QtCore import QDate
+    from PyQt5.QtWidgets import QApplication
+
+    import app.ui.managerial_repurchase_dialog as dialog_module
+    from app.models.masters import Product
+    from app.reports.managerial_dashboard import ReportPeriod
+    from app.ui.managerial_repurchase_dialog import ManagerialRepurchaseDialog
+
+    app = QApplication.instance() or QApplication([])
+    prod = Product.create(name="InvalidoProd", unit="bolsa", peso_unitario_kg=10)
+    cli = _mkclient("Cli Invalido", "30700001141")
+    _mkorder(1141, date(2026, 9, 3), cli, prod, 100, 10000)
+    current = ReportPeriod(date(2026, 10, 1), date(2026, 10, 12), "Actual")
+    dialog = ManagerialRepurchaseDialog(current=current, initial_product_id=prod.id)
+
+    warnings: list[tuple] = []
+
+    class FakeMessageBox:
+        @staticmethod
+        def warning(parent, title, text):
+            warnings.append((parent, title, text))
+
+    try:
+        assert dialog.table.rowCount() == 1
+        row_count_before = dialog.table.rowCount()
+        kpi_before = dialog.prev_kpi.text()
+        monkeypatch.setattr(dialog_module, "QMessageBox", FakeMessageBox)
+
+        dialog.current_to.setDate(QDate(2026, 9, 1))  # hasta < desde
+        dialog.refresh()  # no debe propagar la excepción
+
+        assert warnings
+        assert warnings[0][1] == "Período inválido"
+        assert "hasta" in warnings[0][2]
+        assert dialog.table.rowCount() == row_count_before
+        assert dialog.prev_kpi.text() == kpi_before
+    finally:
+        dialog.close()
