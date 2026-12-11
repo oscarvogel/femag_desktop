@@ -327,7 +327,11 @@ def test_register_transfer_rechaza_fecha_anterior_a_la_apertura_mas_tardia(db):
 # ----------------------------------------------------------------------
 # Reversos y anulaciones
 # ----------------------------------------------------------------------
-def test_reverse_movement_devuelve_el_saldo_y_no_borra_el_original(db):
+def test_reverse_movement_devuelve_el_saldo_y_no_borra_el_original(db, monkeypatch):
+    from app.services import treasury_service
+
+    hoy_anulacion = date(2026, 3, 1)
+    monkeypatch.setattr(treasury_service, "local_today", lambda: hoy_anulacion)
     cuenta = _cuenta(opening_balance="100.00")
     servicio = _servicio()
     original = _movimiento(
@@ -346,13 +350,45 @@ def test_reverse_movement_devuelve_el_saldo_y_no_borra_el_original(db):
     assert reverso.source == CashMovement.SOURCE_REVERSAL
     assert reverso.reversal_of_id == original.id
     assert reverso.detail == "Se cargo dos veces"
-    assert CashMovement.get_by_id(original.id) is not None
-    assert servicio.balance(cuenta, at=date(2026, 2, 1)) == Decimal("100.00")
+    assert reverso.account_id == cuenta.id
+    assert reverso.currency == "ARS"
+    assert reverso.source_ref == f"CashMovement:{original.id}:reverse"
+    assert reverso.transfer_id is None
+    assert reverso.created_by == "admin"
+    assert reverso.movement_date == hoy_anulacion
+    # El original conserva su fecha: el reverso no lo reescribe.
+    assert CashMovement.get_by_id(original.id).movement_date == date(2026, 1, 10)
+
+    # El dia ya cerrado no se mueve; el saldo actual vuelve al de antes.
+    assert servicio.balance(cuenta, at=date(2026, 1, 10)) == Decimal("60.00")
+    assert servicio.balance(cuenta, at=hoy_anulacion) == Decimal("100.00")
 
     # Repetir la correccion no duplica el reverso.
     repetido = servicio.reverse_movement(original, reason="Se cargo dos veces")
     assert repetido.id == reverso.id
     assert CashMovement.select().count() == 2
+
+
+def test_reverse_movement_con_fecha_futura_respeta_la_fecha_del_original(
+    db, monkeypatch
+):
+    from app.services import treasury_service
+
+    monkeypatch.setattr(treasury_service, "local_today", lambda: date(2026, 1, 15))
+    cuenta = _cuenta(opening_balance="100.00")
+    servicio = _servicio()
+    original = _movimiento(
+        servicio,
+        cuenta,
+        fecha=date(2026, 2, 1),
+        direccion=CashMovement.DIRECTION_OUT,
+        importe="40.00",
+    )
+
+    reverso = servicio.reverse_movement(original, reason="Cargado por adelantado")
+
+    # No puede haber un reverso antes del hecho que revierte.
+    assert reverso.movement_date == date(2026, 2, 1)
 
 
 def test_reverse_movement_exige_motivo(db):
@@ -364,7 +400,13 @@ def test_reverse_movement_exige_motivo(db):
         servicio.reverse_movement(original, reason="  ")
 
 
-def test_annul_transfer_revierte_los_dos_movimientos_y_marca_la_anulacion(db):
+def test_annul_transfer_revierte_los_dos_movimientos_y_marca_la_anulacion(
+    db, monkeypatch
+):
+    from app.services import treasury_service
+
+    hoy_anulacion = date(2026, 3, 1)
+    monkeypatch.setattr(treasury_service, "local_today", lambda: hoy_anulacion)
     caja = _cuenta("Caja 1", opening_balance="1000.00")
     banco = _cuenta("Banco", kind=CashAccount.KIND_BANK)
     servicio = _servicio("admin")
@@ -378,8 +420,11 @@ def test_annul_transfer_revierte_los_dos_movimientos_y_marca_la_anulacion(db):
 
     servicio.annul_transfer(transferencia, reason="Carga duplicada")
 
-    assert servicio.balance(caja, at=date(2026, 2, 1)) == Decimal("1000.00")
-    assert servicio.balance(banco, at=date(2026, 2, 1)) == Decimal("0.00")
+    # El dia de la transferencia conserva su efecto; el saldo actual vuelve.
+    assert servicio.balance(caja, at=date(2026, 1, 10)) == Decimal("750.00")
+    assert servicio.balance(banco, at=date(2026, 1, 10)) == Decimal("250.00")
+    assert servicio.balance(caja, at=hoy_anulacion) == Decimal("1000.00")
+    assert servicio.balance(banco, at=hoy_anulacion) == Decimal("0.00")
 
     anulada = CashTransfer.get_by_id(transferencia.id)
     assert anulada.status == CashTransfer.STATUS_ANNULLED
@@ -387,7 +432,8 @@ def test_annul_transfer_revierte_los_dos_movimientos_y_marca_la_anulacion(db):
     assert anulada.annulment_reason == "Carga duplicada"
     assert anulada.annulled_at is not None
 
-    # Los originales siguen en el libro y se agrego un reverso por cada uno.
+    # Los originales siguen en el libro y se agrego un reverso por cada uno,
+    # fechado el dia de la anulacion.
     movimientos = list(
         CashMovement.select()
         .where(CashMovement.transfer == transferencia)
@@ -397,6 +443,15 @@ def test_annul_transfer_revierte_los_dos_movimientos_y_marca_la_anulacion(db):
     assert CashMovement.select().where(
         CashMovement.source == CashMovement.SOURCE_TRANSFER
     ).count() == 2
+    reversos = list(
+        CashMovement.select()
+        .where(CashMovement.source == CashMovement.SOURCE_REVERSAL)
+        .order_by(CashMovement.id)
+    )
+    assert [reverso.movement_date for reverso in reversos] == [
+        hoy_anulacion,
+        hoy_anulacion,
+    ]
 
     with pytest.raises(TreasuryError, match="ya esta anulada"):
         servicio.annul_transfer(transferencia, reason="Otra vez")

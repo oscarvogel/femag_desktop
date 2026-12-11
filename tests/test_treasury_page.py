@@ -384,9 +384,12 @@ def test_el_gasto_desde_la_pantalla_baja_el_saldo(datos, monkeypatch):
 
 def test_el_reverso_desde_la_pantalla_devuelve_el_saldo(datos, monkeypatch):
     from app.models.treasury import CashMovement
+    from app.services import treasury_service
     from app.ui import treasury_page
     from app.ui.treasury_page import TreasuryPage
 
+    hoy_anulacion = date(2026, 2, 1)
+    monkeypatch.setattr(treasury_service, "local_today", lambda: hoy_anulacion)
     _app()
     admin = _user("admin_reverso_pantalla", "Administrador")
     page = TreasuryPage(user=admin, current_username=admin.username)
@@ -402,8 +405,13 @@ def test_el_reverso_desde_la_pantalla_devuelve_el_saldo(datos, monkeypatch):
     assert reverso.source == CashMovement.SOURCE_REVERSAL
     assert reverso.reversal_of_id is not None
     assert reverso.detail == "Carga duplicada"
+    assert reverso.movement_date == hoy_anulacion
+    # El dia del egreso original no cambia; el saldo actual vuelve al previo.
     assert page.service.balance(
-        datos["caja"], at=date(2026, 2, 1)
+        datos["caja"], at=date(2026, 1, 10)
+    ) == Decimal("1450.00")
+    assert page.service.balance(
+        datos["caja"], at=hoy_anulacion
     ) == Decimal("1500.00")
 
     # Un reverso no se reversa.
@@ -459,9 +467,12 @@ def test_anular_la_transferencia_desde_la_pantalla_devuelve_el_par(
     datos, monkeypatch
 ):
     from app.models.treasury import CashTransfer
+    from app.services import treasury_service
     from app.ui import treasury_page
     from app.ui.treasury_page import TreasuryPage
 
+    hoy_anulacion = date(2026, 2, 1)
+    monkeypatch.setattr(treasury_service, "local_today", lambda: hoy_anulacion)
     _app()
     admin = _user("admin_anular_transferencia", "Administrador")
     page = TreasuryPage(user=admin, current_username=admin.username)
@@ -483,11 +494,18 @@ def test_anular_la_transferencia_desde_la_pantalla_devuelve_el_par(
     assert anulada is not None
     assert anulada.status == CashTransfer.STATUS_ANNULLED
     assert anulada.annulled_by == admin.username
+    # El saldo del dia de la transferencia conserva su efecto; el de hoy vuelve.
     assert page.service.balance(
-        datos["caja"], at=date(2026, 2, 1)
+        datos["caja"], at=date(2026, 1, 15)
+    ) == Decimal("1200.00")
+    assert page.service.balance(
+        datos["banco"], at=date(2026, 1, 15)
+    ) == Decimal("750.00")
+    assert page.service.balance(
+        datos["caja"], at=hoy_anulacion
     ) == Decimal("1450.00")
     assert page.service.balance(
-        datos["banco"], at=date(2026, 2, 1)
+        datos["banco"], at=hoy_anulacion
     ) == Decimal("500.00")
     assert page.transfers_table.item(0, 5).text() == "Anulada"
     page.close()

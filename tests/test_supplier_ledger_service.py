@@ -361,10 +361,15 @@ def test_pago_con_cuenta_de_banco_no_fuerza_una_caja_del_legacy(libro):
     assert SupplierPayment.get_by_id(pago.id).cash_box is None
 
 
-def test_anular_pago_con_cuenta_revierte_el_egreso_sin_borrar_el_original(libro):
+def test_anular_pago_con_cuenta_revierte_el_egreso_sin_borrar_el_original(
+    libro, monkeypatch
+):
     from app.models.treasury import CashMovement
+    from app.services import treasury_service
     from app.services.treasury_service import TreasuryService
 
+    hoy_anulacion = date(2026, 11, 25)
+    monkeypatch.setattr(treasury_service, "local_today", lambda: hoy_anulacion)
     service, supplier, t1, *_ = libro
     service.open_ledger_from_imports(cutoff=CUTOFF)
     admin = _user()
@@ -377,13 +382,18 @@ def test_anular_pago_con_cuenta_revierte_el_egreso_sin_borrar_el_original(libro)
     service.annul_payment(pago, authorized_by=admin, reason="Pago duplicado")
 
     # El original sigue en el libro y aparece su reverso, en la misma cuenta.
-    assert CashMovement.get_by_id(original.id) is not None
+    assert CashMovement.get_by_id(original.id).movement_date == date(2026, 11, 22)
     reverso = CashMovement.get(CashMovement.reversal_of == original)
     assert reverso.account_id == cuenta.id
     assert reverso.direction == CashMovement.DIRECTION_IN
     assert Decimal(str(reverso.amount)) == Decimal("200.00")
     assert reverso.source == CashMovement.SOURCE_REVERSAL
-    assert TreasuryService("admin").balance(cuenta) == Decimal("1000.00")
+    # El reverso se fecha el dia de la anulacion, no el del pago.
+    assert reverso.movement_date == hoy_anulacion
+
+    tesoreria = TreasuryService("admin")
+    assert tesoreria.balance(cuenta, at=date(2026, 11, 22)) == Decimal("800.00")
+    assert tesoreria.balance(cuenta, at=hoy_anulacion) == Decimal("1000.00")
 
 
 def test_anular_un_pago_sin_movimiento_de_caja_no_hace_nada(libro):
