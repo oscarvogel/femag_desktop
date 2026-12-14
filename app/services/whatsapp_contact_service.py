@@ -41,6 +41,18 @@ CONSEJO_POR_ESTADO = {
     ESTADO_INVALIDO: "Revise el numero y cargue un solo numero.",
 }
 
+#: Filtros posibles del contacto que falta (#1059).
+FALTA_WHATSAPP = "whatsapp"
+FALTA_TELEFONO = "telefono"
+FALTA_TELEFONO_O_WHATSAPP = "telefono_o_whatsapp"
+FALTA_AMBOS = "ambos"
+FALTAS_VALIDAS = (
+    FALTA_WHATSAPP,
+    FALTA_TELEFONO,
+    FALTA_TELEFONO_O_WHATSAPP,
+    FALTA_AMBOS,
+)
+
 
 def flag_dedicado(override: bool | None = None) -> bool:
     """Si el destino sale del numero dedicado o del telefono general (#923).
@@ -94,6 +106,9 @@ class ClientePendiente:
     whatsapp_phone: str
     estado_telefono: str
     ultima_orden: str
+    saldo: float = 0.0
+    ultimo_movimiento: str = ""
+    con_movimiento: bool = False
 
 
 @dataclass(frozen=True)
@@ -255,37 +270,82 @@ class WhatsAppContactService:
         return salesperson
 
     def listar_clientes_pendientes(
-        self, *, solo_con_orden: bool = True
+        self,
+        *,
+        solo_con_orden: bool | None = None,
+        solo_con_movimiento: bool = True,
+        solo_con_saldo: bool = False,
+        falta: str = FALTA_WHATSAPP,
     ) -> list[ClientePendiente]:
-        """Clientes sin WhatsApp cargado, ordenados por la ultima orden.
+        """Clientes activos segun el contacto faltante y su movimiento/saldo.
 
-        Vienen primero los que mas duelen: los que tienen movimiento reciente.
+        Los filtros nuevos (#1059):
+        - ``solo_con_movimiento=True``: al menos un movimiento de cuenta
+          corriente o una orden de carga emitida/cerrada como destino (o en
+          el campo legacy ``LoadOrder.client``). Una orden anulada o en
+          borrador no cuenta como movimiento.
+        - ``solo_con_saldo=True``: saldo de cuenta corriente > 0, con la suma
+          de ``ClientAccountMovement.total_amount`` redondeada a 2 decimales.
+        - ``falta``: ``"whatsapp"`` (default), ``"telefono"``,
+          ``"telefono_o_whatsapp"`` o ``"ambos"``.
 
-        Con ``solo_con_orden`` prendido solo entran los clientes con una orden
-        que **salio** (emitida o cerrada): una orden en borrador todavia no
-        salio, asi que no cuenta como movimiento.
+        Compatibilidad con #923: ``solo_con_orden`` sigue funcionando. Si se
+        pasa explicitamente, ``True`` filtra por orden emitida/cerrada como
+        antes y ``False`` muestra todos los clientes activos; en ese caso
+        tiene prioridad sobre ``solo_con_movimiento``.
+
+        Los movimientos, saldos y ultimas fechas se calculan con agregados
+        SQL (``GROUP BY``), nunca con una consulta por cliente.
         """
-        consulta = (
-            Client.select()
-            .where(
-                (Client.active == True)  # noqa: E712 - el filtro es explicito
-                & (
-                    (Client.whatsapp_phone.is_null(True))
-                    | (Client.whatsapp_phone == "")
-                )
+        if falta not in FALTAS_VALIDAS:
+            raise ValueError(
+                f"Filtro de contacto faltante invalido: {falta!r}. "
+                f"Valores validos: {', '.join(FALTAS_VALIDAS)}."
             )
-            .order_by(Client.name)
+
+        where = (Client.active == True) & self._condicion_falta(  # noqa: E712
+            falta
         )
-        ultima_orden_por_cliente = self._ultimas_ordenes(solo_emitidas=solo_con_orden)
+        consulta = Client.select().where(where).order_by(Client.name)
+
+        ordenes_emitidas = self._ultimas_ordenes(solo_emitidas=True)
+        if solo_con_orden is None or solo_con_orden:
+            ordenes_para_ultima = ordenes_emitidas
+        else:
+            ordenes_para_ultima = self._ultimas_ordenes(solo_emitidas=False)
+
+        resumen_cuenta = self._resumen_cuenta_corriente()
         nombre_por_vendedor = {
             vendedor.id: vendedor.name
             for vendedor in Salesperson.select(Salesperson.id, Salesperson.name)
         }
+        filtrar_movimiento = (
+            solo_con_movimiento if solo_con_orden is None else None
+        )
+        filtrar_por_orden = True if solo_con_orden is True else False
+
         pendientes = []
         for cliente in consulta:
-            ultima_orden = ultima_orden_por_cliente.get(cliente.id, "")
-            if solo_con_orden and not ultima_orden:
+            ultima_orden = ordenes_para_ultima.get(cliente.id, "")
+            if filtrar_por_orden and not ultima_orden:
                 continue
+
+            resumen = resumen_cuenta.get(cliente.id)
+            if resumen is None:
+                saldo, ultimo_movimiento_cuenta = 0.0, ""
+                tiene_movimiento_cuenta = False
+            else:
+                saldo, ultimo_movimiento_cuenta = resumen
+                tiene_movimiento_cuenta = True
+
+            orden_emitida = ordenes_emitidas.get(cliente.id, "")
+            con_movimiento = bool(orden_emitida) or tiene_movimiento_cuenta
+            if filtrar_movimiento is True and not con_movimiento:
+                continue
+            if solo_con_saldo and not (round(saldo, 2) > 0):
+                continue
+
+            ultimo_movimiento = max(orden_emitida, ultimo_movimiento_cuenta)
             clasificacion = clasificar_telefono(cliente.phone)
             pendientes.append(
                 ClientePendiente(
@@ -296,17 +356,64 @@ class WhatsAppContactService:
                     whatsapp_phone=cliente.whatsapp_phone or "",
                     estado_telefono=clasificacion.estado,
                     ultima_orden=ultima_orden,
+                    saldo=round(saldo, 2),
+                    ultimo_movimiento=ultimo_movimiento,
+                    con_movimiento=con_movimiento,
                 )
             )
-        # Los que no tienen orden van al final: no son los que mas duelen.
+        # Los que no tienen movimiento van al final: no son los que mas duelen.
         pendientes.sort(
-            key=lambda pendiente: (
-                pendiente.ultima_orden == "",
-                pendiente.ultima_orden,
-            ),
+            key=lambda pendiente: pendiente.ultimo_movimiento
+            or pendiente.ultima_orden,
             reverse=True,
         )
         return pendientes
+
+    @staticmethod
+    def _condicion_falta(falta: str):
+        """Condicion SQL sobre los campos de contacto que faltan (#1059)."""
+        sin_whatsapp = Client.whatsapp_phone.is_null(True) | (
+            Client.whatsapp_phone == ""
+        )
+        sin_telefono = Client.phone.is_null(True) | (Client.phone == "")
+        if falta == FALTA_WHATSAPP:
+            return sin_whatsapp
+        if falta == FALTA_TELEFONO:
+            return sin_telefono
+        if falta == FALTA_TELEFONO_O_WHATSAPP:
+            return sin_telefono | sin_whatsapp
+        if falta == FALTA_AMBOS:
+            return sin_telefono & sin_whatsapp
+        raise ValueError(f"Filtro de contacto faltante invalido: {falta!r}.")
+
+    @staticmethod
+    def _resumen_cuenta_corriente() -> dict[int, tuple[float, str]]:
+        """Saldo, ultima fecha y presencia de movimientos por cliente (#1059).
+
+        Un solo ``GROUP BY`` sobre ``ClientAccountMovement``: si el cliente
+        aparece en el resultado es porque tiene al menos un movimiento, aunque
+        el saldo neto sea cero o negativo.
+        """
+        from peewee import fn
+
+        from app.models.accounting import ClientAccountMovement
+
+        resumen: dict[int, tuple[float, str]] = {}
+        consulta = (
+            ClientAccountMovement.select(
+                ClientAccountMovement.client,
+                fn.SUM(ClientAccountMovement.total_amount),
+                fn.MAX(ClientAccountMovement.movement_date),
+            )
+            .group_by(ClientAccountMovement.client)
+            .tuples()
+        )
+        for cliente_id, saldo, ultima_fecha in consulta:
+            resumen[cliente_id] = (
+                round(float(saldo or 0), 2),
+                str(ultima_fecha) if ultima_fecha else "",
+            )
+        return resumen
 
     def backfill(
         self, *, usuario: str | None = None, aplicar: bool = True

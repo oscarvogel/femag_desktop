@@ -2321,8 +2321,17 @@ def build_client_abm_page(
         "Importa desde un Excel la lista de precios de cada cliente y completa el "
         "teléfono de los que no lo tienen. Muestra una vista previa antes de aplicar."
     )
+    client_pending_contacts_btn = _action_button(
+        "clientPendingContactsButton",
+        "Contactos pendientes",
+        secondary=True,
+    )
+    client_pending_contacts_btn.setToolTip(
+        "Abre la carga de teléfonos y WhatsApp pendientes de clientes activos."
+    )
     new_client_btn.setEnabled(can_create)
     edit_client_btn.setEnabled(can_modify)
+    client_pending_contacts_btn.setEnabled(can_modify)
     emails_btn.setEnabled(False)
     fiscal_client_btn.setEnabled(False)
     opening_balance_btn.setEnabled(False)
@@ -2337,6 +2346,13 @@ def build_client_abm_page(
     client_actions.addWidget(import_price_list_btn)
     client_actions.addStretch(1)
     layout.addLayout(client_actions)
+
+    # La fila de acciones ya desbordaba a 1366x768 (#925); el acceso a
+    # contactos pendientes va en su propia fila para quedar siempre visible.
+    client_pending_row = QHBoxLayout()
+    client_pending_row.addWidget(client_pending_contacts_btn)
+    client_pending_row.addStretch(1)
+    layout.addLayout(client_pending_row)
 
     client_table = QTableWidget(0, 6)
     client_table.setObjectName("clientTable")
@@ -2484,6 +2500,21 @@ def build_client_abm_page(
         if dialog.exec_() == QDialog.Accepted:
             refresh_clients()
             client_feedback.show_success("Cliente actualizado.")
+
+    def open_client_pending_contacts() -> None:
+        if not can_modify:
+            client_feedback.show_warning(
+                "El perfil actual no permite modificar este maestro."
+            )
+            return
+        from app.ui.whatsapp_contact_load_dialog import WhatsAppContactLoadDialog
+
+        dialog = WhatsAppContactLoadDialog(
+            current_user=current_user,
+            parent=parent,
+        )
+        dialog.exec_()
+        refresh_clients()
 
     def open_client_detail() -> None:
         cid = selected_client_id()
@@ -2695,6 +2726,7 @@ def build_client_abm_page(
     opening_balance_btn.clicked.connect(open_opening_balance)
     export_clients_btn.clicked.connect(export_clients_to_excel)
     import_price_list_btn.clicked.connect(import_price_list_from_excel)
+    client_pending_contacts_btn.clicked.connect(open_client_pending_contacts)
     add_place_btn.clicked.connect(open_new_place)
     edit_place_btn.clicked.connect(open_edit_place)
     toggle_place_btn.clicked.connect(toggle_place_active)
