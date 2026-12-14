@@ -1244,7 +1244,7 @@ def test_si_el_operador_vacia_el_numero_el_boton_no_dice_cargado(db, app):
     dialogo = WhatsAppContactLoadDialog(current_user="admin923-vacio")
     boton = dialogo.findChild(QPushButton, f"whatsappLoadRowButton_{cliente.id}")
     assert boton is not None
-    assert boton.text() == "Cargar WhatsApp"
+    assert boton.text() == "WhatsApp"
 
     errores = []
 
@@ -1270,7 +1270,7 @@ def test_si_el_operador_vacia_el_numero_el_boton_no_dice_cargado(db, app):
     # El numero sigue vacio: la fila no puede decir "Cargado".
     assert Client.get_by_id(cliente.id).whatsapp_phone is None
     assert dialogo.table.item(0, COLUMNA_WHATSAPP).text() == ""
-    assert boton.text() == "Cargar WhatsApp"
+    assert boton.text() == "WhatsApp"
     assert boton.isEnabled() is True
 
 
@@ -1302,7 +1302,7 @@ def test_el_boton_de_cargar_whatsapp_guarda_el_numero_normalizado(db, app):
     dialogo = WhatsAppContactLoadDialog(current_user="admin923-carga")
     boton = dialogo.findChild(QPushButton, f"whatsappLoadRowButton_{cliente.id}")
     assert boton is not None
-    assert boton.text() == "Cargar WhatsApp"
+    assert boton.text() == "WhatsApp"
 
     errores = []
 
