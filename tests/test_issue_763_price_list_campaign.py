@@ -7,17 +7,47 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
-def _cliente(nombre="Cliente 763", cuit="30705000016", lista=1, phone=None, activo=True):
+def _movimiento(cliente, total=100.0, source_ref=None):
+    from datetime import date
+
+    from app.models.accounting import ClientAccountMovement
+
+    return ClientAccountMovement.create(
+        client=cliente,
+        movement_type=ClientAccountMovement.TYPE_MANUAL_DEBIT,
+        description="Movimiento de prueba 763",
+        source_ref=source_ref or f"763-{cliente.id}",
+        total_amount=total,
+        movement_date=date(2026, 11, 1),
+    )
+
+
+def _cliente(
+    nombre="Cliente 763",
+    cuit="30705000016",
+    lista=1,
+    phone=None,
+    activo=True,
+    *,
+    whatsapp_phone=None,
+    con_movimiento=True,
+):
     from app.models.masters import Client
 
-    return Client.create(
+    cliente = Client.create(
         name=nombre,
         cuit=cuit,
         iva_condition="RI",
         phone=phone,
+        whatsapp_phone=whatsapp_phone,
         lista_precios=lista,
         active=activo,
     )
+    # La pantalla filtra por movimiento por defecto (#1060); los tests de
+    # audiencia histórica reciben clientes con movimiento salvo que pidan lo contrario.
+    if con_movimiento:
+        _movimiento(cliente)
+    return cliente
 
 
 def _pdf(tmp_path, nombre="lista1.pdf"):

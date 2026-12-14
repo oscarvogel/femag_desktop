@@ -25,6 +25,7 @@ from pathlib import Path
 
 from app.models.masters import Client
 from app.models.system import AppParameter
+from app.services.whatsapp_contact_resolver import clasificar_canonico
 from app.services.whatsapp_phone_classifier import (
     ESTADO_CELULAR,
     ESTADO_INVALIDO,
@@ -32,6 +33,11 @@ from app.services.whatsapp_phone_classifier import (
     ESTADO_VACIO,
     clasificar_telefono,
 )
+
+#: Origen del número efectivo que se muestra en la campaña (#1060).
+ORIGEN_WHATSAPP = "whatsapp"
+ORIGEN_TELEFONO = "telefono"
+ORIGEN_NINGUNO = ""
 
 #: Las listas de precios que acepta el maestro.
 LISTAS_VALIDAS = (1, 2, 3, 4)
@@ -111,6 +117,11 @@ class Destinatario:
     motivo: str
     lista: int
     marcado: bool
+    #: Campos nuevos (#1060) con default para no romper la construcción posicional.
+    whatsapp: str = ""
+    origen: str = ORIGEN_NINGUNO
+    con_movimiento: bool = False
+    saldo: float = 0.0
 
     @property
     def es_celular(self) -> bool:
@@ -243,18 +254,91 @@ class PriceListCampaignService:
 
     # ---------------------------------------------------------------- audiencia
 
+    @staticmethod
+    def _resumen_cuenta_corriente() -> dict[int, float]:
+        """Saldo por cliente con un solo ``GROUP BY`` (#1060).
+
+        La clave existe si el cliente tiene al menos un movimiento, aunque el saldo
+        neto sea cero. Misma definición de movimiento que #1059
+        (``WhatsAppContactService.listar_clientes_pendientes``).
+        """
+        from peewee import fn
+
+        from app.models.accounting import ClientAccountMovement
+
+        resumen: dict[int, float] = {}
+        consulta = (
+            ClientAccountMovement.select(
+                ClientAccountMovement.client,
+                fn.SUM(ClientAccountMovement.total_amount),
+            )
+            .group_by(ClientAccountMovement.client)
+            .tuples()
+        )
+        for cliente_id, saldo in consulta:
+            resumen[cliente_id] = round(float(saldo or 0), 2)
+        return resumen
+
+    @staticmethod
+    def _clientes_con_orden_emitida() -> set[int]:
+        """Clientes con una orden emitida o cerrada como destino o legado (#1060).
+
+        Replica la regla de movimiento de #1059: una orden anulada o en borrador
+        no cuenta. Se resuelve con agregados SQL (``GROUP BY``), sin consultas
+        por cliente.
+        """
+        from app.models.load_orders import LoadOrder, LoadOrderDestination
+
+        estados = (LoadOrder.STATUS_ISSUED, LoadOrder.STATUS_CLOSED)
+        clientes: set[int] = set()
+        por_destino = (
+            LoadOrderDestination.select(LoadOrderDestination.client)
+            .join(LoadOrder, on=(LoadOrderDestination.order == LoadOrder.id))
+            .where(LoadOrder.status.in_(estados))
+            .group_by(LoadOrderDestination.client)
+            .tuples()
+        )
+        for (cliente_id,) in por_destino:
+            clientes.add(cliente_id)
+        # Camino legacy: el cliente de la orden (en la base real suele ser NULL).
+        por_cliente = (
+            LoadOrder.select(LoadOrder.client)
+            .where(LoadOrder.status.in_(estados), LoadOrder.client.is_null(False))
+            .group_by(LoadOrder.client)
+            .tuples()
+        )
+        for (cliente_id,) in por_cliente:
+            clientes.add(cliente_id)
+        return clientes
+
     @classmethod
-    def calcular_audiencia(cls, lista, *, marcar_posibles: bool = False) -> Audiencia:
+    def calcular_audiencia(
+        cls,
+        lista,
+        *,
+        marcar_posibles: bool = False,
+        solo_con_movimiento: bool = False,
+    ) -> Audiencia:
         """Calcula a quién le corresponde la lista, contra la base real.
 
-        Solo entran los clientes **activos** de esa lista. Por defecto van marcados los
-        **celulares sin ambigüedad**; los "posibles" (un local de 10 u 11 dígitos puede ser fijo o
-        móvil escrito sin el "15") quedan a la vista pero **sin marcar**: mandarlos es decisión del
-        operador, no del sistema.
+        Solo entran los clientes **activos** de esa lista. El destino sale del
+        ``whatsapp_phone`` dedicado si tiene contenido (clasificado como canónico);
+        si está vacío, cae al ``phone`` general. Un dedicado cargado que no es
+        celular **no** cae al teléfono (#1060). Por defecto van marcados los
+        **celulares sin ambigüedad**; los "posibles" del teléfono (un local de 10
+        u 11 dígitos puede ser fijo o móvil escrito sin el "15") quedan a la vista
+        pero **sin marcar**: mandarlos es decisión del operador, no del sistema.
+
+        Con ``solo_con_movimiento=True`` se omiten los activos sin movimientos de
+        cuenta corriente ni orden emitida/cerrada, con la misma regla de #1059.
         """
         numero = _validar_lista(lista)
         destinatarios: list[Destinatario] = []
         inactivos = 0
+
+        # Agregados SQL una sola vez para toda la audiencia (nunca N+1).
+        saldos = cls._resumen_cuenta_corriente()
+        con_orden = cls._clientes_con_orden_emitida()
 
         clientes = (
             Client.select()
@@ -265,20 +349,41 @@ class PriceListCampaignService:
             if not cliente.active:
                 inactivos += 1
                 continue
-            clasificacion = clasificar_telefono(cliente.phone)
-            marcado = clasificacion.estado == ESTADO_CELULAR or (
-                marcar_posibles and clasificacion.estado == ESTADO_POSIBLE
-            )
+
+            tiene_movimiento_cuenta = cliente.id in saldos
+            con_movimiento = tiene_movimiento_cuenta or cliente.id in con_orden
+            saldo = saldos.get(cliente.id, 0.0)
+            if solo_con_movimiento and not con_movimiento:
+                continue
+
+            whatsapp = (getattr(cliente, "whatsapp_phone", None) or "").strip()
+            telefono = (cliente.phone or "").strip()
+            if whatsapp:
+                # El dedicado manda: si no es celular, no se cae al teléfono.
+                clasificacion = clasificar_canonico(whatsapp)
+                origen = ORIGEN_WHATSAPP
+                marcado = clasificacion.estado == ESTADO_CELULAR
+            else:
+                clasificacion = clasificar_telefono(telefono)
+                origen = ORIGEN_TELEFONO if telefono else ORIGEN_NINGUNO
+                marcado = clasificacion.estado == ESTADO_CELULAR or (
+                    marcar_posibles and clasificacion.estado == ESTADO_POSIBLE
+                )
+
             destinatarios.append(
                 Destinatario(
                     client_id=cliente.id,
                     nombre=cliente.name or "",
-                    telefono_original=(cliente.phone or "").strip(),
+                    telefono_original=telefono,
                     telefono_normalizado=clasificacion.normalizado or "",
                     estado=clasificacion.estado,
                     motivo=clasificacion.motivo or "",
                     lista=numero,
                     marcado=marcado,
+                    whatsapp=whatsapp,
+                    origen=origen,
+                    con_movimiento=con_movimiento,
+                    saldo=saldo,
                 )
             )
 
