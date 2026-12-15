@@ -147,6 +147,7 @@ class PriceListSendPage(QWidget):
         self._iniciando = False
         self._suprimir_invalidacion_pdf = False
         self._pdf_anterior = ""
+        self._audiencia_calculada = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
@@ -259,10 +260,17 @@ class PriceListSendPage(QWidget):
         layout.addLayout(acciones)
 
         filtros = QHBoxLayout()
+        self.solo_con_movimiento_check = QCheckBox("Solo clientes con movimiento")
+        self.solo_con_movimiento_check.setObjectName("priceListSendOnlyWithMovementCheck")
+        self.solo_con_movimiento_check.setChecked(True)
+        self.solo_con_movimiento_check.toggled.connect(
+            self._al_cambiar_solo_con_movimiento
+        )
+        filtros.addWidget(self.solo_con_movimiento_check)
         self.busqueda_input = QLineEdit()
         self.busqueda_input.setObjectName("priceListSendSearchInput")
         self.busqueda_input.setPlaceholderText(
-            "Buscar por nombre, teléfono registrado o número de WhatsApp..."
+            "Buscar por nombre, teléfono, WhatsApp o número a enviar..."
         )
         self.busqueda_input.setClearButtonEnabled(True)
         self.busqueda_input.textChanged.connect(self._al_buscar)
@@ -284,20 +292,39 @@ class PriceListSendPage(QWidget):
         self.alcance_label.setWordWrap(True)
         layout.addWidget(self.alcance_label)
 
-        self.destinatarios_table = QTableWidget(0, 5)
+        self.destinatarios_table = QTableWidget(0, 8)
         self.destinatarios_table.setObjectName("priceListSendRecipientsTable")
         self.destinatarios_table.setHorizontalHeaderLabels(
-            ["Enviar", "Cliente", "Teléfono en la base", "Número a enviar", "Estado"]
+            [
+                "Enviar",
+                "Cliente",
+                "Teléfono en la base",
+                "Número a enviar",
+                "Estado",
+                "Origen",
+                "Movimiento",
+                "Saldo",
+            ]
         )
         self.destinatarios_table.verticalHeader().setVisible(False)
         self.destinatarios_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.destinatarios_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.destinatarios_table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.destinatarios_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.destinatarios_table.itemChanged.connect(self._al_cambiar_un_destinatario)
         header = self.destinatarios_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
-        for columna in (2, 3, 4):
-            header.setSectionResizeMode(columna, QHeaderView.ResizeToContents)
+        for columna, ancho in (
+            (0, 45),
+            (2, 135),
+            (3, 135),
+            (4, 160),
+            (5, 90),
+            (6, 90),
+            (7, 90),
+        ):
+            header.setSectionResizeMode(columna, QHeaderView.Interactive)
+            self.destinatarios_table.setColumnWidth(columna, ancho)
         layout.addWidget(self.destinatarios_table)
         self._actualizar_controles_seleccion()
         return grupo
@@ -407,6 +434,7 @@ class PriceListSendPage(QWidget):
         self.destinatarios_por_id = {}
         self.destinatarios_visibles = []
         self.seleccionados = set()
+        self._audiencia_calculada = False
         self._limpiar_cola_pendiente()
         self.destinatarios_table.setRowCount(0)
         if tenia_seleccion:
@@ -500,16 +528,23 @@ class PriceListSendPage(QWidget):
 
     # ------------------------------------------------------------- destinatarios
 
+    def _solo_con_movimiento(self) -> bool:
+        return bool(self.solo_con_movimiento_check.isChecked())
+
     def _calcular_destinatarios(self) -> None:
         lista = self.lista_combo.currentData()
         try:
-            audiencia = self.servicio.calcular_audiencia(lista)
+            audiencia = self.servicio.calcular_audiencia(
+                lista,
+                solo_con_movimiento=self._solo_con_movimiento(),
+            )
         except Exception as exc:  # noqa: BLE001 - va a la pantalla
             self.feedback.show_warning(str(exc))
             return
 
         self.destinatarios = list(audiencia.destinatarios)
         self.destinatarios_por_id = {d.client_id: d for d in self.destinatarios}
+        self._audiencia_calculada = True
         self._limpiar_cola_pendiente()
         # Recalcular invalida la selección anterior: se vuelve a la selección sugerida
         # (solo celulares sin ambigüedad), nunca a un conjunto viejo.
@@ -518,6 +553,25 @@ class PriceListSendPage(QWidget):
         }
         self._pintar_tabla_destinatarios()
         self._refrescar_boton_enviar()
+
+    def _al_cambiar_solo_con_movimiento(self) -> None:
+        """Cambiar el filtro recalcula la audiencia e invalida la selección (#1060).
+
+        Si todavía no se calcularon destinatarios, el filtro se aplicará en el primer
+        cálculo. Si ya había una audiencia, se recalcula con el valor actual, se descarta
+        la selección anterior y se avisa para que el operador vuelva a revisar.
+        """
+        if self.worker is not None:
+            return
+        if not self._audiencia_calculada:
+            return
+        self._calcular_destinatarios()
+        self.seleccionados.clear()
+        self._pintar_tabla_destinatarios()
+        self.feedback.show_warning(
+            "Cambiaste el filtro de movimiento: se descartó la selección anterior. "
+            "Revisá los destinatarios y volvé a seleccionar."
+        )
 
     def _texto_busqueda(self) -> str:
         return self.busqueda_input.text().strip().casefold()
@@ -529,6 +583,7 @@ class PriceListSendPage(QWidget):
         campos = (
             destinatario.nombre,
             destinatario.telefono_original,
+            destinatario.whatsapp,
             destinatario.telefono_normalizado,
         )
         if any(texto in str(campo or "").casefold() for campo in campos):
@@ -579,7 +634,22 @@ class PriceListSendPage(QWidget):
                 detalle = destinatario.estado
                 if destinatario.motivo:
                     detalle = f"{destinatario.estado} ({destinatario.motivo})"
-                self.destinatarios_table.setItem(fila, 4, QTableWidgetItem(detalle))
+                item_estado = QTableWidgetItem(detalle)
+                item_estado.setToolTip(detalle)
+                self.destinatarios_table.setItem(fila, 4, item_estado)
+                origen = {
+                    "whatsapp": "WhatsApp",
+                    "telefono": "Teléfono",
+                }.get(destinatario.origen, "")
+                self.destinatarios_table.setItem(fila, 5, QTableWidgetItem(origen))
+                self.destinatarios_table.setItem(
+                    fila,
+                    6,
+                    QTableWidgetItem("Sí" if destinatario.con_movimiento else "No"),
+                )
+                self.destinatarios_table.setItem(
+                    fila, 7, QTableWidgetItem(f"{float(destinatario.saldo or 0):.2f}")
+                )
         finally:
             self._pintando_tabla = False
 
@@ -651,10 +721,27 @@ class PriceListSendPage(QWidget):
             1 for client_id in self.seleccionados if client_id in self.destinatarios_por_id
         )
         if not totales:
-            self.contadores_label.setText("Todavía no calculaste los destinatarios.")
-            self.aviso_texto.setText(
-                "Primero calculá los destinatarios y elegí a qué clientes querés enviarles la lista."
-            )
+            if self._audiencia_calculada:
+                if self._solo_con_movimiento():
+                    self.contadores_label.setText(
+                        "0 clientes disponibles con movimiento en esta lista."
+                    )
+                    self.aviso_texto.setText(
+                        "No hay clientes activos con movimiento en esta lista. "
+                        "Destildá el filtro para ver todos los activos."
+                    )
+                else:
+                    self.contadores_label.setText(
+                        "0 clientes disponibles: la lista no tiene clientes activos."
+                    )
+                    self.aviso_texto.setText(
+                        "No hay clientes activos en esta lista para enviarles la lista de precios."
+                    )
+            else:
+                self.contadores_label.setText("Todavía no calculaste los destinatarios.")
+                self.aviso_texto.setText(
+                    "Primero calculá los destinatarios y elegí a qué clientes querés enviarles la lista."
+                )
             self._actualizar_controles_seleccion()
             return
 
@@ -731,7 +818,10 @@ class PriceListSendPage(QWidget):
         """
         lista = self.lista_combo.currentData()
         try:
-            audiencia = self.servicio.calcular_audiencia(lista)
+            audiencia = self.servicio.calcular_audiencia(
+                lista,
+                solo_con_movimiento=self._solo_con_movimiento(),
+            )
         except Exception as exc:  # noqa: BLE001 - va a la pantalla
             self.feedback.show_warning(str(exc))
             return None, 0
@@ -912,6 +1002,8 @@ class PriceListSendPage(QWidget):
         self.elegir_pdf_button.setEnabled(habilitado)
         self.calcular_button.setEnabled(habilitado)
         self.guardar_button.setEnabled(habilitado)
+        self.solo_con_movimiento_check.setEnabled(habilitado)
+        self.busqueda_input.setEnabled(habilitado)
         if not habilitado:
             self.seleccionar_todos_button.setEnabled(False)
             self.deseleccionar_todos_button.setEnabled(False)
