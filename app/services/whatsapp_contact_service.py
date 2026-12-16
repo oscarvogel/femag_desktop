@@ -109,6 +109,7 @@ class ClientePendiente:
     saldo: float = 0.0
     ultimo_movimiento: str = ""
     con_movimiento: bool = False
+    lista_precios: int = 1
 
 
 @dataclass(frozen=True)
@@ -359,6 +360,7 @@ class WhatsAppContactService:
                     saldo=round(saldo, 2),
                     ultimo_movimiento=ultimo_movimiento,
                     con_movimiento=con_movimiento,
+                    lista_precios=int(cliente.lista_precios or 1),
                 )
             )
         # Los que no tienen movimiento van al final: no son los que mas duelen.
