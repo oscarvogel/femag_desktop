@@ -20,11 +20,29 @@ from app.services.whatsapp_phone_classifier import (
 
 _UNSET = object()
 
+_LISTAS_DE_PRECIOS_VALIDAS = (1, 2, 3, 4)
+_MENSAJE_LISTA_INVALIDA = "La lista de precios del cliente debe ser 1, 2, 3 o 4."
+
 
 class ClientService:
     def __init__(self, current_user: str, audit_service: AuditService | None = None):
         self.current_user = current_user
         self.audit_service = audit_service or AuditService()
+
+    @staticmethod
+    def validate_price_list(value: int) -> int:
+        """Valida y devuelve la lista de precios (1 a 4)."""
+        if isinstance(value, bool):
+            raise ValueError(_MENSAJE_LISTA_INVALIDA)
+        try:
+            lista = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(_MENSAJE_LISTA_INVALIDA) from exc
+        if lista not in _LISTAS_DE_PRECIOS_VALIDAS or (
+            isinstance(value, float) and value != lista
+        ):
+            raise ValueError(_MENSAJE_LISTA_INVALIDA)
+        return lista
 
     def create_client(
         self,
@@ -38,8 +56,7 @@ class ClientService:
         dias_plazo_pago: int = 0,
         salesperson: Salesperson | None = None,
     ) -> Client:
-        if lista_precios not in (1, 2, 3, 4):
-            raise ValueError("La lista de precios del cliente debe ser 1, 2, 3 o 4.")
+        lista_precios = self.validate_price_list(lista_precios)
         dias_plazo_pago = self.validate_payment_term_days(dias_plazo_pago)
         if salesperson is not None and not bool(salesperson.active):
             raise ValueError("El vendedor seleccionado está inactivo.")
@@ -128,6 +145,28 @@ class ClientService:
             record_ref=f"Client:{client.id}",
             old_value={"active": previous},
             new_value={"active": active},
+        )
+        return client
+
+    def set_price_list(self, client: Client, lista_precios: int) -> Client:
+        """Guarda solo la lista de precios del cliente y lo audita (#1063).
+
+        No toca contactos ni otros campos. Si la lista no cambia, no escribe
+        ni genera auditoría.
+        """
+        lista = self.validate_price_list(lista_precios)
+        anterior = int(client.lista_precios or 1)
+        if anterior == lista:
+            return client
+        client.lista_precios = lista
+        client.save(only=[Client.lista_precios, Client.updated_at])
+        self.audit_service.record(
+            user=self.current_user,
+            module="Clientes",
+            action="actualizar lista de precios",
+            record_ref=f"Client:{client.id}",
+            old_value={"lista_precios": anterior},
+            new_value={"lista_precios": lista},
         )
         return client
 

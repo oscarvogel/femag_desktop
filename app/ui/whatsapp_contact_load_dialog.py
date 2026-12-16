@@ -1,4 +1,4 @@
-"""Carga de telefonos y WhatsApp pendientes de clientes (#923, #1059).
+"""Carga de telefonos y WhatsApp pendientes de clientes (#923, #1059, #1063).
 
 Esta pantalla es una herramienta de **carga de datos**, no de envio: lista los
 clientes activos segun el contacto que falta, su movimiento y su saldo, y deja
@@ -10,9 +10,15 @@ Cada cambio se guarda recien cuando el operador lo confirma en el dialogo del
 cliente (``ClientPhoneEditDialog`` o ``ClientWhatsappEditDialog``), que valida
 y audita con los servicios existentes. Esta pantalla no guarda el texto crudo
 del campo de edicion.
+
+Tambien muestra la lista de precios actual de cada cliente y permite cambiarla
+entre 1 y 4 con confirmacion (#1063). La persistencia se delega a
+``ClientService.set_price_list``, que valida, guarda solo ese campo y audita.
 """
 
 from __future__ import annotations
+
+from dataclasses import replace
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
@@ -33,6 +39,7 @@ from PyQt5.QtWidgets import (
 )
 
 from app.models.masters import Client
+from app.services.client_service import ClientService
 from app.services.whatsapp_contact_service import (
     FALTA_AMBOS,
     FALTA_TELEFONO,
@@ -54,7 +61,8 @@ COLUMNA_ESTADO = 3
 COLUMNA_WHATSAPP = 4
 COLUMNA_SALDO = 5
 COLUMNA_ULTIMO_MOVIMIENTO = 6
-COLUMNA_ACCION = 7
+COLUMNA_LISTA = 7
+COLUMNA_ACCION = 8
 
 #: Las columnas de datos que muestra la grilla.
 COLUMNAS = (
@@ -65,7 +73,11 @@ COLUMNAS = (
     "WhatsApp",
     "Saldo",
     "Último movimiento",
+    "Lista",
 )
+
+#: Listas de precios que se pueden asignar a un cliente.
+LISTAS_DE_PRECIOS = (1, 2, 3, 4)
 
 #: Opciones del combo "Falta", con el valor que entiende el servicio.
 OPCIONES_FALTA = (
@@ -107,9 +119,10 @@ class WhatsAppContactLoadDialog(QDialog):
 
         self.intro_label = QLabel(
             "Carga masiva de numeros de telefono y WhatsApp: se listan los clientes "
-            "activos segun el contacto que falta, su saldo y su ultimo movimiento. "
-            "Cada numero queda guardado en la base apenas el operador lo confirma "
-            "en el dialogo del cliente."
+            "activos segun el contacto que falta, su saldo, su ultimo movimiento y "
+            "su lista de precios. Cada numero queda guardado en la base apenas el "
+            "operador lo confirma en el dialogo del cliente. La lista de precios "
+            "se cambia desde la grilla con confirmacion."
         )
         self.intro_label.setObjectName("whatsappLoadIntro")
         self.intro_label.setWordWrap(True)
@@ -164,7 +177,8 @@ class WhatsAppContactLoadDialog(QDialog):
             (COLUMNA_ESTADO, 90),
             (COLUMNA_WHATSAPP, 115),
             (COLUMNA_SALDO, 90),
-            (COLUMNA_ULTIMO_MOVIMIENTO, 105),
+            (COLUMNA_ULTIMO_MOVIMIENTO, 165),
+            (COLUMNA_LISTA, 100),
         ):
             encabezado.setSectionResizeMode(columna, QHeaderView.Interactive)
             self.table.setColumnWidth(columna, ancho)
@@ -261,6 +275,30 @@ class WhatsAppContactLoadDialog(QDialog):
                 f"Ultimo movimiento: {pendiente.ultimo_movimiento}"
             )
         self.table.setItem(fila, COLUMNA_ULTIMO_MOVIMIENTO, movimiento_item)
+
+        combo_lista = QComboBox()
+        combo_lista.setObjectName(
+            f"whatsappLoadPriceListCombo_{pendiente.client_id}"
+        )
+        combo_lista.setToolTip(
+            "Lista de precios actual del cliente. Cambiarla pide confirmacion y "
+            "afecta los precios de las proximas operaciones."
+        )
+        # El QSS general tiene padding y flecha anchos para formularios; en una
+        # celda de grilla hay que compactarlo para que se lea "Lista N" (#1063).
+        combo_lista.setStyleSheet(
+            "QComboBox { padding: 4px 22px 4px 8px; min-height: 24px; }"
+            "QComboBox::drop-down { width: 18px; }"
+        )
+        for numero in LISTAS_DE_PRECIOS:
+            combo_lista.addItem(f"Lista {numero}", numero)
+        self._seleccionar_lista(combo_lista, pendiente.lista_precios)
+        combo_lista.currentIndexChanged.connect(
+            lambda _indice, client_id=pendiente.client_id, widget=combo_lista: (
+                self._cambiar_lista(client_id, widget)
+            )
+        )
+        self.table.setCellWidget(fila, COLUMNA_LISTA, combo_lista)
 
         contenedor = QWidget()
         acciones_fila = QHBoxLayout(contenedor)
@@ -376,6 +414,86 @@ class WhatsAppContactLoadDialog(QDialog):
         if numero and pendiente.client_id not in self._cargados:
             self._cargados.append(pendiente.client_id)
         self._actualizar_estado()
+
+    @staticmethod
+    def _seleccionar_lista(combo: QComboBox, lista: int) -> None:
+        """Deja el combo en la lista indicada sin disparar el cambio."""
+        indice = combo.findData(int(lista or 1))
+        if indice < 0:
+            indice = 0
+        bloqueado = combo.blockSignals(True)
+        try:
+            combo.setCurrentIndex(indice)
+        finally:
+            combo.blockSignals(bloqueado)
+
+    def _cambiar_lista(self, client_id: int, combo: QComboBox) -> None:
+        """Confirma y guarda la lista de precios del cliente de esta fila."""
+        # La fila se resuelve por client_id: si la grilla se recargo o filtro,
+        # el combo viejo no puede escribir sobre otro cliente.
+        fila = self._fila_de(client_id)
+        if fila is None or self.table.cellWidget(fila, COLUMNA_LISTA) is not combo:
+            return
+        pendiente = self._pendientes[fila]
+        nueva = combo.currentData()
+        try:
+            nueva = ClientService.validate_price_list(nueva)
+        except ValueError as exc:
+            self._seleccionar_lista(combo, pendiente.lista_precios)
+            QMessageBox.warning(self, "Cambiar lista de precios", str(exc))
+            return
+
+        cliente = self._obtener_cliente(pendiente, "Cambiar lista de precios")
+        if cliente is None:
+            self._seleccionar_lista(combo, pendiente.lista_precios)
+            return
+
+        anterior = int(cliente.lista_precios or 1)
+        if nueva == anterior:
+            self._seleccionar_lista(combo, anterior)
+            self._actualizar_pendiente_lista(client_id, combo, anterior)
+            return
+
+        respuesta = QMessageBox.question(
+            self,
+            "Cambiar lista de precios",
+            f"Cliente: {pendiente.nombre}\n"
+            f"Lista de precios: {anterior} → {nueva}\n\n"
+            "¿Confirma el cambio? Afecta los precios de las próximas operaciones.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if respuesta != QMessageBox.Yes:
+            self._actualizar_pendiente_lista(client_id, combo, anterior)
+            return
+
+        try:
+            ClientService(self.current_user).set_price_list(cliente, nueva)
+        except Exception as exc:  # noqa: BLE001 - se informa al operador
+            self._actualizar_pendiente_lista(client_id, combo, anterior)
+            QMessageBox.warning(
+                self,
+                "Cambiar lista de precios",
+                "No se pudo guardar la lista de precios de "
+                f"{pendiente.nombre}: {exc}",
+            )
+            return
+
+        self._actualizar_pendiente_lista(client_id, combo, nueva)
+
+    def _actualizar_pendiente_lista(
+        self, client_id: int, combo: QComboBox, lista: int
+    ) -> None:
+        """Refleja en la fila la lista que quedo en la base, sin recargar."""
+        self._seleccionar_lista(combo, lista)
+        fila = self._fila_de(client_id)
+        if fila is None:
+            return
+        if self.table.cellWidget(fila, COLUMNA_LISTA) is not combo:
+            return
+        self._pendientes[fila] = replace(
+            self._pendientes[fila], lista_precios=int(lista)
+        )
 
     def _fila_de(self, client_id: int) -> int | None:
         """La fila de la grilla de un cliente, si esta en la lista."""
