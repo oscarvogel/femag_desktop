@@ -91,7 +91,7 @@ AgentOrchestrator (en hilo worker, sin bloquear la UI)
    1. Arma el contexto mínimo para el proveedor (sin datos innecesarios).
    2. Llama al AIProvider con el catálogo de capacidades permitidas para ese usuario.
    3. Valida la respuesta como ToolCall/JSON estricto (esquema + capacidad existente).
-   4. Si falta información: pregunta (texto o formulario dinámico) y espera.
+   4. Si falta información: pregunta en el chat y espera.
    5. Resuelve entidades (EntityResolver) y parámetros (validación de tipos/rangos).
    6. PolicyEngine: permiso + riesgo + confirmación requerida.
    7. CapabilityHandler.prepare(): valida reglas, arma vista previa/borrador y
@@ -107,6 +107,8 @@ AgentEvent (progreso, pregunta, vista previa, resultado, error) → señales Qt 
 ```
 
 Los pasos 1–7 **no escriben** en la base de negocio: solo crean/actualizan registros `agent_*` (conversación, borrador, operación pendiente). El paso 9 usa los servicios existentes, con su propia transacción, auditoría y validaciones.
+
+**Convivencia de `prepare()`/propuesta con la apertura de la ventana de una acción (D-2026-12-17-08, ampliada a todas las acciones por D-2026-12-17-09).** Cuando el usuario pide una acción, el asistente abre directamente su ventana con el registro y los datos que el usuario ya dijo, el usuario confirma allí y graba el servicio de siempre, el asistente no graba esa acción desde el chat y el detalle completo está en los criterios propuestos de §4.2 de [`AGENTIC_WORKSPACE_UX.md`](AGENTIC_WORKSPACE_UX.md) y en §5.3, mientras que cómo conviven `prepare()` y la propuesta inmutable con la ventana abierta queda como punto abierto en §10.9, sin rediseñar el contrato.
 
 ## 5. Componentes
 
@@ -159,10 +161,15 @@ class CapabilityDescriptor:
     supports_composite: bool
     legacy_owned: bool = False   # remitos/F150/importaciones: se envuelve, no se reescribe
     doc_ref: str | None = None   # documentación funcional de la capacidad
+    window: WindowSpec | None = None  # PROPUESTO (D-2026-12-17-09): clave de la ventana y cómo se abre
+    request_examples: tuple[str, ...] = ()  # PROPUESTO: formas habituales de pedir la acción
+    window_preload_params: tuple[str, ...] = ()  # PROPUESTO: parámetros de input_schema que precargan la ventana
 ```
 
-- El catálogo vive en código (módulos por dominio) y se valida en un test de arquitectura: todo descriptor tiene handler importable, esquema JSON válido, permiso existente y riesgo asignado.
-- El agente **solo selecciona capacidades permitidas** para el usuario y compatibles con el contexto. La selección dinámica es del modelo dentro de ese subconjunto, más filtros determinísticos previos (pantalla actual, entidad resuelta).
+- El catálogo vive en código (módulos por dominio) y se valida en un test de arquitectura: todo descriptor tiene handler importable, esquema JSON válido, permiso existente y riesgo asignado y, cuando declara `window` (propuesto), una ventana existente que el test verifica por su clave.
+- **Ventana asociada (campos PROPUESTOS, D-2026-12-17-09):** `window` declara la clave de la ventana de la acción y cómo se abre, `request_examples` las formas habituales de pedirla y `window_preload_params` qué parámetros del `input_schema` la precargan con el registro y los datos que el usuario ya dijo. Son campos del mismo `CapabilityDescriptor`, no un segundo registro; una acción todavía sin ventana declara `window=None` hasta que se cree la ventana normal correspondiente (§4.2 de [`AGENTIC_WORKSPACE_UX.md`](AGENTIC_WORKSPACE_UX.md)).
+- El agente **solo selecciona capacidades permitidas** para el usuario y compatibles con el contexto. La selección dinámica es del modelo dentro de ese subconjunto, más filtros determinísticos previos (pantalla actual, entidad resuelta). **Criterio propuesto:** un único prompt general más el catálogo filtrado por los permisos del usuario con `describe_for_model(user)`; el modelo devuelve solo la capacidad elegida y los datos dichos, y el programa valida la elección contra el catálogo y el permiso antes de abrir la ventana —una clave desconocida no abre nada y se informa—. Sumar una acción es agregar su entrada al `CapabilityRegistry` y sus tests, sin escribir un prompt por acción; las reglas de negocio quedan en la ventana y el servicio, no en el prompt.
+- **Punto abierto:** si el catálogo completo filtrado no entra cómodo en el contexto del modelo, se deja constancia en §10.10 y no se inventa una solución en este documento.
 - El registro expone `describe_for_model(user)` (texto/esquema sin detalles internos) y `describe_for_coverage()` (para el reporte de cobertura).
 - Fases iniciales: primero capacidades de **lectura** (R0) y **borradores** (R1); las de escritura (R2+) se habilitan cuando su circuito subyacente esté completo y validado (regla §10 de `VISION.md`).
 
@@ -351,6 +358,8 @@ Cada repo mantiene su propia implementación, esquema y reglas de negocio; los c
 6. Gráficos en el centro de operaciones: Qt nativo vs. HTML embebido (el proyecto ya imprime HTML A4; evaluar reutilización sin agregar dependencias pesadas).
 7. Si el asistente contextual usa un panel lateral persistente o un diálogo acoplado por pantalla.
 8. Estrategia para capacidades de escritura de alto riesgo (R3/R4): autorización adicional con clave de administrador reutilizando `admin_authorization_dialog` y `requires_admin_password`. **Prerrequisito auditado:** en Fase 0 se verificó que ese mecanismo existe pero no tiene call sites en producción y que la verificación de permisos está mayormente en la UI; Fase 1 debe cablearlo y aplicar revalidación de permiso en los servicios de escritura (ver [`AGENTIC_SYSTEM_AUDIT.md`](AGENTIC_SYSTEM_AUDIT.md) §7.2 y §9).
+9. **Apertura de la ventana de la acción pedida (D-2026-12-17-08, ampliada a todas las acciones por D-2026-12-17-09):** definir, antes de implementar la primera capacidad con ventana propia, cómo conviven `prepare()` y la propuesta inmutable (`proposal_hash`, `idempotency_key`, vencimiento) con la ventana abierta por el asistente: qué se valida antes de abrir, si la ventana consume la propuesta o el registro resuelto, cuándo se revalida permiso/estado, quién ejecuta el servicio (la ventana y su circuito tradicional; el asistente no graba esa acción desde el chat) y cómo vuelve el resultado o la cancelación al chat al cerrar. Las operaciones compuestas (§5.12) y la ejecución de acciones sin ventana propia quedan igualmente abiertas tras la propuesta de eliminar el formulario dinámico del chat (§4.2 de [`AGENTIC_WORKSPACE_UX.md`](AGENTIC_WORKSPACE_UX.md)); no se redefinen aquí. No redefine `prepare()`/`execute()` ni la política R0–R4; se resuelve en el issue de esa primera capacidad. Ver §4 ("Convivencia de `prepare()`/propuesta con la apertura de la ventana") y los criterios propuestos de §4.2 de [`AGENTIC_WORKSPACE_UX.md`](AGENTIC_WORKSPACE_UX.md).
+10. **Tamaño del catálogo en el contexto del modelo:** si el catálogo completo filtrado por permisos (§5.3) no entra cómodo en el contexto disponible, definir cómo se entrega al modelo sin perder la validación contra el catálogo y el permiso antes de abrir; no se propone una solución en este documento. No altera las decisiones abiertas del roadmap (§6 de [`AGENTIC_ROADMAP.md`](AGENTIC_ROADMAP.md)).
 
 ## 11. No objetivos de esta arquitectura
 

@@ -72,7 +72,7 @@ La misión se cumple cuando:
 
 ### 5.1 El centro de operaciones
 
-El usuario entra a FEMAG Desktop por la mañana y abre el **centro de operaciones IA**: un espacio de trabajo único —no una simple ventana de chat— desde el que puede conversar, revisar historial, retomar operaciones pendientes, ver borradores, actividad, alertas y acciones sugeridas, y contar con formularios dinámicos, tablas, gráficos, reportes, impresión y navegación a registros relacionados.
+El usuario entra a FEMAG Desktop por la mañana y abre el **centro de operaciones IA**: un espacio de trabajo único —no una simple ventana de chat— desde el que puede conversar, revisar historial, retomar operaciones pendientes, ver borradores, actividad, alertas y acciones sugeridas, y contar con tablas, gráficos, reportes, impresión y navegación a registros relacionados.
 
 ### 5.2 El agente entiende, pregunta y propone
 
