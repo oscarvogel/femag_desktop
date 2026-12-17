@@ -16,7 +16,7 @@ Este archivo define como deben trabajar Codex y otros agentes en FEMAG Desktop. 
 
 ## Referencia estrategica obligatoria
 
-Esta referencia, la regla Agentic First y la Definition of Done - Agentic First rigen desde la aprobacion del dueño del producto (P-2026-12-17-01 en la memoria Vogel). Hasta entonces son orientativas.
+Esta referencia, la regla Agentic First y la Definition of Done - Agentic First estan vigentes: el dueño del producto aprobo la vision el 17/12/2026 (D-2026-12-17-07 en la memoria Vogel).
 
 - Antes de disenar o modificar funcionalidades de negocio nuevas o modificadas, leer `VISION.md` y los documentos de `docs/architecture/AGENTIC_*.md` que apliquen.
 - La vision Agentic First orienta las decisiones de producto, arquitectura, desarrollo y experiencia de usuario. Si una propuesta se aparta de la vision, documentar la justificacion y obtener aprobacion antes de avanzar.

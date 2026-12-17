@@ -1,6 +1,6 @@
 # Roadmap de implementación — FEMAG Desktop Agentic First
 
-Estado: **propuesta de Fase 0** (diciembre de 2026), derivada de la auditoría de [`AGENTIC_SYSTEM_AUDIT.md`](AGENTIC_SYSTEM_AUDIT.md), la arquitectura de [`AGENTIC_ARCHITECTURE.md`](AGENTIC_ARCHITECTURE.md), la política de [`AGENTIC_SECURITY_POLICY.md`](AGENTIC_SECURITY_POLICY.md) y la UX de [`AGENTIC_WORKSPACE_UX.md`](AGENTIC_WORKSPACE_UX.md). No se abre ningún issue de fase ni se escribe código hasta revisar y aprobar esta Fase 0.
+Estado: **propuesta de Fase 0** (diciembre de 2026), derivada de la auditoría de [`AGENTIC_SYSTEM_AUDIT.md`](AGENTIC_SYSTEM_AUDIT.md), la arquitectura de [`AGENTIC_ARCHITECTURE.md`](AGENTIC_ARCHITECTURE.md), la política de [`AGENTIC_SECURITY_POLICY.md`](AGENTIC_SECURITY_POLICY.md) y la UX de [`AGENTIC_WORKSPACE_UX.md`](AGENTIC_WORKSPACE_UX.md). El dueño aprobó la visión el 17/12/2026 (D-2026-12-17-07 en la memoria Vogel). Las decisiones de §6 siguen abiertas.
 
 Tracking: [#1074](https://github.com/oscarvogel/femag_desktop/issues/1074) · Issue documental: [#1075](https://github.com/oscarvogel/femag_desktop/issues/1075)
 
@@ -250,7 +250,7 @@ Antes de iniciar Fase 1:
 11. **Cobertura y umbrales:** qué porcentaje de operaciones se exige por fase y qué gate de CI se activa en Fase 10.
 12. **Proactividad:** confirmar que los avisos proactivos son opt-in, sin escritura automática, y qué eventos se notifican primero.
 
-Hasta que estas decisiones se resuelvan, el estado es **Fase 0 entregada, aprobación pendiente**; no se abre el issue de Fase 1 ni se escribe código.
+Estado: **visión aprobada (D-2026-12-17-07); estas decisiones siguen pendientes**. La Fase 1A (permisos en servicios) puede avanzar en issues chicos porque no depende de ellas. No se implementan 1B ni las fases siguientes sin resolver las que correspondan.
 
 ## 7. Control de cobertura y CI progresivo
 

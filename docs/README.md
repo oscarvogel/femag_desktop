@@ -2,9 +2,9 @@
 
 Punto de entrada a la documentación del repositorio. La historia y los documentos operativos se conservan; este índice los agrupa.
 
-## Referencia estratégica y agéntica (propuesta, pendiente de aprobación del dueño)
+## Referencia estratégica y agéntica (vigente)
 
-- [`../VISION.md`](../VISION.md) — visión Agentic First propuesta (referencia obligatoria una vez aprobada por el dueño; P-2026-12-17-01 en la memoria Vogel).
+- [`../VISION.md`](../VISION.md) — visión oficial Agentic First (referencia obligatoria; D-2026-12-17-07 en la memoria Vogel).
 - [`architecture/README.md`](architecture/README.md) — auditoría funcional, arquitectura, seguridad, UX y roadmap agéntico.
 - [`architecture/AGENTIC_SYSTEM_AUDIT.md`](architecture/AGENTIC_SYSTEM_AUDIT.md)
 - [`architecture/AGENTIC_ARCHITECTURE.md`](architecture/AGENTIC_ARCHITECTURE.md)

@@ -1,8 +1,8 @@
 # VISIÓN — FEMAG Desktop
 
-> Documento de referencia obligatorio —una vez aprobado por el dueño del producto— para cualquier agente de desarrollo, revisión o diseño que trabaje sobre FEMAG Desktop. Toda decisión de producto, arquitectura, experiencia de usuario o validación debe ser coherente con esta visión. Ante una contradicción entre un pedido puntual y este documento, se hace explícita la contradicción y se resuelve con el dueño del producto antes de implementar.
+> Documento de referencia obligatorio para cualquier agente de desarrollo, revisión o diseño que trabaje sobre FEMAG Desktop. Toda decisión de producto, arquitectura, experiencia de usuario o validación debe ser coherente con esta visión. Ante una contradicción entre un pedido puntual y este documento, se hace explícita la contradicción y se resuelve con el dueño del producto antes de implementar.
 
-Estado: **propuesta, pendiente de aprobación del dueño** (P-2026-12-17-01 en la memoria Vogel; diciembre de 2026).
+Estado: **vigente**, aprobada por el dueño del producto el 17/12/2026 (D-2026-12-17-07 en la memoria Vogel).
 Iniciativa: **Agentic First** (tracking [#1074](https://github.com/oscarvogel/femag_desktop/issues/1074)).
 Filosofía compartida conceptualmente con **Vogel-Flotas** y **FASA ERP Web**, manteniendo arquitecturas, reglas de negocio y repositorios independientes.
 
@@ -58,7 +58,7 @@ La misión se cumple cuando:
 
 | Objetivo | Resultado esperado |
 |---|---|
-| Formalizar la dirección Agentic First | Visión, regla de trabajo, Definition of Done, auditoría, arquitectura, seguridad, UX y roadmap propuestos para aprobación del dueño. |
+| Formalizar la dirección Agentic First | Visión, regla de trabajo, Definition of Done aprobados; auditoría, arquitectura, seguridad, UX y roadmap documentados como base de trabajo. |
 | Conocer la realidad antes de construir | Inventario verificado de operaciones reales del sistema y de la infraestructura de IA existente. |
 | Evitar un segundo motor de IA | Reutilizar `order_capture_ai_service.py` y `global_search_service.py` según su alcance real, sin asumirlos como agente general. |
 | Construir una base segura | Orquestador con contratos estructurados, permisos, contexto, confirmaciones, idempotencia, transacciones y auditoría. |
@@ -124,7 +124,7 @@ La visión se alcanza por fases chicas, verificables y compatibles con LOOP FEMA
 
 | Fase | Foco | Resultado |
 |---|---|---|
-| 0 | Visión y auditoría | Documentación estratégica, inventario real, arquitectura, seguridad, UX y roadmap propuestos para aprobación del dueño. |
+| 0 | Visión y auditoría | Visión aprobada; inventario real, arquitectura, seguridad, UX y roadmap documentados como base de trabajo. |
 | 1 | Infraestructura y seguridad | Proveedor de IA, catálogo de capacidades, contexto, permisos, auditoría, confirmaciones e idempotencia. |
 | 2 | Centro de operaciones | Pantalla principal, conversaciones, resultados estructurados, contexto de pantallas y ayuda. |
 | 3 | Consultas operativas | Clientes, productos, choferes, órdenes, remitos, stock y cuenta corriente. |
@@ -151,7 +151,7 @@ Reglas de evolución:
 - No construir atajos que salteen servicios, permisos o auditoría "porque es más rápido".
 - No exponer al agente operaciones cuyo circuito de negocio subyacente no esté completo y validado (por ejemplo, capacidades financieras antes de que tesorería esté cerrada).
 - Documentar la decisión cuando cambie arquitectura, dependencias, persistencia, integraciones o despliegue.
-- Mantener este documento como referencia obligatoria una vez aprobado por el dueño: si una propuesta se aparta de la visión, se justifica explícitamente y se aprueba antes de avanzar.
+- Mantener este documento como referencia obligatoria: si una propuesta se aparta de la visión, se justifica explícitamente y se aprueba antes de avanzar.
 
 ---
 
