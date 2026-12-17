@@ -4,6 +4,16 @@ Sistema de gestion operativa local para FEMAG, fabrica de fecula de mandioca en 
 
 El proyecto apunta a ordenar la operatoria administrativa y de despacho con una aplicacion de escritorio usada en red interna, conectada a una base de datos MySQL alojada en el servidor de la fabrica.
 
+## Vision Agentic First
+
+FEMAG Desktop esta en proceso de transformarse en una plataforma **nativamente agentica**: cada usuario podra realizar su jornada laboral desde un unico espacio de trabajo inteligente, expresando que necesita en lenguaje natural, voz, documentos o imagenes, sin dejar de usar las pantallas tradicionales ni perder reglas de negocio, permisos, auditoria y continuidad operativa.
+
+- Documento de referencia obligatorio: [`VISION.md`](VISION.md).
+- Regla de trabajo y Definition of Done: [`AGENTS.md`](AGENTS.md).
+- Auditoria funcional, arquitectura, seguridad, UX y roadmap: [`docs/architecture/`](docs/architecture/README.md).
+
+El objetivo es que el agente sea una interfaz sobre los mismos casos de uso y servicios que PyQt5, nunca un segundo motor de reglas ni un ejecutor de SQL libre. La infraestructura agentica se implementa por fases chicas y verificables (tracking [#1074](https://github.com/oscarvogel/femag_desktop/issues/1074)); a la fecha de esta documentacion la aplicacion tradicional sigue siendo el unico camino operativo completo y la IA existente se limita a la captura asistida de lotes/fechas descrita mas abajo.
+
 ## Alcance inicial
 
 La fase 1 cubre:
