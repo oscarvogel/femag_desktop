@@ -126,6 +126,17 @@ AUTO_SYNC_TIMEOUT_MS = 20000
 #: Intervalo minimo entre sincronizaciones automaticas exitosas al abrir (#1065).
 AUTO_SYNC_MIN_INTERVAL_S = 300
 
+#: Aviso cuando la espera de la sincronizacion automatica vence (#1070).
+AUTO_SYNC_TIMEOUT_MESSAGE = (
+    "femagfab está tardando; la sincronización sigue en segundo plano y la "
+    "pantalla se actualiza cuando termine."
+)
+
+#: Aviso cuando ya hay una sincronizacion en curso (#1070).
+AUTO_SYNC_IN_PROGRESS_MESSAGE = (
+    "Ya hay una sincronización con femagfab en curso; espere a que termine."
+)
+
 #: Los workers viven hasta que terminan: si se libera el QRunnable antes de
 #: que Qt entregue la senal, la pantalla no recibe el resultado.
 _ACTIVE_SYNC_WORKERS: list["_SupplierSyncWorker"] = []
@@ -134,6 +145,16 @@ _ACTIVE_SYNC_WORKERS: list["_SupplierSyncWorker"] = []
 def _monotonic_now() -> float:
     """Reloj monotono reemplazable con monkeypatch en tests."""
     return time.monotonic()
+
+
+def _widget_is_deleted(widget) -> bool:
+    """True cuando Qt ya destruyo el widget (la senal llego tarde)."""
+    try:
+        from PyQt5 import sip
+
+        return bool(sip.isdeleted(widget))
+    except Exception:  # noqa: BLE001 - sin sip disponible se sigue normal
+        return False
 
 
 def _close_worker_database_connection() -> None:
@@ -313,6 +334,7 @@ class SupplierLedgerPage(QWidget):
         self._auto_sync_token: int | None = None
         self._auto_sync_worker: _SupplierSyncWorker | None = None
         self._auto_sync_timer: QTimer | None = None
+        self._auto_sync_timed_out = False
         self._last_sync_result: SupplierSyncResult | None = None
         self._legacy_changes: list[LegacyDocumentChange] = []
         self._last_auto_sync_success_at: float | None = None
@@ -1293,6 +1315,7 @@ class SupplierLedgerPage(QWidget):
         self._auto_sync_sequence += 1
         token = self._auto_sync_sequence
         self._auto_sync_token = token
+        self._auto_sync_timed_out = False
         worker = _SupplierSyncWorker(service, self.user)
         self._auto_sync_worker = worker
         _ACTIVE_SYNC_WORKERS.append(worker)
@@ -1326,18 +1349,26 @@ class SupplierLedgerPage(QWidget):
 
     def _on_auto_sync_succeeded(self, token, result, worker) -> None:
         self._release_sync_worker(worker)
+        if _widget_is_deleted(self):
+            return
         if token != self._auto_sync_token:
             return
         self._auto_sync_token = None
         self._finish_auto_sync_ui()
+        if self._auto_sync_timed_out:
+            self._auto_sync_timed_out = False
+            self.sync_feedback.clear_message()
         self._last_auto_sync_success_at = _monotonic_now()
         self._apply_sync_result(result)
 
     def _on_auto_sync_failed(self, token, message, worker) -> None:
         self._release_sync_worker(worker)
+        if _widget_is_deleted(self):
+            return
         if token != self._auto_sync_token:
             return
         self._auto_sync_token = None
+        self._auto_sync_timed_out = False
         self._finish_auto_sync_ui()
         self.sync_feedback.show_warning(
             f"No se pudo sincronizar con femagfab: {message}. La pantalla quedó "
@@ -1345,14 +1376,15 @@ class SupplierLedgerPage(QWidget):
         )
 
     def _on_auto_sync_timeout(self, token) -> None:
+        if _widget_is_deleted(self):
+            return
         if token != self._auto_sync_token:
             return
-        self._auto_sync_token = None
+        # El worker sigue vivo y el token sigue vigente: el resultado que
+        # llegue tarde se aplica igual (#1070).
+        self._auto_sync_timed_out = True
         self._finish_auto_sync_ui()
-        self.sync_feedback.show_warning(
-            "femagfab no respondió a tiempo. La pantalla quedó abierta sin "
-            "sincronizar; puede reintentar con «Importar desde femagfab»."
-        )
+        self.sync_feedback.show_warning(AUTO_SYNC_TIMEOUT_MESSAGE)
 
     def _apply_sync_result(self, result) -> None:
         self._last_sync_result = result
@@ -1421,6 +1453,9 @@ class SupplierLedgerPage(QWidget):
             QMessageBox.warning(
                 self, "Importar desde femagfab", "No tiene permiso para importar productores."
             )
+            return None
+        if self._auto_sync_worker is not None:
+            self.sync_feedback.show_warning(AUTO_SYNC_IN_PROGRESS_MESSAGE)
             return None
         if not self._confirm_import():
             return None

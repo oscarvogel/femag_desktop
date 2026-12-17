@@ -225,11 +225,46 @@ class SupplierDocumentImportService:
             tickets = self.source.fetch_supplier_tickets()
         if notes is None:
             notes = self.source.fetch_supplier_promissory_notes()
+        # Precarga unica: evita una consulta por fila al importar (#1070).
+        existing_keys = {
+            key
+            for (key,) in SupplierDocument.select(
+                SupplierDocument.source_key
+            ).tuples()
+        }
+        native_note_codes = {
+            code
+            for (code,) in SupplierDocument.select(SupplierDocument.source_code)
+            .where(
+                SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE,
+                SupplierDocument.source_instance
+                == SupplierDocument.SOURCE_INSTANCE_NATIVE,
+            )
+            .tuples()
+        }
+        suppliers_by_legacy_key = {
+            source_key: supplier_id
+            for source_key, supplier_id in SupplierLegacyCode.select(
+                SupplierLegacyCode.source_key, SupplierLegacyCode.supplier
+            ).tuples()
+        }
         inferred_dates = self._infer_dates(tickets)
         for ticket in tickets:
-            self._import_ticket(ticket, inferred_dates, report)
+            self._import_ticket(
+                ticket,
+                inferred_dates,
+                report,
+                existing_keys=existing_keys,
+                suppliers_by_legacy_key=suppliers_by_legacy_key,
+            )
         for note in notes:
-            self._import_note(note, report)
+            self._import_note(
+                note,
+                report,
+                existing_keys=existing_keys,
+                native_note_codes=native_note_codes,
+                suppliers_by_legacy_key=suppliers_by_legacy_key,
+            )
         return report
 
     def reconcile_legacy_changes(
@@ -483,8 +518,14 @@ class SupplierDocumentImportService:
 
     # -- escritura -------------------------------------------------------
 
-    def _supplier_for(self, supplier_code: str):
+    def _supplier_for(
+        self,
+        supplier_code: str,
+        suppliers_by_legacy_key: dict[str, int] | None = None,
+    ):
         source_key = self.source.supplier_source_key(supplier_code)
+        if suppliers_by_legacy_key is not None:
+            return suppliers_by_legacy_key.get(source_key)
         ficha = SupplierLegacyCode.get_or_none(
             SupplierLegacyCode.source_key == source_key
         )
@@ -495,9 +536,21 @@ class SupplierDocumentImportService:
         ticket: LegacySupplierTicket,
         inferred_dates: dict[str, tuple[date, date, date | None]],
         report: SupplierDocumentImportReport,
+        *,
+        existing_keys: set[str] | None = None,
+        suppliers_by_legacy_key: dict[str, int] | None = None,
     ) -> None:
         source_key = self.source.document_source_key("movi", ticket.comp)
-        if SupplierDocument.get_or_none(SupplierDocument.source_key == source_key):
+        if existing_keys is not None:
+            already_imported = source_key in existing_keys
+        else:
+            already_imported = (
+                SupplierDocument.get_or_none(
+                    SupplierDocument.source_key == source_key
+                )
+                is not None
+            )
+        if already_imported:
             report.already_imported += 1
             return
 
@@ -522,7 +575,9 @@ class SupplierDocumentImportService:
             )
             return
 
-        supplier = self._supplier_for(ticket.supplier_code)
+        supplier = self._supplier_for(
+            ticket.supplier_code, suppliers_by_legacy_key
+        )
         if supplier is None:
             self._exclude(
                 report,
@@ -599,6 +654,8 @@ class SupplierDocumentImportService:
             balance_corrected=corrected,
             source_hash=ticket.source_hash,
         )
+        if existing_keys is not None:
+            existing_keys.add(source_key)
         report.imported_tickets += 1
         report.imported_amount += amount
         report.imported_balance += balance
@@ -607,21 +664,41 @@ class SupplierDocumentImportService:
         self,
         note: LegacySupplierPromissoryNote,
         report: SupplierDocumentImportReport,
+        *,
+        existing_keys: set[str] | None = None,
+        native_note_codes: set[str] | None = None,
+        suppliers_by_legacy_key: dict[str, int] | None = None,
     ) -> None:
         source_key = self.source.document_source_key("documentos", note.code)
-        if SupplierDocument.get_or_none(SupplierDocument.source_key == source_key):
+        if existing_keys is not None:
+            already_imported = source_key in existing_keys
+        else:
+            already_imported = (
+                SupplierDocument.get_or_none(
+                    SupplierDocument.source_key == source_key
+                )
+                is not None
+            )
+        if already_imported:
             report.already_imported += 1
             return
 
         # Un pagaré con el mismo numero emitido en FEMAG Desktop (#1004) manda:
         # el del legacy no se importa, para que no queden dos pagarés con el
         # mismo numero y el mismo importe.
-        nativo = SupplierDocument.get_or_none(
-            SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE,
-            SupplierDocument.source_code == note.code,
-            SupplierDocument.source_instance == SupplierDocument.SOURCE_INSTANCE_NATIVE,
-        )
-        if nativo is not None:
+        if native_note_codes is not None:
+            nativo = note.code in native_note_codes
+        else:
+            nativo = (
+                SupplierDocument.get_or_none(
+                    SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE,
+                    SupplierDocument.source_code == note.code,
+                    SupplierDocument.source_instance
+                    == SupplierDocument.SOURCE_INSTANCE_NATIVE,
+                )
+                is not None
+            )
+        if nativo:
             self._exclude(
                 report,
                 kind=SupplierDocument.KIND_PROMISSORY_NOTE,
@@ -657,7 +734,9 @@ class SupplierDocumentImportService:
             )
             return
 
-        supplier = self._supplier_for(note.supplier_code)
+        supplier = self._supplier_for(
+            note.supplier_code, suppliers_by_legacy_key
+        )
         if supplier is None:
             self._exclude(
                 report,
@@ -686,6 +765,8 @@ class SupplierDocumentImportService:
             description=note.concept or None,
             source_hash=note.source_hash,
         )
+        if existing_keys is not None:
+            existing_keys.add(source_key)
         report.imported_notes += 1
         report.imported_amount += note.amount
         report.imported_balance += note.balance
