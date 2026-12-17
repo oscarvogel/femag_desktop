@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from app.models.security import User
+from app.models.suppliers import SupplierDocument
 from app.services.audit_service import AuditService
 from app.services.permission_service import PermissionService
 from app.services.supplier_document_import_service import (
@@ -64,6 +65,14 @@ class SupplierSyncResult:
     def has_legacy_changes(self) -> bool:
         return bool(self.legacy_changes)
 
+    @property
+    def legacy_adjustments(self) -> list[LegacyDocumentChange]:
+        return [change for change in self.legacy_changes if change.is_adjusted]
+
+    @property
+    def legacy_conflicts(self) -> list[LegacyDocumentChange]:
+        return [change for change in self.legacy_changes if change.is_conflict]
+
     def summary_lines(self) -> list[str]:
         suppliers = self.suppliers
         documents = self.documents
@@ -76,7 +85,8 @@ class SupplierSyncResult:
             f"Excluidos por falta de datos: {documents.excluded_count} por "
             f"$ {_money(documents.excluded_amount)}.",
             f"Saldos iniciales abiertos en el libro: {self.openings_created}.",
-            f"Cambios en el legacy después del import: {len(self.legacy_changes)}.",
+            f"Cambios en el legacy: {len(self.legacy_adjustments)} ajustados, "
+            f"{len(self.legacy_conflicts)} con conflicto.",
         ]
 
 
@@ -98,12 +108,25 @@ class FemagFabSupplierSyncService:
             )
         try:
             suppliers = SupplierImportService(source=self.source).import_suppliers()
-            document_service = SupplierDocumentImportService(source=self.source)
+            document_service = SupplierDocumentImportService(
+                source=self.source, audit_service=self.audit_service
+            )
+            existing_document_ids = {
+                document_id
+                for (document_id,) in SupplierDocument.select(
+                    SupplierDocument.id
+                ).tuples()
+            }
             tickets = self.source.fetch_supplier_tickets()
             notes = self.source.fetch_supplier_promissory_notes()
             documents = document_service.import_documents(tickets=tickets, notes=notes)
-            changes = document_service.detect_legacy_changes(
-                tickets=tickets, notes=notes
+            # Solo se concilian los documentos que ya existian antes de esta
+            # corrida: los recien importados abren su saldo tal cual el legacy.
+            changes = document_service.reconcile_legacy_changes(
+                user=user,
+                tickets=tickets,
+                notes=notes,
+                only_document_ids=existing_document_ids,
             )
         except PermissionError:
             raise
@@ -131,7 +154,8 @@ class FemagFabSupplierSyncService:
                 "excluded": documents.excluded_count,
                 "excluded_amount": str(documents.excluded_amount),
                 "openings_created": openings,
-                "legacy_changes": len(result.legacy_changes),
+                "legacy_adjustments": len(result.legacy_adjustments),
+                "legacy_conflicts": len(result.legacy_conflicts),
             },
             observation="Importación de productores y documentos desde femagfab.",
         )

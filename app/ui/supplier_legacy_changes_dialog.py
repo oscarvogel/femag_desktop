@@ -1,8 +1,9 @@
-"""Dialogo de solo lectura de cambios de saldo en el legacy (#1065).
+"""Dialogo de cambios de saldo detectados en el legacy (#1065).
 
 Muestra los documentos importados cuyo SALDO en femagfab cambio despues del
-import. Es una alarma informativa: desde el corte, en el legacy no se paga, no
-se cancela y no se emiten pagares. No modifica ningun dato de FEMAG.
+import: los que se ajustaron automaticamente con un movimiento de libro y los
+que quedaron en conflicto para revision con Administracion. Es solo de
+lectura: no modifica ningun dato de FEMAG.
 """
 
 from __future__ import annotations
@@ -38,9 +39,10 @@ class SupplierLegacyChangesDialog(QDialog):
         "Tipo",
         "Número",
         "Fecha",
-        "Saldo al importar",
+        "Saldo anterior en FEMAG",
         "Saldo actual en legacy",
         "Diferencia",
+        "Estado",
     )
 
     # Entra en una pantalla de 1366x768 y deja lugar al nombre del productor.
@@ -52,17 +54,17 @@ class SupplierLegacyChangesDialog(QDialog):
     def __init__(self, changes: list[LegacyDocumentChange], parent=None):
         super().__init__(parent)
         self.setObjectName("supplierLegacyChangesDialog")
-        self.setWindowTitle("Cambios en el legacy después del import")
+        self.setWindowTitle("Cambios de saldo en el legacy")
         self.resize(self.DEFAULT_WIDTH, self.DEFAULT_HEIGHT)
         self._changes = list(changes)
 
         layout = QVBoxLayout(self)
         intro = QLabel(
             "Estos documentos se importaron de femagfab con un saldo y ahora "
-            "figuran con otro en el legacy. Desde el corte, en el legacy no se "
-            "paga, no se cancela y no se emiten pagarés: la diferencia se "
-            "corrige con Administración. Esta ventana es solo informativa y no "
-            "modifica datos de FEMAG."
+            "figuran con otro en el legacy. Los ajustes se aplicaron "
+            "automáticamente con un movimiento de libro por la diferencia. "
+            "Los conflictos no se tocaron y se revisan con Administración. "
+            "Esta ventana es solo informativa y no modifica datos de FEMAG."
         )
         intro.setObjectName("supplierLegacyChangesIntro")
         intro.setWordWrap(True)
@@ -99,7 +101,7 @@ class SupplierLegacyChangesDialog(QDialog):
             table.setItem(row, 2, QTableWidgetItem(change.code))
             table.setItem(row, 3, QTableWidgetItem(_date_text(change.issued_at)))
             for column, value in (
-                (4, change.balance_at_import),
+                (4, change.previous_balance),
                 (5, change.current_balance),
                 (6, change.difference),
             ):
@@ -108,20 +110,34 @@ class SupplierLegacyChangesDialog(QDialog):
                 if change.detail:
                     item.setToolTip(change.detail)
                 table.setItem(row, column, item)
+            status_item = QTableWidgetItem(change.status_label)
+            if change.detail:
+                status_item.setToolTip(change.detail)
+            table.setItem(row, 7, status_item)
 
     def _fit_columns(self) -> None:
-        """Cada columna toma el ancho de su encabezado y contenido; Productor, el resto.
+        """Cada columna toma el ancho de su encabezado y contenido.
 
         Los anchos los calcula Qt al mostrar el dialogo, con la hoja de estilos
         de la aplicacion ya aplicada (encabezados en negrita y con padding).
-        Calcularlos a mano en ``__init__`` medía con la fuente sin estilo y
-        dejaba los encabezados cortados. Si no entra todo, aparece el scroll
-        horizontal en lugar de recortar textos.
+        Productor queda con un ancho fijo suficiente para su encabezado y su
+        contenido; el nombre completo siempre queda en el tooltip. El resto se
+        ajusta a su encabezado y contenido, y si no entra todo aparece el
+        scroll horizontal en lugar de recortar textos.
         """
         table = self.changes_table
         header = table.horizontalHeader()
         header.setMinimumSectionSize(self.MIN_SECTION_WIDTH)
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.Interactive)
+        producer_width = max(
+            220,
+            header.fontMetrics().horizontalAdvance(self.HEADERS[0]) + 32,
+        )
+        table.setColumnWidth(0, producer_width)
         for column in range(1, len(self.HEADERS)):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fit_columns()

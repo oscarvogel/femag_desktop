@@ -1,7 +1,9 @@
-"""Tests del issue #1065: sincronizacion con femagfab y alarma de cambios legacy.
+"""Tests del issue #1065: sincronizacion con femagfab y ajuste por cambios legacy.
 
-La deteccion es de solo lectura: avisa si un documento importado cambio de
-saldo en el legacy despues del import, sin escribir nada en FEMAG.
+Al reimportar, si el saldo de un documento importado cambio en el legacy, el
+servicio actualiza el saldo en FEMAG y asienta un movimiento de libro por la
+diferencia. Si el documento ya tiene consumo en FEMAG o el saldo legacy queda
+fuera de rango, no toca nada y lo informa como conflicto.
 """
 
 import os
@@ -47,8 +49,10 @@ class _FakeSource:
         self.tickets = list(tickets or [])
         self.notes = list(notes or [])
         self.fail = fail
+        self.fetch_calls: list[str] = []
 
     def fetch_suppliers(self):
+        self.fetch_calls.append("suppliers")
         if self.fail:
             raise ConnectionError("Can't connect to MySQL server")
         return [
@@ -57,11 +61,13 @@ class _FakeSource:
         ]
 
     def fetch_supplier_tickets(self):
+        self.fetch_calls.append("tickets")
         if self.fail:
             raise ConnectionError("Can't connect to MySQL server")
         return list(self.tickets)
 
     def fetch_supplier_promissory_notes(self):
+        self.fetch_calls.append("notes")
         if self.fail:
             raise ConnectionError("Can't connect to MySQL server")
         return list(self.notes)
@@ -136,67 +142,377 @@ def _replace_note_balance(source, code, balance):
     ]
 
 
-def test_detecta_cambios_de_saldo_sin_modificar_femag(admin):
-    from app.models.suppliers import SupplierAccountMovement, SupplierDocument
+def _document(code):
+    from app.models.suppliers import SupplierDocument
+
+    return SupplierDocument.get(SupplierDocument.source_code == code)
+
+
+# ------------------------------------------------- detectar y ajustar saldos
+def test_ticket_a_saldo_cero_ajusta_movimiento_libro_posicion_y_auditoria(admin):
+    from app.models.audit import AuditLog
+    from app.models.suppliers import (
+        SupplierAccountMovement,
+        SupplierPayment,
+    )
+    from app.models.treasury import CashMovement
+    from app.services.supplier_ledger_service import (
+        AUDIT_MODULE,
+        SupplierLedgerService,
+    )
+    from app.services.supplier_position_service import (
+        SupplierPositionFilters,
+        SupplierPositionService,
+    )
+
+    source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
+    _sync(source, admin)
+    document = _document("000000044143")
+    assert document.balance == Decimal("100000.00")
+    antes = SupplierPositionService().position(
+        SupplierPositionFilters(only_with_balance=False)
+    )
+    assert antes.payable == Decimal("100000.00")
+    assert SupplierAccountMovement.select().count() == 1
+
+    _replace_ticket_balance(source, "000000044143", 0)
+    result = _sync(source, admin)
+
+    assert len(result.legacy_adjustments) == 1
+    assert result.legacy_conflicts == []
+    cambio = result.legacy_adjustments[0]
+    assert cambio.status == LegacyDocumentChange.STATUS_ADJUSTED
+    assert cambio.code == "000000044143"
+    assert cambio.previous_balance == Decimal("100000.00")
+    assert cambio.current_balance == Decimal("0.00")
+    assert cambio.difference == Decimal("-100000.00")
+    assert cambio.status_label == "Ajustado"
+
+    document = _document("000000044143")
+    assert document.balance == Decimal("0.00")
+    assert SupplierLedgerService.document_pending(document) == Decimal("0.00")
+    movimientos = list(
+        SupplierAccountMovement.select().where(
+            SupplierAccountMovement.movement_type
+            == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT
+        )
+    )
+    assert len(movimientos) == 1
+    movimiento = movimientos[0]
+    assert movimiento.amount == Decimal("-100000.00")
+    assert movimiento.source_ref == (
+        f"SupplierDocument:{document.id}:legacy_adjustment:1"
+    )
+    assert movimiento.created_by == admin.username
+    assert movimiento.currency == "ARS"
+    assert movimiento.movement_date == date.today()
+    assert "Ajuste por cambio en legacy" in movimiento.description
+    assert "Ticket de materia prima" in movimiento.description
+    assert "100000.00" in movimiento.observations
+    assert "0.00" in movimiento.observations
+    assert movimiento.payment_id is None
+    assert SupplierLedgerService.balance(document.supplier) == Decimal("0.00")
+
+    despues = SupplierPositionService().position(
+        SupplierPositionFilters(only_with_balance=False)
+    )
+    assert despues.payable == Decimal("0.00")
+    assert antes.payable - despues.payable == Decimal("100000.00")
+
+    auditorias = list(
+        AuditLog.select().where(AuditLog.action == "ajustar_saldo_legacy")
+    )
+    assert len(auditorias) == 1
+    auditoria = auditorias[0]
+    assert auditoria.user == admin.username
+    assert auditoria.module == AUDIT_MODULE
+    assert auditoria.record_ref == f"SupplierDocument:{document.id}"
+    assert auditoria.new_value["document_code"] == "000000044143"
+    assert auditoria.new_value["document_kind"] == "raw_material_ticket"
+    assert auditoria.new_value["previous_balance"] == "100000.00"
+    assert auditoria.new_value["new_balance"] == "0.00"
+    assert auditoria.new_value["difference"] == "-100000.00"
+
+    importacion = (
+        AuditLog.select()
+        .where(AuditLog.action == "importar_femagfab")
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    assert importacion.new_value["legacy_adjustments"] == 1
+    assert importacion.new_value["legacy_conflicts"] == 0
+
+    lineas = result.summary_lines()
+    assert "Cambios en el legacy: 1 ajustados, 0 con conflicto." in lineas
+    assert all("Cambios en el legacy después del import" not in linea for linea in lineas)
+    assert CashMovement.select().count() == 0
+    assert SupplierPayment.select().count() == 0
+
+
+def test_ticket_y_pagare_parciales_actualizan_saldo_con_signo_correcto(admin):
+    from app.models.suppliers import SupplierAccountMovement
+    from app.services.supplier_ledger_service import SupplierLedgerService
+    from app.services.supplier_position_service import (
+        SupplierPositionFilters,
+        SupplierPositionService,
+    )
+
+    source = _FakeSource(
+        tickets=[_ticket(comp="000000044143", kg="1000", price="100000")],
+        notes=[_note(code="0616", amount="80000", balance="50000")],
+    )
+    _sync(source, admin)
+    ticket = _document("000000044143")
+    nota = _document("0616")
+
+    # Baja el ticket y se paga todo el pagare en el legacy.
+    _replace_ticket_balance(source, "000000044143", 40000)
+    _replace_note_balance(source, "0616", 0)
+    result = _sync(source, admin)
+    por_codigo = {cambio.code: cambio for cambio in result.legacy_adjustments}
+    assert set(por_codigo) == {"000000044143", "0616"}
+    assert por_codigo["000000044143"].difference == Decimal("-60000.00")
+    assert por_codigo["0616"].difference == Decimal("-50000.00")
+
+    ticket = _document("000000044143")
+    nota = _document("0616")
+    assert ticket.balance == Decimal("40000.00")
+    assert nota.balance == Decimal("0.00")
+    movimientos = {
+        movimiento.document_id: movimiento
+        for movimiento in SupplierAccountMovement.select().where(
+            SupplierAccountMovement.movement_type
+            == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT
+        )
+    }
+    assert movimientos[ticket.id].amount == Decimal("-60000.00")
+    assert movimientos[nota.id].amount == Decimal("50000.00")
+
+    posicion = SupplierPositionService().position(
+        SupplierPositionFilters(only_with_balance=False)
+    )
+    assert posicion.payable == Decimal("40000.00")
+    assert posicion.receivable == Decimal("0.00")
+    assert SupplierLedgerService.balance(ticket.supplier) == posicion.net == Decimal(
+        "40000.00"
+    )
+
+    # Ahora sube el ticket y el pagare vuelve a tener saldo parcial.
+    _replace_ticket_balance(source, "000000044143", 90000)
+    _replace_note_balance(source, "0616", 70000)
+    result = _sync(source, admin)
+    por_codigo = {cambio.code: cambio for cambio in result.legacy_adjustments}
+    assert por_codigo["000000044143"].difference == Decimal("50000.00")
+    assert por_codigo["0616"].difference == Decimal("70000.00")
+
+    ticket = _document("000000044143")
+    nota = _document("0616")
+    assert ticket.balance == Decimal("90000.00")
+    assert nota.balance == Decimal("70000.00")
+    movimientos = list(
+        SupplierAccountMovement.select()
+        .where(
+            SupplierAccountMovement.movement_type
+            == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT
+        )
+        .order_by(SupplierAccountMovement.id)
+    )
+    ultimos = {}
+    for movimiento in movimientos:
+        ultimos[movimiento.document_id] = movimiento
+    assert ultimos[ticket.id].amount == Decimal("50000.00")
+    assert ultimos[ticket.id].source_ref.endswith(":legacy_adjustment:2")
+    assert ultimos[nota.id].amount == Decimal("-70000.00")
+    assert ultimos[nota.id].source_ref.endswith(":legacy_adjustment:2")
+
+    posicion = SupplierPositionService().position(
+        SupplierPositionFilters(only_with_balance=False)
+    )
+    assert posicion.payable == Decimal("90000.00")
+    assert posicion.receivable == Decimal("70000.00")
+    assert SupplierLedgerService.balance(ticket.supplier) == posicion.net == Decimal(
+        "20000.00"
+    )
+
+
+def test_ticket_balance_corrected_no_ajusta_hasta_cambiar_y_luego_es_idempotente(admin):
+    from app.models.suppliers import SupplierAccountMovement
+
+    source = _FakeSource(
+        tickets=[
+            # SALDO = PRECIO: vicio conocido, al importar el saldo es el recalculado.
+            _ticket(comp="000000044147", kg="1500", price="100000", balance="100000")
+        ]
+    )
+    _sync(source, admin)
+    document = _document("000000044147")
+    assert document.balance == Decimal("150000.00")
+    assert document.balance_corrected is True
+
+    # Si el legacy sigue con el precio en el SALDO, no hubo cambio.
+    assert _sync(source, admin).legacy_changes == []
+    document = _document("000000044147")
+    assert document.balance == Decimal("150000.00")
+    assert document.balance_corrected is True
+    assert SupplierAccountMovement.select().count() == 1
+
+    _replace_ticket_balance(source, "000000044147", 0)
+    result = _sync(source, admin)
+    assert len(result.legacy_adjustments) == 1
+    assert result.legacy_adjustments[0].difference == Decimal("-150000.00")
+    document = _document("000000044147")
+    assert document.balance == Decimal("0.00")
+    assert document.balance_corrected is False
+    movimiento = SupplierAccountMovement.get(
+        SupplierAccountMovement.movement_type
+        == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT
+    )
+    assert movimiento.amount == Decimal("-150000.00")
+    assert SupplierAccountMovement.select().count() == 2
+
+    # Otra sincronizacion con el mismo legacy no repite nada.
+    assert _sync(source, admin).legacy_changes == []
+    assert SupplierAccountMovement.select().count() == 2
+
+
+def _register_payment(supplier, document, amount, username):
+    from app.models.suppliers import SupplierPayment
+    from app.services.supplier_ledger_service import (
+        AllocationRequest,
+        SupplierLedgerService,
+    )
+
+    return SupplierLedgerService(username).register_payment(
+        supplier=supplier,
+        amount=Decimal(str(amount)),
+        method=SupplierPayment.METHOD_CASH,
+        allocations=[
+            AllocationRequest(document=document, amount=Decimal(str(amount)))
+        ],
+    )
+
+
+def test_conflicto_por_pago_activo_en_femag_no_toca_saldo_ni_crea_movimiento(admin):
+    from app.models.suppliers import SupplierAccountMovement
+    from app.models.treasury import CashMovement
+
+    source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
+    _sync(source, admin)
+    document = _document("000000044143")
+    _register_payment(document.supplier, document, "30000", admin.username)
+    movimientos_antes = SupplierAccountMovement.select().count()
+    caja_antes = CashMovement.select().count()
+
+    _replace_ticket_balance(source, "000000044143", 0)
+    result = _sync(source, admin)
+
+    assert result.legacy_adjustments == []
+    assert len(result.legacy_conflicts) == 1
+    conflicto = result.legacy_conflicts[0]
+    assert conflicto.code == "000000044143"
+    assert conflicto.status == LegacyDocumentChange.STATUS_CONFLICT
+    assert "pagos" in conflicto.reason
+    assert "doble pago" in conflicto.reason
+    assert conflicto.status_label.startswith("Conflicto:")
+    document = _document("000000044143")
+    assert document.balance == Decimal("100000.00")
+    assert SupplierAccountMovement.select().count() == movimientos_antes
+    assert CashMovement.select().count() == caja_antes == 0
+    assert "Cambios en el legacy: 0 ajustados, 1 con conflicto." in result.summary_lines()
+
+
+def test_conflicto_por_compensacion_activa_no_toca_saldo_ni_crea_movimiento(admin):
+    from app.models.suppliers import SupplierAccountMovement, SupplierCompensation
+
+    source = _FakeSource(
+        tickets=[_ticket(comp="000000044143", kg="1000", price="100000")],
+        notes=[_note(code="0616", amount="80000", balance="50000")],
+    )
+    _sync(source, admin)
+    ticket = _document("000000044143")
+    nota = _document("0616")
+    SupplierCompensation.create(
+        supplier=ticket.supplier,
+        promissory_note=nota,
+        ticket=ticket,
+        amount=Decimal("10000"),
+        compensation_date=date.today(),
+        created_by=admin.username,
+    )
+    movimientos_antes = SupplierAccountMovement.select().count()
+
+    _replace_ticket_balance(source, "000000044143", 0)
+    result = _sync(source, admin)
+
+    assert result.legacy_adjustments == []
+    assert len(result.legacy_conflicts) == 1
+    assert "compensaciones" in result.legacy_conflicts[0].reason
+    ticket = _document("000000044143")
+    assert ticket.balance == Decimal("100000.00")
+    assert SupplierAccountMovement.select().count() == movimientos_antes
+
+
+def test_conflicto_por_retencion_activa_no_toca_saldo_ni_crea_movimiento(admin):
+    from app.models.suppliers import SupplierAccountMovement, SupplierDiscount
+
+    source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
+    _sync(source, admin)
+    ticket = _document("000000044143")
+    SupplierDiscount.create(
+        supplier=ticket.supplier,
+        ticket=ticket,
+        amount=Decimal("10000"),
+        currency="ARS",
+        discount_date=date.today(),
+        reason="Prueba",
+        created_by=admin.username,
+    )
+    movimientos_antes = SupplierAccountMovement.select().count()
+
+    _replace_ticket_balance(source, "000000044143", 0)
+    result = _sync(source, admin)
+
+    assert result.legacy_adjustments == []
+    assert len(result.legacy_conflicts) == 1
+    assert "retenciones" in result.legacy_conflicts[0].reason
+    ticket = _document("000000044143")
+    assert ticket.balance == Decimal("100000.00")
+    assert SupplierAccountMovement.select().count() == movimientos_antes
+
+
+def test_conflicto_por_saldo_fuera_de_rango_no_modifica_nada(admin):
+    from app.models.suppliers import SupplierAccountMovement
 
     source = _FakeSource(
         tickets=[
             _ticket(comp="000000044143", kg="1000", price="100000"),
-            _ticket(comp="000000044144", kg="1000", price="100000"),
-            _ticket(comp="000000044145", kg="1000", price="100000"),
-            _ticket(comp="000000044146", kg="1000", price="100000"),
-            # SALDO = PRECIO: vicio conocido, al importarse se corrige el saldo.
+            # Corregido al importar; si cambia a un valor mayor al importe, es
+            # conflicto fuera de rango (el precio por tonelada ya no aplica).
             _ticket(comp="000000044147", kg="1500", price="100000", balance="100000"),
         ],
-        notes=[
-            _note(code="0616", amount="80000", balance="50000"),
-            _note(code="0617", amount="80000", balance="50000"),
-            _note(code="0618", amount="80000", balance="50000"),
-        ],
+        notes=[_note(code="0616", amount="80000", balance="50000")],
     )
     _sync(source, admin)
-    corregido = SupplierDocument.get(
-        SupplierDocument.source_code == "000000044147"
-    )
-    assert corregido.balance_corrected is True
-
-    # Cambios posteriores al import: a 0, baja y sube. Los demas no cambian,
-    # incluido el ticket corregido que sigue con SALDO = precio.
-    _replace_ticket_balance(source, "000000044143", 0)
-    _replace_ticket_balance(source, "000000044144", 40000)
-    _replace_ticket_balance(source, "000000044145", 120000)
-    _replace_note_balance(source, "0616", 0)
-    _replace_note_balance(source, "0618", 70000)
     movimientos_antes = SupplierAccountMovement.select().count()
 
+    _replace_ticket_balance(source, "000000044143", "-5000")
+    _replace_ticket_balance(source, "000000044147", "200000")
+    _replace_note_balance(source, "0616", "90000")
     result = _sync(source, admin)
 
-    cambios = {item.code: item for item in result.legacy_changes}
-    assert set(cambios) == {
-        "000000044143",
-        "000000044144",
-        "000000044145",
-        "0616",
-        "0618",
-    }
-    assert cambios["000000044143"].balance_at_import == Decimal("100000.00")
-    assert cambios["000000044143"].current_balance == Decimal("0.00")
-    assert cambios["000000044143"].difference == Decimal("-100000.00")
-    assert cambios["000000044144"].difference == Decimal("-60000.00")
-    assert cambios["000000044145"].difference == Decimal("20000.00")
-    assert cambios["0616"].difference == Decimal("-50000.00")
-    assert cambios["0618"].difference == Decimal("20000.00")
-    assert "000000044146" not in cambios
-    assert "0617" not in cambios
-    assert "000000044147" not in cambios
-    assert "Cambios en el legacy después del import: 5." in "\n".join(
-        result.summary_lines()
-    )
+    assert result.legacy_adjustments == []
+    assert len(result.legacy_conflicts) == 3
+    for conflicto in result.legacy_conflicts:
+        assert "fuera de rango" in conflicto.reason
+    assert _document("000000044143").balance == Decimal("100000.00")
+    assert _document("000000044147").balance == Decimal("150000.00")
+    assert _document("000000044147").balance_corrected is True
+    assert _document("0616").balance == Decimal("50000.00")
     assert SupplierAccountMovement.select().count() == movimientos_antes
 
 
-def test_los_documentos_nativos_nunca_se_marcan(admin):
-    from app.models.suppliers import Supplier, SupplierDocument
+def test_los_documentos_nativos_nunca_se_ajustan(admin):
+    from app.models.suppliers import Supplier, SupplierAccountMovement, SupplierDocument
 
     source = _FakeSource(
         tickets=[_ticket(comp="000000044143", kg="1000", price="100000")]
@@ -214,26 +530,110 @@ def test_los_documentos_nativos_nunca_se_marcan(admin):
         balance=Decimal("25000"),
         source_hash="nativo",
     )
-    source.notes = [_note(code="9999", amount="25000", balance="10000")]
-    assert _sync(source, admin).legacy_changes == []
-
-    # Aunque el legacy cambie el SALDO del pagare con el mismo numero, el
-    # documento nativo de FEMAG no se alerta.
-    _replace_note_balance(source, "9999", 0)
+    source.notes = [_note(code="9999", amount="25000", balance=0)]
     result = _sync(source, admin)
+
     assert result.legacy_changes == []
-    assert all(item.document_id != nativo.id for item in result.legacy_changes)
+    nativo = SupplierDocument.get_by_id(nativo.id)
+    assert nativo.balance == Decimal("25000.00")
+    assert SupplierAccountMovement.select().where(
+        SupplierAccountMovement.movement_type
+        == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT
+    ).count() == 0
 
 
-def test_un_cambio_baja_y_sube_en_pagares_es_alerta(admin):
-    source = _FakeSource(notes=[_note(code="0616", amount="80000", balance="50000")])
+def test_segunda_sincronizacion_idempotente_y_cambio_posterior_usa_siguiente_ref(admin):
+    from app.models.suppliers import SupplierAccountMovement
+
+    source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
     _sync(source, admin)
-    _replace_note_balance(source, "0616", 60000)
-    cambios = _sync(source, admin).legacy_changes
-    assert len(cambios) == 1
-    assert cambios[0].code == "0616"
-    assert cambios[0].difference == Decimal("10000.00")
-    assert cambios[0].kind == "promissory_note"
+    document = _document("000000044143")
+
+    _replace_ticket_balance(source, "000000044143", 0)
+    primero = _sync(source, admin)
+    assert len(primero.legacy_adjustments) == 1
+    assert SupplierAccountMovement.select().count() == 2
+    ref1 = SupplierAccountMovement.get(
+        SupplierAccountMovement.movement_type
+        == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT
+    ).source_ref
+    assert ref1 == f"SupplierDocument:{document.id}:legacy_adjustment:1"
+
+    segundo = _sync(source, admin)
+    assert segundo.legacy_changes == []
+    assert SupplierAccountMovement.select().count() == 2
+
+    _replace_ticket_balance(source, "000000044143", 20000)
+    tercero = _sync(source, admin)
+    assert len(tercero.legacy_adjustments) == 1
+    assert tercero.legacy_adjustments[0].difference == Decimal("20000.00")
+    document = _document("000000044143")
+    assert document.balance == Decimal("20000.00")
+    movimientos = list(
+        SupplierAccountMovement.select()
+        .where(
+            SupplierAccountMovement.movement_type
+            == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT
+        )
+        .order_by(SupplierAccountMovement.id)
+    )
+    assert [mov.source_ref for mov in movimientos] == [
+        f"SupplierDocument:{document.id}:legacy_adjustment:1",
+        f"SupplierDocument:{document.id}:legacy_adjustment:2",
+    ]
+    assert [mov.amount for mov in movimientos] == [
+        Decimal("-100000.00"),
+        Decimal("20000.00"),
+    ]
+
+
+def test_los_documentos_recien_importados_no_generan_ajustes_en_la_misma_corrida(admin):
+    from app.models.suppliers import SupplierAccountMovement
+
+    source = _FakeSource(
+        tickets=[_ticket(comp="000000044143", kg="1000", price="100000")]
+    )
+    _sync(source, admin)
+    _replace_ticket_balance(source, "000000044143", 0)
+    source.tickets.append(_ticket(comp="000000044144", kg="1000", price="50000"))
+
+    result = _sync(source, admin)
+
+    assert [cambio.code for cambio in result.legacy_adjustments] == [
+        "000000044143"
+    ]
+    nuevo = _document("000000044144")
+    assert nuevo.balance == Decimal("50000.00")
+    assert not SupplierAccountMovement.select().where(
+        SupplierAccountMovement.document == nuevo,
+        SupplierAccountMovement.movement_type
+        == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT,
+    ).exists()
+    assert SupplierAccountMovement.select().where(
+        SupplierAccountMovement.document == nuevo
+    ).count() == 1
+
+
+def test_femagfab_solo_se_lee_y_no_se_crea_movimiento_de_tesoreria(admin):
+    from app.models.treasury import CashMovement
+
+    class _SoloLectura(_FakeSource):
+        def __getattr__(self, name):
+            if name.startswith(("write", "insert", "update", "delete", "save")):
+                raise AssertionError(f"femagfab solo lectura: {name}")
+            raise AttributeError(name)
+
+    source = _SoloLectura(
+        tickets=[_ticket(comp="000000044143", kg="1000", price="100000")]
+    )
+    _sync(source, admin)
+    _replace_ticket_balance(source, "000000044143", 0)
+    result = _sync(source, admin)
+
+    assert result.legacy_adjustments
+    assert source.fetch_calls.count("tickets") == 2
+    assert source.fetch_calls.count("notes") == 2
+    assert CashMovement.select().count() == 0
 
 
 # --------------------------------------------------------------- UI sync
@@ -265,7 +665,12 @@ def _fake_result(changes=None):
     )
 
 
-def _change(document_id=1):
+def _change(
+    document_id=1,
+    *,
+    status=LegacyDocumentChange.STATUS_ADJUSTED,
+    reason="",
+):
     return LegacyDocumentChange(
         document_id=document_id,
         supplier_id=1,
@@ -274,9 +679,20 @@ def _change(document_id=1):
         kind_label="Ticket de materia prima",
         code="000000044143",
         issued_at=date(2026, 6, 2),
-        balance_at_import=Decimal("100000.00"),
+        previous_balance=Decimal("100000.00"),
         current_balance=Decimal("0.00"),
         difference=Decimal("-100000.00"),
+        status=status,
+        reason=reason,
+        detail="Saldo anterior en FEMAG $ 100000.00; saldo actual en legacy $ 0.00.",
+    )
+
+
+def _conflict_change(document_id=2):
+    return _change(
+        document_id,
+        status=LegacyDocumentChange.STATUS_CONFLICT,
+        reason="tiene pagos activos en FEMAG (posible doble pago)",
     )
 
 
@@ -306,8 +722,9 @@ def test_al_abrir_con_permiso_sincroniza_en_segundo_plano_y_avisa(admin, monkeyp
     assert _wait(lambda: not page.sync_status_label.isVisible())
     assert service.calls == 1
     assert page.legacy_notice_button.isVisible()
-    assert "1 documento(s) cambiaron de saldo" in page.legacy_notice_button.text()
-    assert "revisar" in page.legacy_notice_button.text()
+    assert page.legacy_notice_button.text() == (
+        "Reimportación: se ajustaron 1 saldo(s) por cambios en el legacy"
+    )
     page.close()
 
 
@@ -428,7 +845,7 @@ def test_una_falla_no_cuenta_para_el_intervalo_minimo(admin, monkeypatch):
     page.close()
 
 
-def test_aviso_abre_dialogo_de_solo_lectura(admin, monkeypatch):
+def test_aviso_abre_dialogo_con_ajustes_y_conflictos(admin, monkeypatch):
     from PyQt5.QtWidgets import (
         QAbstractItemView,
         QDialog,
@@ -441,22 +858,25 @@ def test_aviso_abre_dialogo_de_solo_lectura(admin, monkeypatch):
     _app()
     page = SupplierLedgerPage(user=admin, current_username=admin.username)
     page.auto_sync_enabled = False
-    page._apply_sync_result(_fake_result([_change()]))
+    page._apply_sync_result(_fake_result([_change(), _conflict_change()]))
     assert not page.legacy_notice_button.isHidden()
-    assert (
-        page.legacy_notice_button.text()
-        == "Se operó en el legacy después del import: "
-        "1 documento(s) cambiaron de saldo — revisar"
+    assert page.legacy_notice_button.text() == (
+        "Reimportación: se ajustaron 1 saldo(s) por cambios en el legacy; "
+        "1 documento(s) con conflicto para revisar"
     )
 
-    dialog = SupplierLegacyChangesDialog([_change()])
-    assert dialog.changes_table.rowCount() == 1
+    dialog = SupplierLegacyChangesDialog([_change(), _conflict_change()])
+    assert dialog.changes_table.rowCount() == 2
     assert dialog.changes_table.item(0, 0).text() == "COOP NUEVA ARGENTINA"
+    assert dialog.changes_table.item(0, 7).text() == "Ajustado"
+    assert dialog.changes_table.item(1, 7).text().startswith("Conflicto:")
+    assert "pagos" in dialog.changes_table.item(1, 7).text()
     assert dialog.changes_table.editTriggers() == QAbstractItemView.NoEditTriggers
     buttons = dialog.findChildren(QPushButton)
     assert [button.text() for button in buttons] == ["Cerrar"]
     textos = " ".join(label.text() for label in dialog.findChildren(QLabel))
-    assert "no se paga, no se cancela y no se emiten pagarés" in textos
+    assert "movimiento de libro" in textos
+    assert "Administración" in textos
 
     monkeypatch.setattr(dialog, "exec_", lambda: QDialog.Accepted)
     recibidos = []
@@ -468,22 +888,25 @@ def test_aviso_abre_dialogo_de_solo_lectura(admin, monkeypatch):
     monkeypatch.setattr(page, "_make_legacy_dialog", fake_make)
     abierto = page.open_legacy_dialog()
     assert abierto is dialog
-    assert len(recibidos) == 1
+    assert len(recibidos) == 2
     assert recibidos[0].code == "000000044143"
     page.close()
     dialog.close()
 
 
-def test_el_dialogo_explica_la_regla_del_corte(db):
+def test_el_dialogo_explica_ajustes_y_conflictos(db):
     from PyQt5.QtWidgets import QLabel
     from app.ui.supplier_legacy_changes_dialog import SupplierLegacyChangesDialog
 
     _app()
-    dialog = SupplierLegacyChangesDialog([_change()])
+    dialog = SupplierLegacyChangesDialog([_change(), _conflict_change()])
     textos = " ".join(label.text() for label in dialog.findChildren(QLabel))
-    assert "no se paga, no se cancela y no se emiten pagarés" in textos
-    assert "se corrige con Administración" in textos
+    assert "Los ajustes se aplicaron automáticamente con un movimiento de libro" in textos
+    assert "Los conflictos no se tocaron y se revisan con Administración" in textos
     assert "solo informativa" in textos
+    assert "Saldo anterior en FEMAG" in dialog.HEADERS
+    assert "Saldo actual en legacy" in dialog.HEADERS
+    assert "Estado" in dialog.HEADERS
     dialog.close()
 
 
@@ -494,24 +917,29 @@ def test_el_dialogo_muestra_los_encabezados_completos_al_tamano_por_defecto(db):
 
     app = _app()
     # Se mide como lo ve el operador: con la hoja de estilos de la aplicacion
-    # (encabezados en negrita y con padding) y el dialogo ya mostrado. Medir
-    # sin estilo daba anchos que en pantalla cortaban los encabezados.
+    # (encabezados en negrita y con padding) y el dialogo ya mostrado.
     for theme in (theme_module.Theme.LIGHT, theme_module.Theme.DARK):
-        dialog = SupplierLegacyChangesDialog([_change()])
+        dialog = SupplierLegacyChangesDialog([_change(), _conflict_change()])
         dialog.setStyleSheet(theme_module.stylesheet_for(theme))
         dialog.show()
         app.processEvents()
         table = dialog.changes_table
         header = table.horizontalHeader()
-        # Tipo, Numero, Fecha y los importes nunca se recortan: Qt los ajusta a
-        # encabezado y contenido. (En la plataforma offscreen de los tests las
-        # fuentes son mas anchas que en Windows, por eso no se exige que todo
-        # entre sin scroll: eso se valida con capturas reales.)
-        for column, title in enumerate(dialog.HEADERS[1:], start=1):
-            needed = max(header.sectionSizeHint(column), table.sizeHintForColumn(column))
-            assert table.columnWidth(column) >= needed, (theme, title)
-        # Productor toma el resto y nunca queda por debajo del minimo; el
-        # nombre completo queda en el tooltip.
+        metrics = header.fontMetrics()
+        for column, title in enumerate(dialog.HEADERS):
+            # El ancho de cada columna alcanza para su encabezado completo.
+            assert table.columnWidth(column) >= metrics.horizontalAdvance(title), (
+                theme,
+                title,
+            )
+            if column > 0:
+                needed = max(
+                    header.sectionSizeHint(column),
+                    table.sizeHintForColumn(column),
+                )
+                assert table.columnWidth(column) >= needed, (theme, title)
+        # Productor nunca queda por debajo del minimo; el nombre completo
+        # queda en el tooltip.
         assert table.columnWidth(0) >= header.minimumSectionSize(), theme
         assert table.item(0, 0).toolTip() == "COOP NUEVA ARGENTINA"
         # El tamaño inicial sigue entrando en una pantalla de 1366x768.

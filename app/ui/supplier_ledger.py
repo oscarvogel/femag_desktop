@@ -1363,17 +1363,26 @@ class SupplierLedgerPage(QWidget):
         if not can_import_from_femagfab(self.user):
             self.legacy_notice_button.setVisible(False)
             return
-        count = len(self._legacy_changes)
-        if count == 0:
+        adjustments = [
+            change for change in self._legacy_changes if change.is_adjusted
+        ]
+        conflicts = [change for change in self._legacy_changes if change.is_conflict]
+        if not adjustments and not conflicts:
             self.legacy_notice_button.setVisible(False)
             return
-        self.legacy_notice_button.setText(
-            "Se operó en el legacy después del import: "
-            f"{count} documento(s) cambiaron de saldo — revisar"
-        )
+        parts: list[str] = []
+        if adjustments:
+            parts.append(
+                f"se ajustaron {len(adjustments)} saldo(s) por cambios en el legacy"
+            )
+        if conflicts:
+            parts.append(
+                f"{len(conflicts)} documento(s) con conflicto para revisar"
+            )
+        self.legacy_notice_button.setText("Reimportación: " + "; ".join(parts))
         self.legacy_notice_button.setToolTip(
-            "Abre la lista de documentos cuyo saldo cambió en el legacy "
-            "después del import."
+            "Abre la lista de documentos con cambios de saldo detectados en el "
+            "legacy: ajustes aplicados y conflictos para revisar."
         )
         self.legacy_notice_button.setVisible(True)
 
