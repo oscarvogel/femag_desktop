@@ -34,6 +34,7 @@ from PyQt5.QtWidgets import (
 from app.models.load_orders import LoadOrder
 from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, Truck
 from app.models.remittances import Remittance, RemittanceItem, RemittanceSeries
+from app.services.auth_service import AuthService
 from app.services.f150_batch_service import F150BatchService
 from app.services.money import ZERO_MONEY, money_sum, quantize_money
 from app.services.pricing import price_for_client_list
@@ -45,7 +46,9 @@ from app.services.remittance_service import (
     RemittanceIssueBlocked,
     RemittanceSeriesService,
     RemittanceService,
+    can_annul_remittances,
 )
+from app.ui.admin_authorization_dialog import AdminAuthorizationDialog
 from app.ui.audit_reason_dialog import AuditReasonDialog
 from app.ui.combo_autocomplete import (
     SEARCH_COLUMNS_ROLE,
@@ -1269,21 +1272,41 @@ class RemittancesPage(QWidget):
         if remittance.status == Remittance.STATUS_ANNULLED:
             QMessageBox.information(self, "Remitos", "El remito seleccionado ya está anulado.")
             return
-        dialog = AuditReasonDialog(
-            title=f"Anular {remittance.remittance_number}",
-            prompt=(
-                "Indique el motivo de la anulación. El remito original y su "
-                "evolución permanecerán en el historial."
-            ),
-            confirm_text="Anular remito",
-            parent=self,
-        )
-        if dialog.exec_() != QDialog.Accepted:
-            return
+        session_user = AuthService._find_user_case_insensitive(self.current_user)
+        authorized_by = None
+        if can_annul_remittances(session_user):
+            dialog = AuditReasonDialog(
+                title=f"Anular {remittance.remittance_number}",
+                prompt=(
+                    "Indique el motivo de la anulación. El remito original y su "
+                    "evolución permanecerán en el historial."
+                ),
+                confirm_text="Anular remito",
+                parent=self,
+            )
+            if dialog.exec_() != QDialog.Accepted:
+                return
+            reason = dialog.reason()
+        else:
+            dialog = AdminAuthorizationDialog(
+                title="Autorizar anulación de remito",
+                message=(
+                    f"Para anular el remito {remittance.remittance_number} se requiere "
+                    "la autorización de un administrador. Ingrese sus credenciales y el "
+                    "motivo de la anulación."
+                ),
+                reason_required=True,
+                parent=self,
+            )
+            if dialog.exec_() != QDialog.Accepted:
+                return
+            authorized_by = dialog.authorized_user()
+            reason = dialog.reason()
         try:
             annulled = RemittanceService(self.current_user).annul(
                 remittance,
-                reason=dialog.reason(),
+                reason=reason,
+                authorized_by=authorized_by,
             )
         except Exception as exc:
             QMessageBox.warning(self, "Anular remito", str(exc))

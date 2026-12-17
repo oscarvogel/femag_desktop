@@ -277,10 +277,14 @@ def test_update_draft_refreshes_both_vehicle_domain_snapshots(db):
 
 def test_annul_requires_reason_and_records_state(db):
     from app.models.remittances import Remittance
+    from app.services.auth_service import AuthService
+    from app.services.permission_service import PermissionService
     from app.services.remittance_service import RemittanceService
     from tests.conftest import _master_data
 
     data = _master_data()
+    PermissionService().seed_defaults()
+    AuthService().create_user("admin", "secreto", "Administrador")
     service = RemittanceService(current_user="admin")
     remittance = service.create_manual(
         client=data["client"],

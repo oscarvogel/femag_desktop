@@ -17,21 +17,25 @@ class AdminAuthorizationDialog(QDialog):
         self,
         *,
         auth_service: AuthService | None = None,
+        title: str = "Autorizar anulación de pago",
+        message: str = (
+            "Ingrese las credenciales de un administrador y el motivo de la anulación."
+        ),
+        reason_required: bool = False,
         parent=None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("Autorizar anulación de pago")
+        self.setWindowTitle(title)
         self.setModal(True)
         self.resize(420, 230)
         self.auth_service = auth_service or AuthService()
         self._authorized_user: User | None = None
+        self.reason_required = reason_required
 
         layout = QVBoxLayout(self)
-        message = QLabel(
-            "Ingrese las credenciales de un administrador y el motivo de la anulación."
-        )
-        message.setWordWrap(True)
-        layout.addWidget(message)
+        message_label = QLabel(message)
+        message_label.setWordWrap(True)
+        layout.addWidget(message_label)
 
         form = QFormLayout()
         self.username_input = QLineEdit()
@@ -63,6 +67,14 @@ class AdminAuthorizationDialog(QDialog):
         return self.reason_input.text().strip() or None
 
     def _on_accept(self) -> None:
+        if self.reason_required and not self.reason_input.text().strip():
+            QMessageBox.warning(
+                self,
+                "Autorización",
+                "Debe indicar el motivo de la anulación.",
+            )
+            self.reason_input.setFocus()
+            return
         username = self.username_input.text().strip()
         password = self.password_input.text()
         if not username or not password:
