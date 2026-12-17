@@ -13,12 +13,13 @@ ese momento sus pagos se registran en FEMAG Desktop). femagfab solo se lee.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.models.security import User
 from app.services.audit_service import AuditService
 from app.services.permission_service import PermissionService
 from app.services.supplier_document_import_service import (
+    LegacyDocumentChange,
     SupplierDocumentImportReport,
     SupplierDocumentImportService,
 )
@@ -57,6 +58,11 @@ class SupplierSyncResult:
     suppliers: SupplierImportReport
     documents: SupplierDocumentImportReport
     openings_created: int
+    legacy_changes: list[LegacyDocumentChange] = field(default_factory=list)
+
+    @property
+    def has_legacy_changes(self) -> bool:
+        return bool(self.legacy_changes)
 
     def summary_lines(self) -> list[str]:
         suppliers = self.suppliers
@@ -70,6 +76,7 @@ class SupplierSyncResult:
             f"Excluidos por falta de datos: {documents.excluded_count} por "
             f"$ {_money(documents.excluded_amount)}.",
             f"Saldos iniciales abiertos en el libro: {self.openings_created}.",
+            f"Cambios en el legacy después del import: {len(self.legacy_changes)}.",
         ]
 
 
@@ -91,14 +98,23 @@ class FemagFabSupplierSyncService:
             )
         try:
             suppliers = SupplierImportService(source=self.source).import_suppliers()
-            documents = SupplierDocumentImportService(source=self.source).import_documents()
+            document_service = SupplierDocumentImportService(source=self.source)
+            tickets = self.source.fetch_supplier_tickets()
+            notes = self.source.fetch_supplier_promissory_notes()
+            documents = document_service.import_documents(tickets=tickets, notes=notes)
+            changes = document_service.detect_legacy_changes(
+                tickets=tickets, notes=notes
+            )
         except PermissionError:
             raise
         except Exception as exc:  # noqa: BLE001 - se informa al operador
             raise SupplierSyncError(f"No se pudo leer femagfab: {exc}") from exc
         openings = SupplierLedgerService(user.username).open_ledger_from_imports()
         result = SupplierSyncResult(
-            suppliers=suppliers, documents=documents, openings_created=openings
+            suppliers=suppliers,
+            documents=documents,
+            openings_created=openings,
+            legacy_changes=list(changes),
         )
         self.audit_service.record(
             user=user.username,
@@ -115,6 +131,7 @@ class FemagFabSupplierSyncService:
                 "excluded": documents.excluded_count,
                 "excluded_amount": str(documents.excluded_amount),
                 "openings_created": openings,
+                "legacy_changes": len(result.legacy_changes),
             },
             observation="Importación de productores y documentos desde femagfab.",
         )

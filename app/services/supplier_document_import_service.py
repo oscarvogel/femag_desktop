@@ -52,6 +52,7 @@ from app.importers.femagfab import (
     LegacySupplierTicket,
 )
 from app.models.suppliers import (
+    Supplier,
     SupplierDocument,
     SupplierDocumentExclusion,
     SupplierLegacyCode,
@@ -108,6 +109,28 @@ class SupplierDocumentImportReport:
         )
 
 
+@dataclass(frozen=True)
+class LegacyDocumentChange:
+    """Cambio de saldo en el legacy posterior al import (#1065).
+
+    Es solo una alarma de lectura: no se persiste ni modifica ningun dato de
+    FEMAG. Desde el corte, en el legacy no se paga, no se cancela y no se
+    emiten pagares.
+    """
+
+    document_id: int
+    supplier_id: int
+    supplier_name: str
+    kind: str
+    kind_label: str
+    code: str
+    issued_at: date | None
+    balance_at_import: Decimal
+    current_balance: Decimal
+    difference: Decimal
+    detail: str = ""
+
+
 def _decimal(value) -> Decimal:
     if value in (None, ""):
         return Decimal("0")
@@ -153,16 +176,107 @@ class SupplierDocumentImportService:
 
     # -- lectura ---------------------------------------------------------
 
-    def import_documents(self) -> SupplierDocumentImportReport:
+    def import_documents(
+        self,
+        *,
+        tickets: list[LegacySupplierTicket] | None = None,
+        notes: list[LegacySupplierPromissoryNote] | None = None,
+    ) -> SupplierDocumentImportReport:
         report = SupplierDocumentImportReport()
-        tickets = self.source.fetch_supplier_tickets()
-        notes = self.source.fetch_supplier_promissory_notes()
+        if tickets is None:
+            tickets = self.source.fetch_supplier_tickets()
+        if notes is None:
+            notes = self.source.fetch_supplier_promissory_notes()
         inferred_dates = self._infer_dates(tickets)
         for ticket in tickets:
             self._import_ticket(ticket, inferred_dates, report)
         for note in notes:
             self._import_note(note, report)
         return report
+
+    def detect_legacy_changes(
+        self,
+        *,
+        tickets: list[LegacySupplierTicket] | None = None,
+        notes: list[LegacySupplierPromissoryNote] | None = None,
+    ) -> list[LegacyDocumentChange]:
+        """Detecta documentos importados cuyo saldo cambio en el legacy (#1065).
+
+        Compara el ``SALDO`` actual del legacy con el saldo que tenia el
+        documento al importarse. Para los tickets marcados con
+        ``balance_corrected`` el saldo del legacy sin cambios es el precio por
+        tonelada (el vicio de dato conocido), asi que si sigue en ese valor
+        no se reporta nada. Solo mira documentos importados (no nativos) y
+        activos, y no escribe nada en la base de FEMAG.
+        """
+        if tickets is None:
+            tickets = self.source.fetch_supplier_tickets()
+        if notes is None:
+            notes = self.source.fetch_supplier_promissory_notes()
+        legacy: dict[str, object] = {}
+        for ticket in tickets:
+            legacy[self.source.document_source_key("movi", ticket.comp)] = ticket
+        for note in notes:
+            legacy[self.source.document_source_key("documentos", note.code)] = note
+
+        documents = list(
+            SupplierDocument.select()
+            .where(
+                SupplierDocument.status == SupplierDocument.STATUS_ACTIVE,
+                SupplierDocument.source_instance
+                != SupplierDocument.SOURCE_INSTANCE_NATIVE,
+            )
+            .order_by(SupplierDocument.id)
+        )
+        supplier_ids = {document.supplier_id for document in documents}
+        names = (
+            {
+                supplier.id: supplier.name
+                for supplier in Supplier.select(Supplier.id, Supplier.name).where(
+                    Supplier.id.in_(list(supplier_ids))
+                )
+            }
+            if supplier_ids
+            else {}
+        )
+        changes: list[LegacyDocumentChange] = []
+        for document in documents:
+            registro = legacy.get(document.source_key)
+            if registro is None:
+                continue
+            if isinstance(registro, LegacySupplierTicket):
+                current_balance = _decimal(registro.legacy_balance).quantize(TWOPLACES)
+                if document.balance_corrected:
+                    # El legacy escribio el precio en el SALDO: si sigue en
+                    # ese valor, el documento no cambio despues del import.
+                    baseline = _decimal(registro.price_per_ton).quantize(TWOPLACES)
+                else:
+                    baseline = _decimal(document.balance).quantize(TWOPLACES)
+            else:
+                current_balance = _decimal(registro.balance).quantize(TWOPLACES)
+                baseline = _decimal(document.balance).quantize(TWOPLACES)
+            if abs(current_balance - baseline) <= Decimal("1"):
+                continue
+            difference = (current_balance - baseline).quantize(TWOPLACES)
+            changes.append(
+                LegacyDocumentChange(
+                    document_id=document.id,
+                    supplier_id=document.supplier_id,
+                    supplier_name=names.get(document.supplier_id, ""),
+                    kind=document.kind,
+                    kind_label=document.kind_label,
+                    code=document.source_code,
+                    issued_at=document.issued_at,
+                    balance_at_import=baseline,
+                    current_balance=current_balance,
+                    difference=difference,
+                    detail=(
+                        f"Saldo al importar $ {baseline}; saldo actual en el "
+                        f"legacy $ {current_balance}; diferencia $ {difference}."
+                    ),
+                )
+            )
+        return changes
 
     @staticmethod
     def _infer_dates(
