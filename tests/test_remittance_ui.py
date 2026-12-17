@@ -810,11 +810,15 @@ def test_page_annul_action_requires_reason_and_refreshes_state(db, tmp_path, mon
     from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox
 
     from app.models.remittances import Remittance
+    from app.services.auth_service import AuthService
+    from app.services.permission_service import PermissionService
     from app.services.remittance_service import RemittanceService
     from app.ui import remittances as remittances_ui
     from tests.conftest import _master_data
 
     data = _master_data()
+    PermissionService().seed_defaults()
+    AuthService().create_user("ui_annul_action", "clave", "Administrador")
     remittance = RemittanceService("ui_annul_action").create_manual(
         client=data["client"],
         delivery_address=data["address"],

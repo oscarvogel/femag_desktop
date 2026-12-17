@@ -7,10 +7,27 @@ from app.config.database import database_proxy
 from app.models.load_orders import LoadOrder, LoadOrderDestination
 from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, Truck
 from app.models.remittances import Remittance, RemittanceItem, RemittanceSeries
+from app.models.security import User
 from app.models.system import NumberSequence
 from app.services.audit_service import AuditService
+from app.services.auth_service import AuthService
 from app.services.f150_batch_service import F150BatchService
+from app.services.permission_service import PermissionService
 from app.services.pricing import as_money, price_for_client_list
+
+
+ANNUL_PERMISSION_MESSAGE = (
+    "No tiene permiso para anular remitos. Se requiere la autorización de un administrador."
+)
+
+
+def can_annul_remittances(user: User | None) -> bool:
+    """Indica si el usuario puede anular remitos sin autorizacion adicional."""
+    if user is None or not getattr(user, "active", False):
+        return False
+    return PermissionService().has_permission(
+        user, "Operaciones", "anular", "Remitos"
+    )
 
 
 class RemittanceIssueBlocked(ValueError):
@@ -864,9 +881,26 @@ class RemittanceService:
             )
         return remittance
 
-    def annul(self, remittance: Remittance, *, reason: str) -> Remittance:
+    def annul(
+        self,
+        remittance: Remittance,
+        *,
+        reason: str,
+        authorized_by: User | None = None,
+    ) -> Remittance:
         if not reason or not reason.strip():
             raise ValueError("Debe indicar el motivo de anulacion.")
+        session_user = AuthService._find_user_case_insensitive(self.current_user)
+        if session_user is None or not session_user.active:
+            raise PermissionError("El usuario de la sesión no existe o está inactivo.")
+        authorized_username: str | None = None
+        if not can_annul_remittances(session_user):
+            if authorized_by is None or getattr(authorized_by, "id", None) is None:
+                raise PermissionError(ANNUL_PERMISSION_MESSAGE)
+            authorized_admin = User.get_or_none(User.id == authorized_by.id)
+            if not PermissionService.is_administrator(authorized_admin):
+                raise PermissionError(ANNUL_PERMISSION_MESSAGE)
+            authorized_username = authorized_admin.username
         with database_proxy.atomic():
             remittance = self.lock_remittance(remittance.id)
             if remittance.status == Remittance.STATUS_ANNULLED:
@@ -877,13 +911,16 @@ class RemittanceService:
             remittance.annulment_reason = reason.strip()
             remittance.updated_by = self.current_user
             remittance.save()
+            new_snapshot = self._snapshot(remittance)
+            if authorized_username is not None:
+                new_snapshot["authorized_by"] = authorized_username
             self.audit_service.record(
                 user=self.current_user,
                 module="Remitos",
                 action="anular",
                 record_ref=f"Remittance:{remittance.id}",
                 old_value=old_snapshot,
-                new_value=self._snapshot(remittance),
+                new_value=new_snapshot,
                 observation=reason.strip(),
             )
         return remittance
