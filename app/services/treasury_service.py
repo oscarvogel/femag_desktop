@@ -15,6 +15,9 @@ Reglas de negocio:
 - No se registran movimientos ni transferencias con fecha anterior a la
   apertura de la cuenta: quedarian fuera del saldo.
 - Nada se edita ni se borra: un error se corrige con un movimiento contrario.
+- El reverso (manual, de una transferencia anulada o de un egreso de pago
+  anulado) se fecha con el dia de la anulacion, o con la fecha del original si
+  esta es futura, para no alterar los saldos de dias ya cerrados.
 - Los importes se manejan en ``Decimal`` y se cuantizan a 2 decimales con la
   politica monetaria comun de FEMAG (:mod:`app.services.money`).
 
@@ -46,6 +49,16 @@ ZERO = Decimal("0.00")
 #: Cuentas con las que arranca cualquier instalacion. El legacy ya trabajaba
 #: con estas tres cajas, asi que se crean sin saldo y con fecha de hoy.
 DEFAULT_ACCOUNT_NAMES = ("Caja 1", "Caja 2", "Otros/Cheques")
+
+
+def local_today() -> date:
+    """Fecha local de hoy.
+
+    Es el unico punto donde el modulo consulta el reloj para fechar una
+    anulacion, asi los tests pueden fijarla con ``monkeypatch`` y no dependen
+    del dia en que se ejecutan.
+    """
+    return date.today()
 
 
 class TreasuryError(ValueError):
@@ -344,9 +357,12 @@ class TreasuryService:
         """Genera el movimiento contrario de ``movement`` y devuelve el reverso.
 
         El original no se toca. El reverso va a la misma cuenta, con la
-        direccion opuesta y la misma fecha que el original, de modo que el
-        saldo de la cuenta vuelve a ser el que era desde ese dia. Se exige un
-        motivo, que queda en el detalle del movimiento.
+        direccion opuesta y la **fecha de la anulacion** (hoy), no la del
+        original: asi no se mueven los saldos de dias ya cerrados y el saldo
+        actual vuelve al que era antes del movimiento. Si el original tiene
+        fecha futura, el reverso usa esa fecha, porque no puede registrarse
+        antes del hecho que revierte. Se exige un motivo, que queda en el
+        detalle del movimiento.
 
         Un movimiento ya revertido devuelve su reverso (idempotente) y no se
         admite revertir un reverso.
@@ -457,9 +473,10 @@ class TreasuryService:
         """Anula una transferencia: revierte sus movimientos y la marca anulada.
 
         Los movimientos originales quedan en el libro y se les agrega el
-        reverso, de modo que el saldo de las dos cuentas vuelve al de antes de
-        la transferencia. La transferencia conserva el motivo, la fecha y el
-        usuario de la anulacion.
+        reverso con la fecha de la anulacion (hoy), de modo que el saldo
+        actual de las dos cuentas vuelve al de antes de la transferencia sin
+        alterar los saldos de dias ya cerrados. La transferencia conserva el
+        motivo, la fecha y el usuario de la anulacion.
         """
         if transfer is None or not isinstance(transfer, CashTransfer):
             raise TreasuryError("Debe seleccionar una transferencia.")
@@ -533,6 +550,11 @@ class TreasuryService:
         por movimiento y por via (``reverse`` manual o ``annul`` de una
         transferencia). Si el movimiento ya tenia un reverso se devuelve ese,
         sin sumar un segundo.
+
+        La fecha del reverso es la de la anulacion (hoy), salvo que el original
+        tenga fecha futura: en ese caso se respeta la fecha del original para
+        no registrar el reverso antes del hecho que revierte. Nunca se usa la
+        fecha del original si esta ya paso, para no alterar dias cerrados.
         """
         ref = f"CashMovement:{original.id}:{suffix}"
         existente = CashMovement.get_or_none(CashMovement.source_ref == ref)
@@ -547,9 +569,10 @@ class TreasuryService:
             if original.direction == CashMovement.DIRECTION_OUT
             else CashMovement.DIRECTION_OUT
         )
+        fecha = max(local_today(), original.movement_date)
         return CashMovement.create(
             account=original.account_id,
-            movement_date=original.movement_date,
+            movement_date=fecha,
             direction=direccion,
             amount=quantize_money(original.amount),
             currency=original.currency,
