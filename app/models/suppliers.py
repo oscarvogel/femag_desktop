@@ -403,6 +403,10 @@ class SupplierAccountMovement(BaseModel):
     # el ticket. La deuda de la empresa baja, pero no sale plata de la caja.
     TYPE_DISCOUNT = "discount"
     TYPE_DISCOUNT_REVERSAL = "discount_reversal"
+    # Ajuste de saldo por un cambio detectado en el legacy al reimportar (#1065):
+    # el saldo del documento pasa al que el legacy tiene ahora y el libro
+    # registra solo la diferencia. No sale plata de la caja de FEMAG.
+    TYPE_LEGACY_ADJUSTMENT = "legacy_adjustment"
     TYPES = (
         TYPE_OPENING_BALANCE,
         TYPE_PAYMENT,
@@ -412,6 +416,7 @@ class SupplierAccountMovement(BaseModel):
         TYPE_COMPENSATION_REVERSAL,
         TYPE_DISCOUNT,
         TYPE_DISCOUNT_REVERSAL,
+        TYPE_LEGACY_ADJUSTMENT,
     )
 
     supplier = ForeignKeyField(Supplier, backref="account_movements")

@@ -11,8 +11,18 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+import time
 
-from PyQt5.QtCore import QDate, Qt, QUrl
+from PyQt5.QtCore import (
+    QDate,
+    QObject,
+    QRunnable,
+    QThreadPool,
+    QTimer,
+    Qt,
+    QUrl,
+    pyqtSignal,
+)
 from PyQt5.QtGui import QColor, QCursor, QDesktopServices
 from PyQt5.QtWidgets import (
     QApplication,
@@ -56,9 +66,11 @@ from app.reports.supplier_position_export import (
 from app.services.supplier_femagfab_sync_service import (
     FemagFabSupplierSyncService,
     SupplierSyncError,
+    SupplierSyncResult,
     can_import_from_femagfab,
 )
 from app.services.audit_service import AuditService
+from app.services.supplier_document_import_service import LegacyDocumentChange
 from app.services.supplier_ledger_service import (
     AUDIT_MODULE,
     AllocationRequest,
@@ -96,13 +108,65 @@ from app.services.supplier_promissory_note_service import (
 )
 from app.services.treasury_service import TreasuryService
 from app.ui.combo_autocomplete import SearchableComboBox
+from app.ui.form_feedback import FormFeedback
 from app.ui.supplier_cancellation_dialog import SupplierCancellationDialog
 from app.ui.supplier_compensation_dialog import SupplierCompensationDialog
+from app.ui.supplier_legacy_changes_dialog import (
+    SupplierLegacyChangesDialog,
+)
 from app.ui.supplier_payment_dialog import METHOD_LABELS, SupplierPaymentDialog, format_money
 from app.ui.supplier_promissory_note_dialog import SupplierPromissoryNoteDialog
 
 #: Donde se guardan los pagarés impressos para que el operador los imprima.
 PROMISSORY_NOTES_DIR = Path("outputs") / "promissory_notes"
+
+#: Tiempo maximo de espera de la sincronizacion automatica al abrir (#1065).
+AUTO_SYNC_TIMEOUT_MS = 20000
+
+#: Intervalo minimo entre sincronizaciones automaticas exitosas al abrir (#1065).
+AUTO_SYNC_MIN_INTERVAL_S = 300
+
+#: Los workers viven hasta que terminan: si se libera el QRunnable antes de
+#: que Qt entregue la senal, la pantalla no recibe el resultado.
+_ACTIVE_SYNC_WORKERS: list["_SupplierSyncWorker"] = []
+
+
+def _monotonic_now() -> float:
+    """Reloj monotono reemplazable con monkeypatch en tests."""
+    return time.monotonic()
+
+
+def _close_worker_database_connection() -> None:
+    """Cierra la conexion peewee del hilo actual (el del worker)."""
+    database = SupplierDocument._meta.database
+    if database is not None and not database.is_closed():
+        database.close()
+
+
+class _SupplierSyncSignals(QObject):
+    succeeded = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+
+class _SupplierSyncWorker(QRunnable):
+    """Corre la sincronizacion con femagfab fuera del hilo de la pantalla."""
+
+    def __init__(self, service, user):
+        super().__init__()
+        self.service = service
+        self.user = user
+        self.signals = _SupplierSyncSignals()
+        self.setAutoDelete(False)
+
+    def run(self) -> None:  # pragma: no cover - corre en otro hilo
+        try:
+            result = self.service.run(user=self.user)
+        except Exception as exc:  # noqa: BLE001 - se avisa sin romper la pantalla
+            self.signals.failed.emit(str(exc))
+        else:
+            self.signals.succeeded.emit(result)
+        finally:
+            _close_worker_database_connection()
 
 # Rojo: la empresa le debe al productor. Verde: el productor le debe a la
 # empresa. En oscuro se usan los mismos tonos que ``theme.DARK_OVERRIDES``
@@ -244,6 +308,14 @@ class SupplierLedgerPage(QWidget):
         self._payments: list[SupplierPayment] = []
         self._compensations: list[SupplierCompensation] = []
         self._discounts: list[SupplierDiscount] = []
+        self.auto_sync_enabled = True
+        self._auto_sync_sequence = 0
+        self._auto_sync_token: int | None = None
+        self._auto_sync_worker: _SupplierSyncWorker | None = None
+        self._auto_sync_timer: QTimer | None = None
+        self._last_sync_result: SupplierSyncResult | None = None
+        self._legacy_changes: list[LegacyDocumentChange] = []
+        self._last_auto_sync_success_at: float | None = None
         self._build_ui()
         self.refresh()
 
@@ -263,6 +335,11 @@ class SupplierLedgerPage(QWidget):
         subtitle.setWordWrap(True)
         titles.addWidget(title)
         titles.addWidget(subtitle)
+        self.sync_status_label = QLabel("")
+        self.sync_status_label.setObjectName("supplierLedgerSyncStatus")
+        self.sync_status_label.setStyleSheet("color:#64748b;font-size:12px;")
+        self.sync_status_label.hide()
+        titles.addWidget(self.sync_status_label)
         header.addLayout(titles, 1)
         self.export_excel_button = QPushButton("Exportar Excel")
         self.export_excel_button.setObjectName("supplierLedgerExportExcel")
@@ -281,6 +358,21 @@ class SupplierLedgerPage(QWidget):
         header.addWidget(self.export_excel_button, 0, Qt.AlignTop)
         header.addWidget(self.export_pdf_button, 0, Qt.AlignTop)
         root.addLayout(header)
+
+        self.sync_feedback = FormFeedback("supplierLedgerSyncFeedback")
+        root.addWidget(self.sync_feedback)
+
+        self.legacy_notice_button = QPushButton("")
+        self.legacy_notice_button.setObjectName("supplierLedgerLegacyNotice")
+        self.legacy_notice_button.setMinimumHeight(34)
+        self.legacy_notice_button.setStyleSheet(
+            "font-weight:700;text-align:left;padding:6px 12px;"
+            "background-color:#fffbeb;border:1px solid #f59e0b;"
+            "color:#92400e;border-radius:4px;"
+        )
+        self.legacy_notice_button.setVisible(False)
+        self.legacy_notice_button.clicked.connect(self.open_legacy_dialog)
+        root.addWidget(self.legacy_notice_button)
 
         filters = QGridLayout()
         self.supplier_combo = SearchableComboBox(placeholder="Buscar productor...")
@@ -512,6 +604,7 @@ class SupplierLedgerPage(QWidget):
         self._render_position()
         self._select_supplier(selected)
         self._sync_actions()
+        self._update_legacy_notice()
 
     def _load_account_filter(self) -> None:
         """Recarga «Todas» + cuentas activas de tesoreria (#1042).
@@ -1169,6 +1262,147 @@ class SupplierLedgerPage(QWidget):
     def _make_sync_service(self) -> FemagFabSupplierSyncService:
         return FemagFabSupplierSyncService()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self.auto_sync_enabled:
+            self._maybe_start_auto_sync()
+
+    def _maybe_start_auto_sync(self) -> None:
+        """Sincroniza al abrir solo con permiso, femagfab configurado y sin otro sync."""
+        if self._auto_sync_worker is not None:
+            return
+        if self._last_auto_sync_success_at is not None:
+            elapsed = _monotonic_now() - self._last_auto_sync_success_at
+            if elapsed < AUTO_SYNC_MIN_INTERVAL_S:
+                return
+        if not can_import_from_femagfab(self.user):
+            return
+        try:
+            service = self._make_sync_service()
+        except Exception as exc:  # noqa: BLE001 - la pantalla abre igual
+            self.sync_feedback.show_warning(
+                f"No se pudo preparar la sincronización con femagfab: {exc}"
+            )
+            return
+        source = getattr(service, "source", None)
+        if source is not None and getattr(source, "configured", True) is False:
+            return
+        self._start_auto_sync(service)
+
+    def _start_auto_sync(self, service) -> None:
+        self._auto_sync_sequence += 1
+        token = self._auto_sync_sequence
+        self._auto_sync_token = token
+        worker = _SupplierSyncWorker(service, self.user)
+        self._auto_sync_worker = worker
+        _ACTIVE_SYNC_WORKERS.append(worker)
+        self.sync_status_label.setText("Sincronizando con femagfab…")
+        self.sync_status_label.show()
+        worker.signals.succeeded.connect(
+            lambda result, w=worker, t=token: self._on_auto_sync_succeeded(t, result, w)
+        )
+        worker.signals.failed.connect(
+            lambda message, w=worker, t=token: self._on_auto_sync_failed(t, message, w)
+        )
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(AUTO_SYNC_TIMEOUT_MS)
+        timer.timeout.connect(lambda t=token: self._on_auto_sync_timeout(t))
+        self._auto_sync_timer = timer
+        timer.start()
+        QThreadPool.globalInstance().start(worker)
+
+    def _release_sync_worker(self, worker: _SupplierSyncWorker) -> None:
+        if worker in _ACTIVE_SYNC_WORKERS:
+            _ACTIVE_SYNC_WORKERS.remove(worker)
+        if self._auto_sync_worker is worker:
+            self._auto_sync_worker = None
+
+    def _finish_auto_sync_ui(self) -> None:
+        if self._auto_sync_timer is not None:
+            self._auto_sync_timer.stop()
+            self._auto_sync_timer = None
+        self.sync_status_label.hide()
+
+    def _on_auto_sync_succeeded(self, token, result, worker) -> None:
+        self._release_sync_worker(worker)
+        if token != self._auto_sync_token:
+            return
+        self._auto_sync_token = None
+        self._finish_auto_sync_ui()
+        self._last_auto_sync_success_at = _monotonic_now()
+        self._apply_sync_result(result)
+
+    def _on_auto_sync_failed(self, token, message, worker) -> None:
+        self._release_sync_worker(worker)
+        if token != self._auto_sync_token:
+            return
+        self._auto_sync_token = None
+        self._finish_auto_sync_ui()
+        self.sync_feedback.show_warning(
+            f"No se pudo sincronizar con femagfab: {message}. La pantalla quedó "
+            "abierta; puede reintentar con «Importar desde femagfab»."
+        )
+
+    def _on_auto_sync_timeout(self, token) -> None:
+        if token != self._auto_sync_token:
+            return
+        self._auto_sync_token = None
+        self._finish_auto_sync_ui()
+        self.sync_feedback.show_warning(
+            "femagfab no respondió a tiempo. La pantalla quedó abierta sin "
+            "sincronizar; puede reintentar con «Importar desde femagfab»."
+        )
+
+    def _apply_sync_result(self, result) -> None:
+        self._last_sync_result = result
+        self._legacy_changes = list(getattr(result, "legacy_changes", []) or [])
+        self.refresh()
+
+    def _update_legacy_notice(self) -> None:
+        if not can_import_from_femagfab(self.user):
+            self.legacy_notice_button.setVisible(False)
+            return
+        adjustments = [
+            change for change in self._legacy_changes if change.is_adjusted
+        ]
+        conflicts = [change for change in self._legacy_changes if change.is_conflict]
+        if not adjustments and not conflicts:
+            self.legacy_notice_button.setVisible(False)
+            return
+        parts: list[str] = []
+        if adjustments:
+            parts.append(
+                f"se ajustaron {len(adjustments)} saldo(s) por cambios en el legacy"
+            )
+        if conflicts:
+            parts.append(
+                f"{len(conflicts)} documento(s) con conflicto para revisar"
+            )
+        self.legacy_notice_button.setText("Reimportación: " + "; ".join(parts))
+        self.legacy_notice_button.setToolTip(
+            "Abre la lista de documentos con cambios de saldo detectados en el "
+            "legacy: ajustes aplicados y conflictos para revisar."
+        )
+        self.legacy_notice_button.setVisible(True)
+
+    def _make_legacy_dialog(
+        self, changes: list[LegacyDocumentChange]
+    ) -> SupplierLegacyChangesDialog:
+        return SupplierLegacyChangesDialog(changes, parent=self)
+
+    def open_legacy_dialog(self):
+        if not can_import_from_femagfab(self.user):
+            QMessageBox.warning(
+                self,
+                "Cambios en el legacy",
+                "No tiene permiso para ver los cambios del legacy.",
+            )
+            return None
+        dialog = self._make_legacy_dialog(list(self._legacy_changes))
+        dialog.exec_()
+        return dialog
+
     def _confirm_import(self) -> bool:
         answer = QMessageBox.question(
             self,
@@ -1198,7 +1432,7 @@ class SupplierLedgerPage(QWidget):
             QMessageBox.warning(self, "No se pudo importar", str(exc))
             return None
         QApplication.restoreOverrideCursor()
-        self.refresh()
+        self._apply_sync_result(result)
         QMessageBox.information(
             self, "Importación terminada", "\n".join(result.summary_lines())
         )

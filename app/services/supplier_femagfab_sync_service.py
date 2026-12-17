@@ -13,12 +13,14 @@ ese momento sus pagos se registran en FEMAG Desktop). femagfab solo se lee.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.models.security import User
+from app.models.suppliers import SupplierDocument
 from app.services.audit_service import AuditService
 from app.services.permission_service import PermissionService
 from app.services.supplier_document_import_service import (
+    LegacyDocumentChange,
     SupplierDocumentImportReport,
     SupplierDocumentImportService,
 )
@@ -57,6 +59,19 @@ class SupplierSyncResult:
     suppliers: SupplierImportReport
     documents: SupplierDocumentImportReport
     openings_created: int
+    legacy_changes: list[LegacyDocumentChange] = field(default_factory=list)
+
+    @property
+    def has_legacy_changes(self) -> bool:
+        return bool(self.legacy_changes)
+
+    @property
+    def legacy_adjustments(self) -> list[LegacyDocumentChange]:
+        return [change for change in self.legacy_changes if change.is_adjusted]
+
+    @property
+    def legacy_conflicts(self) -> list[LegacyDocumentChange]:
+        return [change for change in self.legacy_changes if change.is_conflict]
 
     def summary_lines(self) -> list[str]:
         suppliers = self.suppliers
@@ -70,6 +85,8 @@ class SupplierSyncResult:
             f"Excluidos por falta de datos: {documents.excluded_count} por "
             f"$ {_money(documents.excluded_amount)}.",
             f"Saldos iniciales abiertos en el libro: {self.openings_created}.",
+            f"Cambios en el legacy: {len(self.legacy_adjustments)} ajustados, "
+            f"{len(self.legacy_conflicts)} con conflicto.",
         ]
 
 
@@ -91,14 +108,36 @@ class FemagFabSupplierSyncService:
             )
         try:
             suppliers = SupplierImportService(source=self.source).import_suppliers()
-            documents = SupplierDocumentImportService(source=self.source).import_documents()
+            document_service = SupplierDocumentImportService(
+                source=self.source, audit_service=self.audit_service
+            )
+            existing_document_ids = {
+                document_id
+                for (document_id,) in SupplierDocument.select(
+                    SupplierDocument.id
+                ).tuples()
+            }
+            tickets = self.source.fetch_supplier_tickets()
+            notes = self.source.fetch_supplier_promissory_notes()
+            documents = document_service.import_documents(tickets=tickets, notes=notes)
+            # Solo se concilian los documentos que ya existian antes de esta
+            # corrida: los recien importados abren su saldo tal cual el legacy.
+            changes = document_service.reconcile_legacy_changes(
+                user=user,
+                tickets=tickets,
+                notes=notes,
+                only_document_ids=existing_document_ids,
+            )
         except PermissionError:
             raise
         except Exception as exc:  # noqa: BLE001 - se informa al operador
             raise SupplierSyncError(f"No se pudo leer femagfab: {exc}") from exc
         openings = SupplierLedgerService(user.username).open_ledger_from_imports()
         result = SupplierSyncResult(
-            suppliers=suppliers, documents=documents, openings_created=openings
+            suppliers=suppliers,
+            documents=documents,
+            openings_created=openings,
+            legacy_changes=list(changes),
         )
         self.audit_service.record(
             user=user.username,
@@ -115,6 +154,8 @@ class FemagFabSupplierSyncService:
                 "excluded": documents.excluded_count,
                 "excluded_amount": str(documents.excluded_amount),
                 "openings_created": openings,
+                "legacy_adjustments": len(result.legacy_adjustments),
+                "legacy_conflicts": len(result.legacy_conflicts),
             },
             observation="Importación de productores y documentos desde femagfab.",
         )
