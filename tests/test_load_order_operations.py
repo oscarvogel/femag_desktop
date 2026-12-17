@@ -1,5 +1,5 @@
 from pathlib import Path
-from conftest import _valid_order_payload, _master_data
+from conftest import _crear_usuario, _valid_order_payload, _master_data
 
 import pytest
 
@@ -61,6 +61,7 @@ def test_operational_flow_emits_prints_again_and_annuls_order(db, tmp_path):
     from app.services.load_order_operation_service import LoadOrderOperationService
     from app.services.load_order_service import LoadOrderService
 
+    _crear_usuario("admin")
     data = _master_data()
     order = LoadOrderService(current_user="admin").create_order(**_complete_order_payload(data))
     operations = LoadOrderOperationService(current_user="admin", prints_dir=tmp_path)
@@ -68,7 +69,7 @@ def test_operational_flow_emits_prints_again_and_annuls_order(db, tmp_path):
     issued = operations.issue(order)
     first_print = operations.print_order(issued)
     second_print = operations.print_order(issued)
-    annulled = operations.annul(issued, can_annul=True, reason="Prueba operativa")
+    annulled = operations.annul(issued, reason="Prueba operativa")
 
     assert issued.status == LoadOrder.STATUS_ISSUED
     assert Path(first_print).exists()
@@ -98,10 +99,11 @@ def test_operational_flow_rejects_reissuing_but_prints_annulled_order(db, tmp_pa
     from app.services.load_order_operation_service import LoadOrderOperationService
     from app.services.load_order_service import LoadOrderService
 
+    _crear_usuario("admin")
     data = _master_data()
     order = LoadOrderService(current_user="admin").create_order(**_valid_order_payload(data))
     operations = LoadOrderOperationService(current_user="admin", prints_dir=tmp_path)
-    annulled = operations.annul(order, can_annul=True, reason="Prueba operativa")
+    annulled = operations.annul(order, reason="Prueba operativa")
 
     with pytest.raises(ValueError, match="anulada"):
         operations.issue(annulled)
@@ -112,11 +114,15 @@ def test_operational_flow_rejects_reissuing_but_prints_annulled_order(db, tmp_pa
 
 
 def test_operational_flow_requires_permission_to_annul(db, tmp_path):
+    from app.models.load_orders import LoadOrder
     from app.services.load_order_operation_service import LoadOrderOperationService
     from app.services.load_order_service import LoadOrderService
 
+    _crear_usuario("secretaria", "Secretaría")
     data = _master_data()
     order = LoadOrderService(current_user="secretaria").create_order(**_valid_order_payload(data))
 
     with pytest.raises(PermissionError, match="permiso"):
-        LoadOrderOperationService(current_user="secretaria", prints_dir=tmp_path).annul(order, can_annul=False, reason="Prueba sin permiso")
+        LoadOrderOperationService(current_user="secretaria", prints_dir=tmp_path).annul(order, reason="Prueba sin permiso")
+
+    assert LoadOrder.get_by_id(order.id).status == LoadOrder.STATUS_PENDING

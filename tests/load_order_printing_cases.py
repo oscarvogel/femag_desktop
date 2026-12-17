@@ -340,9 +340,11 @@ def test_pdf_marks_annulled_order_without_changing_status(db, tmp_path):
     from app.models.load_orders import LoadOrder
     from app.services.load_order_operation_service import LoadOrderOperationService
     from app.services.load_order_print_service import LoadOrderPrintService
+    from conftest import _crear_usuario
 
+    _crear_usuario("admin")
     order = _order()
-    annulled = LoadOrderOperationService(current_user="admin", prints_dir=tmp_path).annul(order, can_annul=True, reason="Anulación de prueba")
+    annulled = LoadOrderOperationService(current_user="admin", prints_dir=tmp_path).annul(order, reason="Anulación de prueba")
 
     pdf_path = LoadOrderPrintService(current_user="admin").export_pdf(annulled, tmp_path)
     text = _pdf_text(pdf_path)

@@ -54,6 +54,26 @@ def db():
     TEST_DB.close()
 
 
+def _crear_usuario(username, profile_name="Administrador", *, active=True):
+    """Crea un usuario real con los permisos sembrados de su perfil (#1078).
+
+    Los servicios que controlan el permiso en la capa de servicio buscan el
+    ``User`` por nombre, así que los tests que anulan tienen que crear el
+    usuario en vez de pasar un booleano ``can_annul``.
+    """
+    from app.models.security import User, UserProfile
+    from app.services.permission_service import PermissionService
+
+    PermissionService().seed_defaults()
+    existing = User.get_or_none(User.username == username)
+    if existing is not None:
+        return existing
+    profile = UserProfile.get(UserProfile.name == profile_name)
+    return User.create(
+        username=username, password_hash="x", profile=profile, active=active
+    )
+
+
 def _master_data():
     from app.models.masters import Carrier, Client, ClientAddress, Driver, PalletType, Product, Truck
 

@@ -23,6 +23,7 @@ from app.models.stock import StockMovement
 from app.services.load_order_operation_service import LoadOrderOperationService
 from app.services.load_order_service import LoadOrderService
 from app.services.stock_service import StockService
+from conftest import _crear_usuario
 
 
 def _product(name="BOLSAS DE FECULA NATIVA", peso="25.000"):
@@ -128,12 +129,13 @@ def test_emitir_dos_veces_no_descuenta_dos_veces(db):
 
 def test_anular_una_orden_emitida_devuelve_la_mercaderia(db):
     """La mercaderia nunca llego a salir, asi que el stock tiene que volver."""
+    _crear_usuario("admin")
     order, producto = _escena()
     servicio = LoadOrderOperationService(current_user="admin")
     servicio.issue(order)
     assert StockService.balance_for(producto).balance_kg == Decimal("-1000.000")
 
-    servicio.annul(order, can_annul=True, reason="No salio el camion")
+    servicio.annul(order, reason="No salio el camion")
 
     assert StockService.balance_for(producto).balance_kg == Decimal("0.000")
     # Quedan los dos movimientos: la salida y su reversa. Nada se borra.
@@ -144,13 +146,14 @@ def test_anular_una_orden_emitida_devuelve_la_mercaderia(db):
 
 def test_anular_una_orden_anulada_no_revierte_dos_veces(db):
     """La segunda anulacion no debe devolver la mercaderia otra vez."""
+    _crear_usuario("admin")
     order, producto = _escena()
     servicio = LoadOrderOperationService(current_user="admin")
     servicio.issue(order)
-    servicio.annul(order, can_annul=True, reason="No salio")
+    servicio.annul(order, reason="No salio")
 
     with pytest.raises(ValueError, match="ya esta anulada"):
-        servicio.annul(order, can_annul=True, reason="Otra vez")
+        servicio.annul(order, reason="Otra vez")
 
     assert StockMovement.select().count() == 2
     assert StockService.balance_for(producto).balance_kg == Decimal("0.000")
@@ -158,10 +161,11 @@ def test_anular_una_orden_anulada_no_revierte_dos_veces(db):
 
 def test_anular_una_orden_nunca_emitida_no_toca_el_stock(db):
     """Anular un borrador no genera movimientos: nunca hubo salida que revertir."""
+    _crear_usuario("admin")
     order, producto = _escena()
 
     LoadOrderOperationService(current_user="admin").annul(
-        order, can_annul=True, reason="Error de carga"
+        order, reason="Error de carga"
     )
 
     assert StockMovement.select().count() == 0

@@ -18,8 +18,10 @@ from app.models.load_orders import (
 from app.models.masters import Carrier, Client, ClientAddress, Driver, PalletType, Product, TipoIVA, Truck
 from app.models.system import NumberSequence
 from app.services.audit_service import AuditService
+from app.services.auth_service import AuthService
 from app.services.driver_availability_service import DriverAvailabilityService
 from app.services.master_service import MasterService
+from app.services.permission_service import PermissionService
 from app.services.money import compute_line_amounts, money_sum, money_to_float
 from app.services.pallet_composition_service import (
     AllocationDraft,
@@ -29,6 +31,20 @@ from app.services.pallet_composition_service import (
     RequestedLine,
 )
 from app.services.pricing import price_for_client_list
+
+
+def can_annul_load_orders(user) -> bool:
+    """Única fuente de la regla de permiso para anular órdenes de carga (#1078)."""
+    if user is None or not getattr(user, "active", False):
+        return False
+    if getattr(user, "profile", None) is None:
+        return False
+    return PermissionService().has_permission(
+        user,
+        "Operaciones",
+        "anular",
+        "Órdenes de carga",
+    )
 
 
 class LoadOrderService:
@@ -221,6 +237,11 @@ class LoadOrderService:
             raise ValueError(
                 "El cierre debe registrarse con LoadOrderClosureService para conservar su trazabilidad."
             )
+        if status == LoadOrder.STATUS_ANNULLED:
+            raise ValueError(
+                "La anulación debe registrarse con annul_order para conservar su trazabilidad: "
+                "para anular una orden no use change_status."
+            )
         persisted_order = LoadOrder.get_by_id(order.id)
         if persisted_order.status == LoadOrder.STATUS_CLOSED and status in LoadOrder.ACTIVE_STATUSES:
             raise ValueError(
@@ -284,17 +305,19 @@ class LoadOrderService:
             updated += 1
         return updated
 
-    def annul_order(self, order: LoadOrder, *, can_annul: bool, reason: str | None = None) -> LoadOrder:
-        if not can_annul:
+    def annul_order(self, order: LoadOrder, *, reason: str | None = None) -> LoadOrder:
+        user = AuthService._find_user_case_insensitive(self.current_user)
+        if user is None or not can_annul_load_orders(user):
             raise PermissionError("No tiene permiso para anular ordenes de carga.")
-        annulled = self.change_status(order, LoadOrder.STATUS_ANNULLED, reason=reason)
-        self.audit_service.record(
-            user=self.current_user,
-            module="Ordenes de carga",
-            action="anular",
-            record_ref=f"LoadOrder:{annulled.id}",
-            new_value={"status": annulled.status, "reason": reason},
-        )
+        with database_proxy.atomic():
+            annulled = self._change_status(order, LoadOrder.STATUS_ANNULLED, reason=reason)
+            self.audit_service.record(
+                user=self.current_user,
+                module="Ordenes de carga",
+                action="anular",
+                record_ref=f"LoadOrder:{annulled.id}",
+                new_value={"status": annulled.status, "reason": reason},
+            )
         return annulled
 
     def pending_count(self) -> int:

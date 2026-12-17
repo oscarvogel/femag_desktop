@@ -152,21 +152,26 @@ class LoadOrderOperationService:
             reprinted_at=datetime.now(),
         )
 
-    def annul(self, order: LoadOrder, *, can_annul: bool, reason: str | None = None) -> LoadOrder:
-        order = LoadOrder.get_by_id(order.id)
-        if order.status == LoadOrder.STATUS_ANNULLED:
-            raise ValueError("La orden ya esta anulada.")
-        if order.status == LoadOrder.STATUS_CLOSED:
-            raise ValueError("No se puede anular una orden cerrada.")
-        reason = (reason or "").strip()
-        if not reason:
-            raise ValueError("Debe indicar el motivo de la anulación.")
-        annulled = self.load_orders.annul_order(order, can_annul=can_annul, reason=reason)
-        self.account_ledger.reverse_for_load_order(annulled)
-        # Anular una orden emitida devuelve la mercaderia: la mercaderia nunca
-        # llego a salir, asi que el stock tiene que volver. No borra nada: deja
-        # el movimiento de salida y su contrario, con el motivo de la anulacion.
-        self.stock.reverse_dispatch(annulled, reason=f"Anulación de OC-{annulled.order_number:06d}: {reason}")
+    def annul(self, order: LoadOrder, *, reason: str | None = None) -> LoadOrder:
+        # Anular es UNA operación (#1078): estado, reverso contable y reverso
+        # de stock van en la misma transacción. Si cualquier paso falla, se
+        # revierte todo —incluidos historial, auditoría y chofer— y la
+        # excepción llega a la pantalla sin capturarla.
+        with database_proxy.atomic():
+            order = LoadOrder.get_by_id(order.id)
+            if order.status == LoadOrder.STATUS_ANNULLED:
+                raise ValueError("La orden ya esta anulada.")
+            if order.status == LoadOrder.STATUS_CLOSED:
+                raise ValueError("No se puede anular una orden cerrada.")
+            reason = (reason or "").strip()
+            if not reason:
+                raise ValueError("Debe indicar el motivo de la anulación.")
+            annulled = self.load_orders.annul_order(order, reason=reason)
+            self.account_ledger.reverse_for_load_order(annulled)
+            # Anular una orden emitida devuelve la mercaderia: la mercaderia nunca
+            # llego a salir, asi que el stock tiene que volver. No borra nada: deja
+            # el movimiento de salida y su contrario, con el motivo de la anulacion.
+            self.stock.reverse_dispatch(annulled, reason=f"Anulación de OC-{annulled.order_number:06d}: {reason}")
         return annulled
 
     def budget_timings_for_order(self, order: LoadOrder) -> list[str]:

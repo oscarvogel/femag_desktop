@@ -8,7 +8,7 @@ sobre con la primera dirección.
 import pytest
 from pypdf import PdfReader
 
-from conftest import _master_data
+from conftest import _crear_usuario, _master_data
 
 
 def _three_addresses_order(*, issue_status=None):
@@ -179,6 +179,7 @@ def test_issue_generates_one_movement_per_budget_and_annul_reverses_all(db):
     from app.models.accounting import ClientAccountMovement
     from app.models.budgets import Budget
 
+    _crear_usuario("admin")
     order, distributor, _addresses, _data = _three_addresses_order()
 
     operations, issued = _issue_complete(order)
@@ -205,7 +206,7 @@ def test_issue_generates_one_movement_per_budget_and_annul_reverses_all(db):
         == 4
     )
 
-    operations.annul(issued, can_annul=True, reason="prueba #1009")
+    operations.annul(issued, reason="prueba #1009")
     reversals = ClientAccountMovement.select().where(
         (ClientAccountMovement.client == distributor)
         & (ClientAccountMovement.is_reversal == True)  # noqa: E712

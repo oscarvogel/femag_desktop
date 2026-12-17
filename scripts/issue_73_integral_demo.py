@@ -11,8 +11,10 @@ from app.config.schema import ensure_runtime_schema
 from app.models.accounting import ClientAccountMovement
 from app.models.load_orders import LoadOrder
 from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, TipoIVA, Truck
+from app.models.security import User, UserProfile
+from app.services.auth_service import AuthService
 from app.services.load_order_operation_service import LoadOrderOperationService
-from app.services.load_order_service import LoadOrderService
+from app.services.load_order_service import LoadOrderService, can_annul_load_orders
 from app.services.permission_service import PermissionService
 
 
@@ -30,6 +32,7 @@ def run_integral_demo(
     database.connect(reuse_if_open=True)
     ensure_runtime_schema(database)
     PermissionService().seed_defaults()
+    _ensure_demo_user(username)
 
     masters = _ensure_demo_masters()
     order = _create_load_order(username, masters)
@@ -47,7 +50,7 @@ def run_integral_demo(
     order_pdf = operations.print_order(issued)
     regenerated_pdf = operations.print_order(issued)
 
-    annulled = operations.annul(issued, can_annul=True, reason="Anulación de demo integral #73")
+    annulled = operations.annul(issued, reason="Anulación de demo integral #73")
     originals = _movements_for(annulled, reversal=False)
     reversals = _movements_for(annulled, reversal=True)
     readme = _write_readme(
@@ -75,6 +78,30 @@ def run_integral_demo(
         "regenerated_pdf": regenerated_pdf,
         "readme": readme,
     }
+
+
+def _ensure_demo_user(username: str) -> User:
+    """El demo anula de verdad: necesita un usuario activo con permiso (#1078).
+
+    Si el usuario ya existe no se lo modifica: el script acepta cualquier base,
+    asi que no debe elevar permisos ni reactivar usuarios reales. Si el
+    existente no puede anular ordenes, se aborta antes de crear datos.
+    """
+    existing = AuthService._find_user_case_insensitive(username)
+    if existing is not None:
+        if not can_annul_load_orders(existing):
+            raise ValueError(
+                f"El usuario '{username}' ya existe y no tiene permiso para anular ordenes de carga. "
+                "Use otro --username."
+            )
+        return existing
+    profile = UserProfile.get(UserProfile.name == "Administrador")
+    return User.create(
+        username=username,
+        password_hash="x",
+        profile=profile,
+        active=True,
+    )
 
 
 def _ensure_demo_masters() -> dict:
