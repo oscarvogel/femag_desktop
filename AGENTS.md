@@ -14,6 +14,54 @@ Este archivo define como deben trabajar Codex y otros agentes en FEMAG Desktop. 
 - No borrar codigo, pantallas, modelos, migraciones, scripts o datos demo sin justificarlo en el issue y en el PR.
 - Preferir soluciones simples, explicitas y faciles de validar.
 
+## Referencia estrategica obligatoria
+
+Esta referencia, la regla Agentic First y la Definition of Done - Agentic First estan vigentes: el dueño del producto aprobo la vision el 17/12/2026 (D-2026-12-17-07 en la memoria Vogel).
+
+- Antes de disenar o modificar funcionalidades de negocio nuevas o modificadas, leer `VISION.md` y los documentos de `docs/architecture/AGENTIC_*.md` que apliquen.
+- La vision Agentic First orienta las decisiones de producto, arquitectura, desarrollo y experiencia de usuario. Si una propuesta se aparta de la vision, documentar la justificacion y obtener aprobacion antes de avanzar.
+- El detalle de arquitectura, seguridad, UX, auditoria y roadmap vive en `docs/architecture/`.
+
+## Regla Agentic First
+
+Toda funcionalidad de negocio nueva o modificada debera disenarse contemplando dos interfaces:
+
+1. Interfaz tradicional PyQt5.
+2. Interfaz agentica.
+
+Ambas deberan utilizar los mismos casos de uso, reglas de negocio, permisos y validaciones.
+
+Principios obligatorios:
+
+- Una unica logica de negocio.
+- Servicios reutilizables.
+- Separacion entre presentacion y negocio.
+- Contratos estructurados.
+- Permisos por usuario, perfil, menu y accion.
+- Aislamiento por empresa cuando corresponda.
+- Resolucion de entidades.
+- Validacion de parametros.
+- Vistas previas.
+- Confirmaciones segun riesgo.
+- Transacciones.
+- Idempotencia.
+- Concurrencia.
+- Auditoria.
+- Resultados estructurados.
+- Pruebas de paridad.
+- Documentacion funcional.
+- Contexto de pantalla.
+
+Prohibiciones:
+
+- No permitir SQL arbitrario generado por IA.
+- No permitir que el agente escriba directamente sobre modelos Peewee, tablas MySQL o archivos DBF.
+- No utilizar automatizacion de clics como arquitectura principal.
+- No duplicar servicios existentes.
+- No introducir refactors masivos sin justificacion.
+
+La clasificacion de riesgo R0-R4, las confirmaciones y los controles operativos se rigen por `docs/architecture/AGENTIC_SECURITY_POLICY.md`. La cobertura agentica se registra segun `docs/architecture/AGENTIC_SYSTEM_AUDIT.md`.
+
 ## Skills de trabajo obligatorias
 
 - Antes de abordar cambios en FEMAG, leer y aplicar `clean-ddd-hexagonal` de `https://github.com/ccheney/robust-skills`, instalada para Codex. Revisar limites entre presentacion, casos de uso, dominio y adaptadores; mantener decisiones de negocio fuera de la UI y dependencias hacia el dominio.
@@ -215,6 +263,24 @@ Cuando el PR ya esta mergeado a `main` y los tests locales pasan, el candidate s
 
 Si los tests locales fallan, no se genera el RC: se corrige y se vuelve a validar.
 
+## Definition of Done - Agentic First
+
+Toda funcionalidad de negocio nueva o modificada debera poder utilizarse desde ambas interfaces (PyQt5 y agentica), salvo excepcion explicita, justificada, documentada y aprobada.
+
+Mientras se construye la infraestructura agentica, exigir:
+
+- Casos de uso reutilizables.
+- Contratos definidos.
+- Separacion de logica de negocio.
+- Permisos verificables.
+- Registro de deuda de cobertura agentica.
+
+No bloquear correcciones urgentes, regresiones ni la continuidad operativa por la ausencia temporal de infraestructura agentica.
+
+Cuando la infraestructura este disponible, exigir progresivamente cobertura agentica efectiva.
+
+Una excepcion se registra como `DOCUMENTED_EXCEPTION` en la auditoria/cobertura con motivo, responsable y condicion de revision (ver `docs/architecture/AGENTIC_SECURITY_POLICY.md`).
+
 ## Criterio de listo
 
 Un cambio esta listo cuando:
@@ -226,6 +292,7 @@ Un cambio esta listo cuando:
 - Si habia un flujo roto, queda reparado o se declara como pendiente real.
 - El PR deja claro que se cambio, como se valido y que riesgo queda.
 - El issue padre o tracking issue queda actualizado con el cierre operativo.
+- Si es una funcionalidad de negocio nueva o modificada, declara su cumplimiento de la regla Agentic First: cobertura en ambas interfaces o deuda de cobertura agentica registrada (y excepcion documentada si corresponde). Este item no aplica a correcciones de bugs, regresiones, documentacion, tests ni tareas operativas.
 
 <!-- BEGIN VOGEL SHARED MEMORY -->
 ## Memoria compartida Vogel

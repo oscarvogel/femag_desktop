@@ -162,6 +162,25 @@ python -m compileall app webapp
 
 Agregar test o smoke enfocado si existe. Adjuntar evidencia de salida A4, PDF o preview cuando aplique. Screenshots o archivos de evidencia solo si ayudan a revisar el resultado.
 
+### Documentacion estrategica Agentic First (Fase 0)
+
+Un PR exclusivamente documental de `VISION.md`, `docs/architecture/AGENTIC_*.md`, `AGENTS.md`, `README.md` o criterios de validacion ejecuta la matriz **Solo documentacion** (`git diff --check`, `git diff --cached --check`, `python -m pytest`, `python -m compileall app webapp`, `python -m app.main --smoke`). No ejecuta screenshots; se deja constancia escrita.
+
+La auditoria debe declarar el SHA de commit y de arbol auditados; los conteos (pantallas, operaciones, servicios) se recalculan si `main` avanzo y se fechan. No se publican porcentajes de cobertura inventados.
+
+### Funcionalidad agentica (desde Fase 1)
+
+Ademas de la validacion del tipo de cambio principal (logica, UX, impresion, etc.), todo PR que agregue o modifique una capacidad agentica debe:
+
+- declarar el `CapabilityDescriptor` (riesgo R0-R4, permiso, contrato de entrada/salida, confirmacion, idempotencia) y su deuda de cobertura si no aplica;
+- probar paridad entre interfaz tradicional y agente con el mismo caso de uso, resultado y validaciones;
+- probar permisos (incluido "sin permiso" y usuario desactivado), confirmacion por riesgo, vencimiento, revalidacion de estado/saldo/version, prevencion de reejecucion por idempotencia y auditoria antes/despues;
+- probar la degradacion sin proveedor de IA configurado o caido y que el arranque/smoke no cargan infraestructura de IA;
+- verificar que no hay SQL generado por IA ni escritura directa del agente sobre modelos/tablas/DBF y que el proveedor no se llama dentro de una transaccion de base;
+- registrar en el PR que validaciones se ejecutaron y cuales no (con motivo real).
+
+Los tests de concurrencia contra MySQL real siguen siendo opcionales y se saltan si no estan `FEMAG_TEST_MYSQL_*`; si la capacidad toca un circuito con bloqueo real, validar contra MySQL/MariaDB real antes de habilitar escritura agentica.
+
 ### Datos demo / seed
 
 Ejecutar:
