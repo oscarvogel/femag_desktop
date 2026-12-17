@@ -7,12 +7,13 @@ Documento hermano de [`VISION.md`](../../VISION.md), [`AGENTIC_ARCHITECTURE.md`]
 
 Diseñar el espacio de trabajo desde el cual un usuario puede realizar toda su jornada laboral: el **Centro de operaciones IA**, integrado al menú lateral existente, más un **asistente contextual** disponible desde las pantallas tradicionales.
 
-No es una ventana de chat: es un puesto de trabajo con conversaciones, operaciones pendientes, borradores, actividad, alertas, acciones sugeridas, formularios dinámicos, tablas, gráficos, confirmaciones, reportes, impresión y navegación a registros relacionados.
+No es una ventana de chat: es un puesto de trabajo con conversaciones, operaciones pendientes, borradores, actividad, alertas, acciones sugeridas, tablas, gráficos, confirmaciones, reportes, impresión y navegación a registros relacionados.
 
 Principios de UX:
 
 - El usuario expresa qué necesita en su lenguaje; el sistema pregunta lo que falta y no lo obliga a conocer la estructura interna ni a memorizar procedimientos.
-- **No se duplican formularios ni validaciones.** Lo que se muestra en el centro de operaciones son los mismos datos, reglas y servicios que la pantalla tradicional; el formulario dinámico y la vista previa delegan la validación en los casos de uso.
+- **La acción abre su ventana (D-2026-12-17-08, ampliada a todas las acciones por D-2026-12-17-09).** Cuando el usuario pide una acción, el asistente abre directamente la ventana de esa acción con el registro y los datos que el usuario ya dijo, en lugar de pedir esos datos en el chat; los criterios de implementación completos están en §4.2 (propuestos, a validar antes de implementar).
+- **No se duplican formularios ni validaciones.** Lo que se muestra en el centro de operaciones son los mismos datos, reglas y servicios que la pantalla tradicional; la vista previa delega la validación en los casos de uso.
 - Se respetan los componentes, branding, tokens visuales y el checklist UX previo de `docs/LOOP_ENGINEERING.md`.
 - La pantalla del cliente es de **1638x969** y también debe verse bien a **1366x768**: la vista principal va dentro de un `QScrollArea` cuando supere la altura; nada de comprimir layouts ni superponer widgets.
 - La IA se presenta como una capacidad disponible según permisos; cuando no está configurada o falla, se explica y el resto de la aplicación sigue igual.
@@ -25,6 +26,7 @@ Principios de UX:
 - **Navegación bidireccional:**
   - Desde un resultado del agente: enlaces/botones "Abrir orden", "Abrir cliente", "Ver cuenta corriente", "Imprimir" que navegan a la pantalla/registro con `route_key` + id, respetando permisos.
   - Desde una pantalla tradicional: "Continuar en el agente" cuando hay un borrador o consulta en curso de esa entidad.
+  - **Pedido de una acción:** el asistente abre directamente la ventana de la acción pedida con el registro y los datos que el usuario ya dijo (D-2026-12-17-08, ampliada por D-2026-12-17-09); si falta saber cuál es el registro o hay varios candidatos, pregunta antes de abrirla. Los criterios completos y su estado están en §4.2.
   - Un borrador generado en conversación puede abrirse en el formulario tradicional (prellenado) y guardarse desde allí con las validaciones normales; al guardar, la operación en el agente queda convertida.
   - Una operación iniciada en el formulario tradicional puede continuar en el agente (p. ej. "revisá este borrador" o "completá lo que falta") tomando la entidad como contexto.
 
@@ -41,7 +43,7 @@ Principios de UX:
 │ ▸ Centro de  │  │ mensajes del usuario / agente           │  │  • Borradores │
 │   operaciones│  │ resultados: tablas, fichas, gráficos,  │  │  • Actividad  │
 │ ▸ Producción │  │ documentos, botones de acción          │  │  • Alertas    │
-│ ▸ Operaciones│  │ vista previa / formulario dinámico     │  │  • Acciones   │
+│ ▸ Operaciones│  │ vista previa / resultado de la ventana │  │  • Acciones   │
 │ ▸ Informes   │  │ confirmación según riesgo              │  │    sugeridas  │
 │ ▸ Maestros   │  ├────────────────────────────────────────┤  │               │
 │ ▸ Cuenta cte.│  │ compositor: texto, voz, adjuntar,      │  │               │
@@ -68,13 +70,27 @@ Principios de UX:
 - El agente muestra qué entendió antes de operaciones R2+ ("Vas a registrar un pago…") y qué datos usó (cotización, fecha, medio de pago).
 - Cancelar una generación en curso detiene el indicador y descarta la respuesta tardía; el mensaje del usuario queda registrado.
 
-### 4.2 Formularios dinámicos y vistas previas
+### 4.2 Apertura de la ventana de la acción pedida
 
-- Cada capacidad con `prepare()` devuelve un **borrador** que se muestra como formulario dinámico: campos editables con los mismos controles del proyecto (combo autocomplete para catálogos, spinbox/valor monetario para importes calculados de solo lectura, fechas con límites de fecha), etiquetas de obligatorio y advertencias.
-- Los campos que calcula el negocio (total, saldo, cotización, numeración, rendimiento) se muestran como **calculados por el sistema** y se actualizan al editar; no se aceptan como texto libre.
-- Al editar un borrador, los cambios vuelven al servicio de vista previa (no se recalcula en el cliente ni en el modelo). Si la revalidación cambia el resultado, se avisa.
-- El botón principal de confirmación indica la acción concreta ("Confirmar pago de USD 5.000 a González") y el riesgo: R2 confirmación simple; R3 confirmación explícita con resumen de importes/monedas/cotización; R4 confirmación + clave de administrador.
-- "Abrir en formulario" lleva el borrador a la pantalla tradicional equivalente cuando existe (misma entidad, prellenada); "Guardar" vuelve a ejecutar por el caso de uso normal.
+**Decisión del dueño (D-2026-12-17-08, ampliada a todas las acciones por D-2026-12-17-09, 17/12/2026):** cuando el usuario pide una acción, el asistente abre directamente la ventana de esa acción, con el registro y los datos que el usuario ya dijo, en lugar de pedir esos datos en el chat.
+
+**Criterios de implementación PROPUESTOS, a validar antes de implementar (no aprobados ni implementados):**
+
+- La ventana se abre con el registro y los datos que el usuario ya dijo. Si falta saber cuál es o hay varios, el asistente pregunta antes de abrirla.
+- El usuario confirma en la ventana y graba el servicio de siempre, con su permiso, motivo y clave según el circuito de cada acción. El asistente no graba. La confirmación R2–R4 ocurre en la ventana, sin cambiar los niveles de riesgo ni la autorización de administrador vigente para cada acción.
+- Al cerrar, el chat informa el resultado o que se canceló.
+- El permiso se valida antes de abrir y otra vez en el servicio.
+- Las consultas (R0) se responden en el chat, con enlaces para abrir la pantalla.
+- Qué ventana abrir entre todas las acciones se apoya en el catálogo de capacidades de la arquitectura (§5.3 de [`AGENTIC_ARCHITECTURE.md`](AGENTIC_ARCHITECTURE.md)): el descriptor declara la ventana asociada junto a los demás datos de la capacidad, sin un segundo registro.
+
+Nota: estos criterios propuestos no cambian la política R0–R4 ni las áreas protegidas; en particular, anular un remito sigue requiriendo autorización de administrador según la documentación vigente (§7.4).
+
+**Eliminación del formulario dinámico en el chat — PROPUESTA de Claude (el dueño lo ve complejo; se aprueba con el PR):**
+
+- Motivo: el formulario dinámico obliga a rehacer y mantener por duplicado buscadores, cálculos y validaciones que las ventanas ya tienen.
+- Si una acción no tiene ventana, se crea una ventana normal, que también sirve sin el asistente.
+- En el chat quedan la conversación, las preguntas para desambiguar, los resultados de las consultas, los enlaces y el resultado de la ventana.
+- Las operaciones compuestas y la ejecución sin ventana no se redefinen aquí: el hueco que deja quitar el formulario dinámico queda como punto abierto en §10.9 de [`AGENTIC_ARCHITECTURE.md`](AGENTIC_ARCHITECTURE.md).
 
 ### 4.3 Resultados estructurados
 
@@ -101,7 +117,8 @@ Reglas de contexto:
 - Si el usuario nombra otra entidad, prevalece lo que dijo sobre la pantalla actual (se aclara: "Entendí que te referís a X, no al cliente seleccionado").
 - Si el usuario no tiene permiso sobre la entidad seleccionada o sobre la consulta, se informa sin revelar datos.
 - El panel muestra el contexto activo como chip ("Cliente: González") con opción de quitarlo.
-- La respuesta se presenta en el panel/diálogo sin expulsar al usuario de la pantalla; los enlaces permiten abrir el registro relacionado o continuar en el formulario tradicional.
+- La respuesta se presenta en el panel/diálogo sin expulsar al usuario de la pantalla (salvo la apertura de la ventana de la acción pedida, según el punto siguiente); los enlaces permiten abrir el registro relacionado o continuar en el formulario tradicional.
+- Si el pedido desde el asistente contextual es una acción, el asistente abre directamente su ventana con la entidad del contexto cuando es inequívoca o con la que el usuario nombró; si falta saber cuál es o hay varios candidatos, pregunta antes de abrirla (§4.2).
 - Continuidad bidireccional: un borrador abierto en el formulario tradicional puede volver al asistente para completarse; una operación del asistente puede abrir la pantalla existente con los datos prellenados (nunca una copia distinta del formulario).
 
 ## 6. Proactividad (Fase 10, diseño futuro)
@@ -147,6 +164,8 @@ Reglas:
 ## 7. Casos de uso de referencia (experiencia objetivo)
 
 Cada escenario se documenta como experiencia objetivo. El "estado del circuito" indica si el servicio subyacente existe y está validado al cierre de la Fase 0; el detalle con archivos está en [`AGENTIC_SYSTEM_AUDIT.md`](AGENTIC_SYSTEM_AUDIT.md). El agente no expone un circuito incompleto como terminado.
+
+Cuando un escenario pide una acción, la vista previa y la confirmación ocurren en la ventana de esa acción, abierta directamente por el asistente (§2); los criterios completos están en §4.2.
 
 ### 7.1 Orden de carga
 
@@ -264,6 +283,14 @@ Cada escenario se documenta como experiencia objetivo. El "estado del circuito" 
 - Nada se envía automáticamente; el usuario ve la lista de destinatarios, documentos y canal antes de confirmar.
 - Resultado: borradores/estados de cuenta listos, estado de cada envío y auditoría.
 - Circuito subyacente: estados de cuenta, envío por correo/WhatsApp y cobranzas implementados; el envío masivo se rige por la política de riesgo.
+
+### 7.14 Anular una orden de carga o un remito
+
+**Usuario:** "Quiero anular orden de carga" o "anular remito" (con el registro que ya dijo, p. ej. su número).
+
+- Por la decisión D-2026-12-17-08, ampliada a todas las acciones por D-2026-12-17-09, el asistente abre directamente la ventana pedida (anular orden de carga o anular remito) con el registro y los datos ya dichos.
+- Los criterios de implementación completos están solo en §4.2 (propuestos, a validar antes de implementar); anular un remito sigue requiriendo autorización de administrador según la documentación vigente (§7.4).
+- Circuito subyacente y deuda verificada en el código: las ventanas de anulación existen, pero el flujo está dentro de cada pantalla y depende de la fila seleccionada: `annul()` en `app/ui/desktop_app.py` y en `app/ui/load_order_workspace_restore_extension.py` para órdenes de carga, y `_annul_selected` en `app/ui/remittances.py` para remitos. Antes de que el asistente las use hay que poder abrir el flujo por registro (no solo por la fila seleccionada), con una única implementación compartida para la anulación de órdenes. Hasta entonces, este escenario describe la experiencia objetivo y no está implementado para el asistente.
 
 ## 8. Accesibilidad, ergonomía y validación visual
 

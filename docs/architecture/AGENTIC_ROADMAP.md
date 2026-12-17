@@ -83,7 +83,7 @@ El pedido original proponía fases por dominio (leer, escribir, remitos, F150, t
 **Entregables:**
 
 - Página/panel "Centro de operaciones" integrado al sidebar (ruta y permiso propio; flag `FEMAG_AGENT_ENABLED`/equivalente en OFF por defecto) y acceso desde el asistente contextual en pantallas seleccionadas.
-- Bandeja de operaciones pendientes, conversación, formularios dinámicos, vista previa de resultados, confirmación explícita con resumen de riesgo R0–R4 (R0 sin confirmación; R1+ con vista previa), estados vacío/cargando/error/sin proveedor, adjuntos (imagen/PDF) con aviso de envío externo.
+- Bandeja de operaciones pendientes, conversación, vista previa de resultados, confirmación explícita con resumen de riesgo R0–R4 (R0 sin confirmación; R1+ con vista previa), estados vacío/cargando/error/sin proveedor, adjuntos (imagen/PDF) con aviso de envío externo.
 - Accesibilidad y layout validado a 1638x969 y 1366x768 con `QScrollArea` donde corresponda; no comprimir layouts.
 - Registro de degradación: sin proveedor configurado, el flujo manual existente no se afecta y el asistente informa.
 
