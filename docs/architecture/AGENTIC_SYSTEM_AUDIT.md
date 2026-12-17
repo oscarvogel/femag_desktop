@@ -3,6 +3,8 @@
 Estado: **documento de auditoría de Fase 0** (diciembre de 2026). Solo lectura sobre el código; no modificó código, UI, modelos, migraciones ni datos.
 Documentos relacionados: [`VISION.md`](../../VISION.md) · [`AGENTIC_ARCHITECTURE.md`](AGENTIC_ARCHITECTURE.md) · [`AGENTIC_SECURITY_POLICY.md`](AGENTIC_SECURITY_POLICY.md) · [`AGENTIC_WORKSPACE_UX.md`](AGENTIC_WORKSPACE_UX.md) · [`AGENTIC_ROADMAP.md`](AGENTIC_ROADMAP.md)
 
+Actualización 17/12/2026: después del commit auditado (`b55f9a7`) se mergeó #1073 (`19508d1`) y se cerró #1070. Los conteos y estados de este documento corresponden al commit auditado.
+
 ## 0. Datos de la auditoría
 
 | Dato | Valor verificado |
@@ -360,6 +362,8 @@ Remitos reales, F150 real, importación DBF/MySQL, lógica pesada de liquidacion
 | S14 | Reconciliar cambios legacy | `SupplierLegacyChangesDialog` | Reconciliación de cuenta corriente | E | UI | S | — | R4 | LEGACY_OWNED | Datos legacy; requiere validación específica |
 | S15 | Importar maestros de proveedores | Cuenta corriente / importación | `SupplierImportService` | E | UI | N | IDEM | R4 | LEGACY_OWNED | Origen FEMAGFAB/legacy |
 | S16 | Imprimir recibo de pago de productor / exportar | Cuenta corriente productores | `SupplierPaymentReceiptPrintService`, reportes | L | UI | S | — | R0 | REUSABLE_USE_CASE | Sin efecto de negocio |
+
+Nota sobre S02 y S15: la clasificación R4 aplica cuando la importación o sincronización con FEMAGFAB la dispara el agente. El botón «Importar desde femagfab», la sincronización automática al abrir Cuenta corriente productores (D-2026-12-17-03) y el ajuste de saldos al reimportar (D-2026-12-17-05) conservan sus permisos actuales.
 
 ### 6.8 Tesorería (solo ARS)
 

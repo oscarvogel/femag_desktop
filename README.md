@@ -8,7 +8,7 @@ El proyecto apunta a ordenar la operatoria administrativa y de despacho con una 
 
 FEMAG Desktop esta en proceso de transformarse en una plataforma **nativamente agentica**: cada usuario podra realizar su jornada laboral desde un unico espacio de trabajo inteligente, expresando que necesita en lenguaje natural, voz, documentos o imagenes, sin dejar de usar las pantallas tradicionales ni perder reglas de negocio, permisos, auditoria y continuidad operativa.
 
-- Documento de referencia obligatorio: [`VISION.md`](VISION.md).
+- Documento de referencia obligatorio una vez aprobado por el dueño (propuesta pendiente de aprobacion, P-2026-12-17-01 en la memoria Vogel): [`VISION.md`](VISION.md).
 - Regla de trabajo y Definition of Done: [`AGENTS.md`](AGENTS.md).
 - Auditoria funcional, arquitectura, seguridad, UX y roadmap: [`docs/architecture/`](docs/architecture/README.md).
 

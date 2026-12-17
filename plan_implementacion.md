@@ -1665,9 +1665,9 @@ La Fase 1 se considera completa cuando:
 
 # 17. Actualización Agentic First (diciembre de 2026)
 
-Este documento conserva el plan inicial y su historia. La dirección estratégica vigente es la transformación de FEMAG Desktop hacia una plataforma **nativamente agéntica** (Agentic First):
+Este documento conserva el plan inicial y su historia. La dirección estratégica propuesta, pendiente de aprobación del dueño (P-2026-12-17-01 en la memoria Vogel), es la transformación de FEMAG Desktop hacia una plataforma **nativamente agéntica** (Agentic First):
 
-* Visión y principios obligatorios: [`VISION.md`](VISION.md).
+* Visión y principios obligatorios una vez aprobada la visión: [`VISION.md`](VISION.md).
 * Regla de trabajo y Definition of Done: [`AGENTS.md`](AGENTS.md).
 * Auditoría funcional, arquitectura, seguridad, UX y roadmap por fases: [`docs/architecture/README.md`](docs/architecture/README.md).
 * Tracking estratégico: issue [#1074](https://github.com/oscarvogel/femag_desktop/issues/1074).
@@ -1676,5 +1676,5 @@ Reglas de convivencia:
 
 * Se mantienen Python, PyQt5, Peewee, MySQL y la arquitectura de escritorio. No se migra a web por esta iniciativa.
 * Las entregas 1 a 4 y los issues históricos de este plan no se reescriben; lo que cambie de alcance se documenta en el issue correspondiente.
-* Toda funcionalidad de negocio nueva o modificada contempla la interfaz tradicional PyQt5 y la interfaz agéntica sobre los mismos casos de uso, permisos y validaciones, o registra deuda de cobertura agéntica.
+* Una vez aprobada la visión, toda funcionalidad de negocio nueva o modificada contempla la interfaz tradicional PyQt5 y la interfaz agéntica sobre los mismos casos de uso, permisos y validaciones, o registra deuda de cobertura agéntica.
 * La implementación del agente es por fases chicas y verificables; no se avanza si el flujo actual está roto ni se tocan áreas protegidas sin issue explícito.

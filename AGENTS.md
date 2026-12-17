@@ -16,7 +16,9 @@ Este archivo define como deben trabajar Codex y otros agentes en FEMAG Desktop. 
 
 ## Referencia estrategica obligatoria
 
-- Antes de disenar o modificar funcionalidades, leer `VISION.md` y los documentos de `docs/architecture/AGENTIC_*.md` que apliquen.
+Esta referencia, la regla Agentic First y la Definition of Done - Agentic First rigen desde la aprobacion del dueño del producto (P-2026-12-17-01 en la memoria Vogel). Hasta entonces son orientativas.
+
+- Antes de disenar o modificar funcionalidades de negocio nuevas o modificadas, leer `VISION.md` y los documentos de `docs/architecture/AGENTIC_*.md` que apliquen.
 - La vision Agentic First orienta las decisiones de producto, arquitectura, desarrollo y experiencia de usuario. Si una propuesta se aparta de la vision, documentar la justificacion y obtener aprobacion antes de avanzar.
 - El detalle de arquitectura, seguridad, UX, auditoria y roadmap vive en `docs/architecture/`.
 
@@ -263,7 +265,7 @@ Si los tests locales fallan, no se genera el RC: se corrige y se vuelve a valida
 
 ## Definition of Done - Agentic First
 
-Toda funcionalidad de negocio nueva debera poder utilizarse desde ambas interfaces (PyQt5 y agentica), salvo excepcion explicita, justificada, documentada y aprobada.
+Toda funcionalidad de negocio nueva o modificada debera poder utilizarse desde ambas interfaces (PyQt5 y agentica), salvo excepcion explicita, justificada, documentada y aprobada.
 
 Mientras se construye la infraestructura agentica, exigir:
 
@@ -290,7 +292,7 @@ Un cambio esta listo cuando:
 - Si habia un flujo roto, queda reparado o se declara como pendiente real.
 - El PR deja claro que se cambio, como se valido y que riesgo queda.
 - El issue padre o tracking issue queda actualizado con el cierre operativo.
-- Declara su cumplimiento de la regla Agentic First: cobertura en ambas interfaces o deuda de cobertura agentica registrada (y excepcion documentada si corresponde).
+- Si es una funcionalidad de negocio nueva o modificada, declara su cumplimiento de la regla Agentic First: cobertura en ambas interfaces o deuda de cobertura agentica registrada (y excepcion documentada si corresponde). Este item no aplica a correcciones de bugs, regresiones, documentacion, tests ni tareas operativas.
 
 <!-- BEGIN VOGEL SHARED MEMORY -->
 ## Memoria compartida Vogel

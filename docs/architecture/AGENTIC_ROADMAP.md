@@ -165,7 +165,7 @@ El pedido original proponía fases por dominio (leer, escribir, remitos, F150, t
 
 **Objetivo:** pagos a productores, compensaciones, pagarés y movimientos de tesorería con controles completos.
 
-**Dependencias:** Fase 5; **#1042 cerrado** (épico de productores/tesorería en curso) y **#1068** (primera importación) resueltos; refactor de `TreasuryService` (permiso y auditoría internos, atomic en `register_movement`); sincronización FEMAGFAB y reconciliación legacy **no se exponen** (LEGACY_OWNED); validación del circuito de tesorería (la política prohíbe exponer capacidades financieras antes de verificar que el circuito está completo).
+**Dependencias:** Fase 5; **#1042 cerrado** (épico de productores/tesorería en curso) y **#1068** (primera importación) resueltos; refactor de `TreasuryService` (permiso y auditoría internos, atomic en `register_movement`); sincronización FEMAGFAB y reconciliación legacy **no se exponen** (LEGACY_OWNED; la importación o sincronización con FEMAGFAB disparada por el agente es R4 con clave de administrador, mientras el botón «Importar desde femagfab», la sincronización automática al abrir Cuenta corriente productores (D-2026-12-17-03) y el ajuste de saldos al reimportar (D-2026-12-17-05) conservan sus permisos actuales); validación del circuito de tesorería (la política prohíbe exponer capacidades financieras antes de verificar que el circuito está completo).
 
 **Entregables:** pago a productor R3 (imputación, retenciones, descuentos) con idempotencia; anulaciones R4 con doble control; pagaré R3 con numeración CAS; compensación R3 y anulación R4; cancelación de tickets FIFO R3; movimientos/transferencias de tesorería R3 y anulaciones/reversos R4; todo con auditoría (hoy ausente en tesorería).
 
