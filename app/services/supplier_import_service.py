@@ -82,11 +82,48 @@ class SupplierImportService:
         """Importa el maestro completo. Es idempotente: se puede repetir."""
         report = SupplierImportReport()
         rows = self.source.fetch_suppliers()
+        # Precarga unica para no consultar ficha y persona fila por fila (#1070).
+        fichas, suppliers_by_id, suppliers_by_normalized = self._load_indexes()
         for row in rows:
-            self._import_one(row, report)
+            self._import_one(
+                row,
+                report,
+                fichas=fichas,
+                suppliers_by_id=suppliers_by_id,
+                suppliers_by_normalized=suppliers_by_normalized,
+            )
         return report
 
-    def _import_one(self, row: LegacySupplier, report: SupplierImportReport) -> None:
+    @staticmethod
+    def _load_indexes():
+        fichas = {
+            ficha.source_key: ficha for ficha in SupplierLegacyCode.select()
+        }
+        suppliers = list(Supplier.select().order_by(Supplier.id))
+        suppliers_by_id = {supplier.id: supplier for supplier in suppliers}
+        # ``normalized_name`` no es unico (un alta manual del ABM puede repetir
+        # un nombre). Con duplicados manda el de menor id, el mismo que
+        # devolvia la consulta por fila antes de la precarga.
+        suppliers_by_normalized: dict[str, Supplier] = {}
+        for supplier in suppliers:
+            suppliers_by_normalized.setdefault(supplier.normalized_name, supplier)
+        return fichas, suppliers_by_id, suppliers_by_normalized
+
+    def _import_one(
+        self,
+        row: LegacySupplier,
+        report: SupplierImportReport,
+        *,
+        fichas=None,
+        suppliers_by_id=None,
+        suppliers_by_normalized=None,
+    ) -> None:
+        if (
+            fichas is None
+            or suppliers_by_id is None
+            or suppliers_by_normalized is None
+        ):
+            fichas, suppliers_by_id, suppliers_by_normalized = self._load_indexes()
         if row.is_placeholder:
             report.skipped.append(
                 SkippedSupplier(
@@ -103,16 +140,22 @@ class SupplierImportService:
             )
             return
         source_key = self.source.supplier_source_key(row.code)
-        ficha = SupplierLegacyCode.get_or_none(
-            SupplierLegacyCode.source_key == source_key
-        )
+        ficha = fichas.get(source_key)
         if ficha is not None:
-            self._update_existing(ficha, row, normalized, report)
+            supplier = suppliers_by_id[ficha.supplier_id]
+            self._update_existing(
+                ficha,
+                supplier,
+                row,
+                normalized,
+                report,
+                fichas=fichas,
+                suppliers_by_id=suppliers_by_id,
+                suppliers_by_normalized=suppliers_by_normalized,
+            )
             return
 
-        supplier = Supplier.get_or_none(
-            Supplier.normalized_name == normalized
-        )
+        supplier = suppliers_by_normalized.get(normalized)
         if supplier is None:
             supplier = Supplier.create(
                 name=row.name,
@@ -121,11 +164,13 @@ class SupplierImportService:
                 phone=row.phone or None,
                 identity_verified=False,
             )
+            suppliers_by_id[supplier.id] = supplier
+            suppliers_by_normalized[normalized] = supplier
             report.created += 1
         else:
             # Misma persona con otro codigo del legacy: se unifica.
             report.merged += 1
-        SupplierLegacyCode.create(
+        ficha = SupplierLegacyCode.create(
             supplier=supplier,
             source_instance=self.source.instance,
             code=row.code,
@@ -134,16 +179,21 @@ class SupplierImportService:
             locality=row.locality or None,
             phone=row.phone or None,
         )
+        fichas[source_key] = ficha
 
     def _update_existing(
         self,
         ficha: SupplierLegacyCode,
+        supplier: Supplier,
         row: LegacySupplier,
         normalized: str,
         report: SupplierImportReport,
+        *,
+        fichas=None,
+        suppliers_by_id=None,
+        suppliers_by_normalized=None,
     ) -> None:
         """Actualiza una ficha ya importada sin romper los documentos."""
-        supplier = ficha.supplier
         changed = False
         if ficha.name != row.name:
             ficha.name = row.name
@@ -169,19 +219,42 @@ class SupplierImportService:
             # le cambia la clave.
             if supplier.identity_verified or supplier.tax_id:
                 return
-            other = Supplier.get_or_none(
-                (Supplier.normalized_name == normalized)
-                & (Supplier.id != supplier.id)
+            other = (
+                suppliers_by_normalized.get(normalized)
+                if suppliers_by_normalized is not None
+                else None
             )
-            if other is not None:
+            if other is None or other.id == supplier.id:
+                # El indice en memoria guarda una persona por nombre: si apunta
+                # a esta misma (o no hay indice), se consulta como antes para
+                # no perder otra persona con el mismo nombre.
+                other = Supplier.get_or_none(
+                    (Supplier.normalized_name == normalized)
+                    & (Supplier.id != supplier.id)
+                )
+            if other is not None and other.id != supplier.id:
                 if other.identity_verified or other.tax_id:
                     return
                 self._merge(supplier, other, ficha)
+                if suppliers_by_normalized is not None:
+                    if suppliers_by_id is not None:
+                        suppliers_by_id.pop(other.id, None)
+                    if suppliers_by_normalized.get(other.normalized_name) is other:
+                        suppliers_by_normalized.pop(other.normalized_name, None)
+                    if fichas is not None:
+                        for loaded in fichas.values():
+                            if loaded.supplier_id == other.id:
+                                loaded.supplier = supplier
                 report.merged += 1
                 report.updated = max(report.updated - 1, 0)
                 return
+            if suppliers_by_normalized is not None:
+                if suppliers_by_normalized.get(supplier.normalized_name) is supplier:
+                    suppliers_by_normalized.pop(supplier.normalized_name, None)
             supplier.normalized_name = normalized
             supplier.save()
+            if suppliers_by_normalized is not None:
+                suppliers_by_normalized[normalized] = supplier
             report.updated += 1
 
     @staticmethod

@@ -790,12 +790,15 @@ def test_si_femagfab_tarda_mas_del_timeout_avisa_sin_bloquear(admin, monkeypatch
     page = SupplierLedgerPage(user=admin, current_username=admin.username)
     monkeypatch.setattr(page, "_make_sync_service", lambda: service)
     page.show()
-    assert _wait(lambda: "no respondió a tiempo" in page.sync_feedback.message)
+    assert _wait(lambda: "está tardando" in page.sync_feedback.message)
+    assert "sigue en segundo plano" in page.sync_feedback.message
     assert page.sync_status_label.isHidden()
-    # El trabajador termina despues del timeout sin pisar la pantalla.
+    # El worker sigue vivo y su resultado tardio se aplica al terminar (#1070).
+    assert page._auto_sync_worker is not None
+    assert page._auto_sync_token is not None
     assert _wait(lambda: page._auto_sync_worker is None, timeout=2.0)
-    assert "no respondió a tiempo" in page.sync_feedback.message
-    assert page._last_auto_sync_success_at is None
+    assert page.sync_feedback.message == ""
+    assert page._last_auto_sync_success_at is not None
     page.close()
 
 
