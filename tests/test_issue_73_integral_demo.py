@@ -56,6 +56,70 @@ def test_issue_73_integral_demo_runs_full_documental_flow(db, tmp_path):
     assert {movement.amount for movement in movements} == {0}
 
 
+def test_issue_73_integral_demo_rejects_existing_secretaria_user(db, tmp_path):
+    import pytest
+
+    from app.models.load_orders import LoadOrder
+    from app.models.security import User, UserProfile
+    from app.services.permission_service import PermissionService
+    from scripts.issue_73_integral_demo import run_integral_demo
+
+    PermissionService().seed_defaults()
+    profile = UserProfile.get(UserProfile.name == "Secretaría")
+    user = User.create(
+        username="issue73_existente",
+        password_hash="hash-original",
+        profile=profile,
+        active=True,
+    )
+
+    with pytest.raises(ValueError, match="--username"):
+        run_integral_demo(
+            database=db,
+            evidence_dir=tmp_path / "evidence",
+            username="issue73_existente",
+        )
+
+    persisted = User.get_by_id(user.id)
+    assert persisted.username == "issue73_existente"
+    assert persisted.password_hash == "hash-original"
+    assert persisted.profile_id == profile.id
+    assert persisted.active is True
+    assert LoadOrder.select().count() == 0
+
+
+def test_issue_73_integral_demo_rejects_existing_inactive_administrador_user(db, tmp_path):
+    import pytest
+
+    from app.models.load_orders import LoadOrder
+    from app.models.security import User, UserProfile
+    from app.services.permission_service import PermissionService
+    from scripts.issue_73_integral_demo import run_integral_demo
+
+    PermissionService().seed_defaults()
+    profile = UserProfile.get(UserProfile.name == "Administrador")
+    user = User.create(
+        username="issue73_inactivo",
+        password_hash="hash-original",
+        profile=profile,
+        active=False,
+    )
+
+    with pytest.raises(ValueError, match="--username"):
+        run_integral_demo(
+            database=db,
+            evidence_dir=tmp_path / "evidence",
+            username="issue73_inactivo",
+        )
+
+    persisted = User.get_by_id(user.id)
+    assert persisted.username == "issue73_inactivo"
+    assert persisted.password_hash == "hash-original"
+    assert persisted.profile_id == profile.id
+    assert persisted.active is False
+    assert LoadOrder.select().count() == 0
+
+
 def test_issue_73_integral_demo_cli_generates_file_sqlite_database(tmp_path):
     import sqlite3
 

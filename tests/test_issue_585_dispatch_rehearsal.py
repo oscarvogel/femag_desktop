@@ -12,7 +12,7 @@ Se ejecuta con ``pytest -s`` para ver la traza con los importes reales:
 from datetime import date, timedelta
 from decimal import Decimal
 
-from tests.conftest import _complete_order_for_issue, _master_data
+from tests.conftest import _complete_order_for_issue, _crear_usuario, _master_data
 
 PRECIO = 14200.0
 DESCUENTO = 5.0
@@ -62,6 +62,7 @@ def test_ensayo_de_despacho_con_reparto(db, tmp_path):
     from app.services.load_order_operation_service import LoadOrderOperationService
     from app.models.payments import ClientPayment
 
+    _crear_usuario("rehearsal")
     data = _master_data()
     service = LoadOrderOperationService(current_user="rehearsal")
     service.prints_dir = tmp_path
@@ -178,7 +179,7 @@ def test_ensayo_de_despacho_con_reparto(db, tmp_path):
         (ClientAccountMovement.load_order == otra)
         & (ClientAccountMovement.is_reversal == False)  # noqa: E712
     ).count()
-    service.annul(otra, can_annul=True, reason="Ensayo de anulacion")
+    service.annul(otra, reason="Ensayo de anulacion")
     reversals = list(
         ClientAccountMovement.select().where(
             (ClientAccountMovement.load_order == otra)

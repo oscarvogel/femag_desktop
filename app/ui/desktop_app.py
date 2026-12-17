@@ -85,7 +85,7 @@ from app.services.auth_service import AuthService
 from app.services.driver_availability_service import DriverBlockedError
 from app.services.load_order_closure_service import LoadOrderClosureService
 from app.services.load_order_operation_service import LoadOrderOperationService
-from app.services.load_order_service import LoadOrderService
+from app.services.load_order_service import LoadOrderService, can_annul_load_orders
 from app.services.load_order_traceability_service import LoadOrderTraceabilityService
 from app.services.money import compute_line_amounts
 from app.services.client_fiscal_service import ClientFiscalService
@@ -2792,7 +2792,6 @@ class FemagDesktopWindow(QMainWindow):
             try:
                 annulled = operation_service.annul(
                     order,
-                    can_annul=_can_annul_load_orders(self.user),
                     reason=dialog.reason(),
                 )
                 feedback.show_success(
@@ -5647,12 +5646,7 @@ def _can_annul_load_orders(user) -> bool:
     if user is None:
         return False
     try:
-        return PermissionService().has_permission(
-            user,
-            "Operaciones",
-            "anular",
-            "Órdenes de carga",
-        )
+        return can_annul_load_orders(user)
     except (InterfaceError, OperationalError):
         return False
 

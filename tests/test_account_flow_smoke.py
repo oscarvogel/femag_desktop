@@ -3,7 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pytest import approx
-from conftest import _complete_order_for_issue
+from conftest import _complete_order_for_issue, _crear_usuario
 
 from app.models.accounting import ClientAccountMovement
 from app.models.payments import ClientPayment
@@ -24,6 +24,7 @@ def test_full_account_flow_smoke(db):
     """
     from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, TipoIVA, Truck
 
+    _crear_usuario("admin")
     iva = TipoIVA.iva_default()
     product = Product.create(name="Smoke", unit="kg", precio_neto_base=1000.0, tipo_iva=iva)
     client = Client.create(
@@ -91,7 +92,7 @@ def test_full_account_flow_smoke(db):
     assert ClientPayment.select().count() == 2
 
     # 5. Anular OC -> solo se revierte el debito. Los pagos sobreviven.
-    LoadOrderOperationService(current_user="admin").annul(order, can_annul=True, reason="Anulación smoke")
+    LoadOrderOperationService(current_user="admin").annul(order, reason="Anulación smoke")
     movements = list(ClientAccountMovement.select().order_by(ClientAccountMovement.id))
     # 1 debito OC + 1 reverso OC + 2 pagos = 4 movimientos.
     assert len(movements) == 4

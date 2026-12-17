@@ -1,5 +1,5 @@
 import pytest
-from conftest import _master_data, _multi_client_data, _valid_order_payload
+from conftest import _crear_usuario, _master_data, _multi_client_data, _valid_order_payload
 
 
 def test_load_order_rejects_billable_service_as_product(db):
@@ -814,6 +814,7 @@ def test_blocked_driver_cannot_be_reused_until_order_is_closed_or_annulled(db):
     from app.services.load_order_closure_service import LoadOrderClosureService
     from app.services.load_order_service import LoadOrderService
 
+    _crear_usuario("admin")
     data = _master_data()
     service = LoadOrderService(current_user="admin")
     first = service.create_order(
@@ -852,7 +853,7 @@ def test_blocked_driver_cannot_be_reused_until_order_is_closed_or_annulled(db):
         products=[{"product": data["product"], "quantity": 50}],
         pallets=[],
     )
-    service.annul_order(second, can_annul=True, reason="Cliente cancela")
+    service.annul_order(second, reason="Cliente cancela")
 
     assert type(data["driver"]).get_by_id(data["driver"].id).available is True
 

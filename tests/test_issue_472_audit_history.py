@@ -5,7 +5,7 @@ from app.models.load_orders import LoadOrder
 from app.services.audit_history_service import AuditHistoryService
 from app.services.load_order_service import LoadOrderService
 from app.ui.audit_history_dialog import LoadOrderHistoryDialog
-from conftest import _master_data, _valid_order_payload
+from conftest import _crear_usuario, _master_data, _valid_order_payload
 
 
 def test_load_order_history_combines_status_and_audit_without_duplicates(db):
@@ -29,10 +29,11 @@ def test_load_order_history_combines_status_and_audit_without_duplicates(db):
 
 
 def test_load_order_history_shows_annulment_reason_once(db):
+    _crear_usuario("admin_auditoria")
     data = _master_data()
     service = LoadOrderService(current_user="admin_auditoria")
     order = service.create_order(**_valid_order_payload(data))
-    service.annul_order(order, can_annul=True, reason="Transportista incorrecto")
+    service.annul_order(order, reason="Transportista incorrecto")
 
     events = AuditHistoryService().load_order_history(order)
 

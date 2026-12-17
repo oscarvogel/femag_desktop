@@ -654,7 +654,6 @@ def _restored_load_order_page(self):
         try:
             annulled = operation_service.annul(
                 order,
-                can_annul=True,
                 reason=dialog.reason(),
             )
             selected_order_id["value"] = annulled.id
