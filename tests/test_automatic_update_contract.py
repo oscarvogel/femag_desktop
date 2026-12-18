@@ -118,6 +118,24 @@ def test_pilot_channel_is_opt_in_and_approval_has_no_embedded_token():
     assert 'ghp_' not in extension
 
 
+def test_background_update_installs_silently_and_relaunches():
+    """Actualizacion en segundo plano (espejo de ventaspy): descarga sin
+    bloquear, instalacion silenciosa y reapertura por /RELANZAR."""
+    service = UPDATE_SERVICE.read_text(encoding="utf-8")
+    extension = UPDATE_EXTENSION.read_text(encoding="utf-8")
+    iss = ISS.read_text(encoding="utf-8")
+    assert "def install_command" in service
+    assert "/VERYSILENT" in service
+    assert "/CLOSEAPPLICATIONS" in service
+    assert "Instalar ahora" in extension
+    assert "updateInstallButton" in extension
+    assert "aboutToQuit" in extension
+    assert "RestartApplications=no" in iss
+    assert "CloseApplications=yes" in iss
+    assert "Check: Relanzar" in iss
+    assert "function Relanzar" in iss
+
+
 def test_production_health_cli_is_available():
     main = MAIN.read_text(encoding="utf-8")
     assert '"--production-health-check"' in main

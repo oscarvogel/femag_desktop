@@ -25,12 +25,15 @@ Uninstallable=yes
 ArchitecturesAllowed=x64compatible
 SetupIconFile=..\app\ui\assets\branding\femag.ico
 UninstallDisplayIcon={app}\FEMAG Desktop.exe
-; Con la app abierta, el EXE no se reemplaza y el usuario sigue viendo la
-; version vieja: hay que cerrar la aplicacion antes de instalar. Con esto,
-; Inno Setup la cierra sola (tambien en instalacion silenciosa) y, si no
-; puede, avisa en vez de dejar el puesto con un build viejo.
+; Con la app abierta, el EXE no se reemplaza y el usuario seguiria viendo la
+; version vieja: Inno Setup cierra la aplicacion sola (tambien en instalacion
+; silenciosa) y, si no puede, avisa en vez de dejar el puesto con un build
+; viejo. La reapertura tras actualizar no va por RestartApplications (ese
+; mecanismo solo relanza apps registradas en Windows Restart Manager, y
+; FEMAG no lo esta): la dispara el actualizador con el parametro /RELANZAR,
+; igual que en ventaspy, y sin ese parametro FEMAG queda cerrado.
 CloseApplications=yes
-RestartApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
@@ -49,8 +52,20 @@ Name: "desktopicon"; Description: "Crear acceso directo de FEMAG Desktop en el e
 
 [Run]
 Filename: "{app}\FEMAG Desktop.exe"; Description: "Configurar y abrir FEMAG Desktop"; Flags: postinstall nowait skipifsilent unchecked
+; actualizacion en segundo plano ("Instalar ahora" o puesto atrasado): vuelve a abrir FEMAG al terminar
+Filename: "{app}\FEMAG Desktop.exe"; Flags: nowait; Check: Relanzar
 
 [Code]
+function Relanzar: Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 1 to ParamCount do
+    if CompareText(ParamStr(i), '/RELANZAR') = 0 then
+      Result := True;
+end;
+
 procedure CreateAiCaptureConfig();
 var
   ConfigDir: String;
