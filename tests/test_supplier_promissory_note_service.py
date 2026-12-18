@@ -300,15 +300,20 @@ class _FakeLegacySource:
         return list(self._notes)
 
 
-def test_reimportar_el_legacy_excluye_el_pagare_emitido_en_femag(db):
-    """El pagaré emitido aca manda: el del legacy no se importa (#1004)."""
+def test_reimportar_el_legacy_no_importa_el_pagare_emitido_en_femag(db):
+    """El pagaré emitido aca manda: el del legacy no se importa (#1004/#1068).
+
+    Desde #1068 ningun pagare entra por el import, asi que ya no hay exclusion
+    por numero nativo en el flujo normal: el del legacy queda contado como
+    carga manual y el nativo sigue siendo el unico pagare con ese numero.
+    """
     from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
     from app.services.supplier_document_import_service import (
         SupplierDocumentImportService,
     )
 
     supplier = _supplier()
-    SupplierDocument.create(
+    nativo = SupplierDocument.create(
         supplier=supplier,
         kind=SupplierDocument.KIND_PROMISSORY_NOTE,
         source_key="femag-desktop:documentos:0638",
@@ -323,18 +328,29 @@ def test_reimportar_el_legacy_excluye_el_pagare_emitido_en_femag(db):
 
     reporte = SupplierDocumentImportService(source=origen).import_documents()
 
-    # No se importa un segundo pagaré con el mismo numero...
+    # No se importa un segundo pagare con el mismo numero...
     assert reporte.imported_notes == 0
+    assert reporte.skipped_notes_manual_load == 1
+    assert reporte.skipped_notes_manual_load_amount == Decimal("1500000.00")
     assert (
         SupplierDocument.get_or_none(
             SupplierDocument.source_key == "femagfab:femagfab:documentos:0638"
         )
         is None
     )
-    # ...y queda registrado por que, para que el operador lo vea.
-    exclusion = SupplierDocumentExclusion.get_or_none(
-        SupplierDocumentExclusion.source_key
-        == "femagfab:femagfab:documentos:0638"
+    # ...y sin exclusion: el import de pagares ya no existe (#1068).
+    assert (
+        SupplierDocumentExclusion.get_or_none(
+            SupplierDocumentExclusion.source_key
+            == "femagfab:femagfab:documentos:0638"
+        )
+        is None
     )
-    assert exclusion is not None
-    assert exclusion.reason == SupplierDocumentExclusion.REASON_NATIVE_NUMBER
+    # El pagare nativo emitido en FEMAG sigue intacto y unico con ese numero.
+    assert SupplierDocument.get_by_id(nativo.id).balance == Decimal("1500000.00")
+    assert (
+        SupplierDocument.select().where(
+            SupplierDocument.source_code == "0638"
+        ).count()
+        == 1
+    )

@@ -956,8 +956,9 @@ class SupplierLedgerPage(QWidget):
         can_import = can_import_from_femagfab(self.user)
         self.import_button.setEnabled(can_import)
         self.import_button.setToolTip(
-            "Trae el maestro de productores, los tickets y pagarés con saldo y abre el "
-            "libro. Se puede repetir: lo ya importado no se duplica."
+            "Trae el maestro de productores y los tickets de materia prima desde el "
+            "01/01/2027, y abre el libro. Se puede repetir: lo ya importado no se "
+            "duplica. Los pagarés no se importan: se cargan manualmente en FEMAG Desktop."
             if can_import
             else "Solo un usuario con permiso de importación puede traer datos de femagfab."
         )
@@ -1439,8 +1440,11 @@ class SupplierLedgerPage(QWidget):
         answer = QMessageBox.question(
             self,
             "Importar desde femagfab",
-            "Se van a traer de femagfab el maestro de productores y los tickets y "
-            "pagarés con saldo, y se abrirá el libro con su saldo inicial.\n\n"
+            "Se van a traer de femagfab el maestro de productores y los tickets "
+            "de materia prima desde el 01/01/2027, y se abrirá el libro con su "
+            "saldo inicial.\n\n"
+            "Los pagarés de femagfab no se importan: se cargan manualmente en "
+            "FEMAG Desktop.\n\n"
             "femagfab solo se lee. Lo que ya estaba importado no se duplica.\n\n"
             "¿Continuar?",
             QMessageBox.Yes | QMessageBox.No,

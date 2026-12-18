@@ -47,7 +47,7 @@ class _FakeSource:
             payable, precio = Decimal(kg), Decimal(price)
             return LegacySupplierTicket(
                 comp=comp,
-                received_at=datetime(2026, 6, 2, 10, 0),
+                received_at=datetime(2027, 6, 2, 10, 0),
                 supplier_code=supplier,
                 product_code="01",
                 payable_kg=payable,
@@ -62,7 +62,7 @@ class _FakeSource:
             # Sin kilos: queda excluido con su motivo.
             LegacySupplierTicket(
                 comp="000000045001",
-                received_at=datetime(2026, 6, 3, 9, 0),
+                received_at=datetime(2027, 6, 3, 9, 0),
                 supplier_code="0123",
                 product_code="01",
                 payable_kg=Decimal("0"),
@@ -105,6 +105,7 @@ def admin(db):
 
 
 def test_importa_maestro_documentos_y_abre_el_libro(admin):
+    """#1068: entran los tickets desde 2027; el pagare queda de carga manual."""
     from app.models.audit import AuditLog
     from app.models.suppliers import Supplier, SupplierAccountMovement, SupplierDocument
     from app.services.supplier_femagfab_sync_service import FemagFabSupplierSyncService
@@ -116,15 +117,32 @@ def test_importa_maestro_documentos_y_abre_el_libro(admin):
     result = FemagFabSupplierSyncService(source=_FakeSource()).run(user=admin)
 
     assert Supplier.select().count() == 2  # las dos fichas de la cooperativa son una persona
-    assert SupplierDocument.select().count() == 4
+    # 3 tickets desde 2027; el pagare de femagfab no se importa (#1068).
+    assert SupplierDocument.select().count() == 3
+    assert result.documents.imported_notes == 0
+    assert result.documents.skipped_notes_manual_load == 1
+    assert result.documents.skipped_notes_manual_load_amount == Decimal("5700000")
+    assert result.documents.skipped_tickets_by_cut == 0
     assert result.documents.excluded_count == 1
-    assert result.openings_created == 4
-    assert SupplierAccountMovement.select().count() == 4
+    assert result.openings_created == 3
+    assert SupplierAccountMovement.select().count() == 3
     position = SupplierPositionService().position(SupplierPositionFilters())
     assert position.payable == Decimal("589060.00")
-    assert position.receivable == Decimal("5700000.00")
-    assert AuditLog.select().where(AuditLog.action == "importar_femagfab").count() == 1
+    assert position.receivable == Decimal("0.00")
+    auditoria = AuditLog.select().where(AuditLog.action == "importar_femagfab").get()
+    assert auditoria.new_value["tickets_skipped_by_cut"] == 0
+    assert auditoria.new_value["tickets_skipped_by_cut_amount"] == "0"
+    assert auditoria.new_value["notes_skipped_manual_load"] == 1
+    assert auditoria.new_value["notes_skipped_manual_load_amount"] == "5700000"
     assert "Excluidos por falta de datos: 1 por $ 12.345,00." in result.summary_lines()
+    assert (
+        "Omitidos por corte (tickets anteriores al 01/01/2027 o sin fecha utilizable): "
+        "0 por $ 0,00." in result.summary_lines()
+    )
+    assert (
+        "Pagarés de femagfab no importados (carga manual en FEMAG Desktop): "
+        "1 por $ 5.700.000,00 de saldo." in result.summary_lines()
+    )
 
 
 def test_repetir_la_importacion_no_duplica_nada(admin):
@@ -141,12 +159,15 @@ def test_repetir_la_importacion_no_duplica_nada(admin):
     second = service.run(user=admin)
 
     assert second.documents.imported == 0
-    assert second.documents.already_imported == 4
+    # Los 3 tickets ya importados; el pagare nunca entro (#1068) y se vuelve a
+    # contar como carga manual, sin crear documento ni exclusion.
+    assert second.documents.already_imported == 3
+    assert second.documents.skipped_notes_manual_load == 1
     assert second.openings_created == 0
     assert Supplier.select().count() == 2
-    assert SupplierDocument.select().count() == 4
+    assert SupplierDocument.select().count() == 3
     assert SupplierDocumentExclusion.select().count() == 1
-    assert SupplierAccountMovement.select().count() == 4
+    assert SupplierAccountMovement.select().count() == 3
 
 
 def test_un_pago_registrado_no_se_pisa_al_reimportar(admin):

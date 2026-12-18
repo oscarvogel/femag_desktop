@@ -86,7 +86,7 @@ def _ticket(comp="000000044143", supplier="0656", kg="1000", price="100000", bal
         balance = payable * precio / Decimal("1000")
     return LegacySupplierTicket(
         comp=comp,
-        received_at=datetime(2026, 6, 2, 10, 0),
+        received_at=datetime(2027, 6, 2, 10, 0),
         supplier_code=supplier,
         product_code="01",
         payable_kg=payable,
@@ -146,6 +146,24 @@ def _document(code):
     from app.models.suppliers import SupplierDocument
 
     return SupplierDocument.get(SupplierDocument.source_code == code)
+
+
+def _nota_preexistente(supplier, source, code="0616", amount="80000", balance="50000"):
+    """Pagare historico ya en FEMAG (#1068): se crea en base, no via import."""
+    from app.models.suppliers import SupplierDocument
+
+    return SupplierDocument.create(
+        supplier=supplier,
+        kind=SupplierDocument.KIND_PROMISSORY_NOTE,
+        source_key=source.document_source_key("documentos", code),
+        source_instance="femagfab",
+        source_code=code,
+        issued_at=date(2026, 4, 28),
+        amount=Decimal(str(amount)),
+        balance=Decimal(str(balance)),
+        currency="ARS",
+        source_hash=f"preexistente-{code}",
+    )
 
 
 # ------------------------------------------------- detectar y ajustar saldos
@@ -263,7 +281,9 @@ def test_ticket_y_pagare_parciales_actualizan_saldo_con_signo_correcto(admin):
     )
     _sync(source, admin)
     ticket = _document("000000044143")
-    nota = _document("0616")
+    # El pagare del legacy ya no se importa (#1068): el historico se crea en
+    # base y la reconciliacion (#1065) lo sigue ajustando igual.
+    nota = _nota_preexistente(ticket.supplier, source)
 
     # Baja el ticket y se paga todo el pagare en el legacy.
     _replace_ticket_balance(source, "000000044143", 40000)
@@ -430,7 +450,9 @@ def test_conflicto_por_compensacion_activa_no_toca_saldo_ni_crea_movimiento(admi
     )
     _sync(source, admin)
     ticket = _document("000000044143")
-    nota = _document("0616")
+    # Pagare preexistente en base (#1068), no importado por la sync.
+    nota = _nota_preexistente(ticket.supplier, source)
+    _sync(source, admin)  # abre el saldo inicial del pagare preexistente
     SupplierCompensation.create(
         supplier=ticket.supplier,
         promissory_note=nota,
@@ -493,6 +515,9 @@ def test_conflicto_por_saldo_fuera_de_rango_no_modifica_nada(admin):
         notes=[_note(code="0616", amount="80000", balance="50000")],
     )
     _sync(source, admin)
+    # Pagare preexistente en base (#1068), no importado por la sync.
+    _nota_preexistente(_document("000000044143").supplier, source)
+    _sync(source, admin)  # abre el saldo inicial del pagare preexistente
     movimientos_antes = SupplierAccountMovement.select().count()
 
     _replace_ticket_balance(source, "000000044143", "-5000")

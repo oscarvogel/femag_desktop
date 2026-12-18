@@ -88,7 +88,7 @@ def _ticket(
     kg="1000",
     price="100000",
     balance=None,
-    received=datetime(2026, 6, 2, 10, 0),
+    received=datetime(2027, 6, 2, 10, 0),
 ):
     payable = Decimal(kg)
     precio = Decimal(price)
@@ -237,16 +237,21 @@ def test_import_documents_mismo_informe_en_todos_los_caminos(db):
     report = SupplierDocumentImportService(source=source).import_documents()
 
     assert report.imported_tickets == 2
-    assert report.imported_notes == 1
+    # #1068: ningun pagare se importa; los no ya importados son carga manual.
+    assert report.imported_notes == 0
+    assert report.skipped_notes_manual_load == 5
+    assert report.skipped_notes_manual_load_amount == Decimal("240000.00")
+    assert report.skipped_tickets_by_cut == 0
     assert report.corrected_balances == 1
     assert report.inferred_dates == 0
     assert report.already_imported == 3
-    assert report.already_paid == 2
-    assert report.excluded_count == 6
-    assert report.imported_amount == Decimal("330000.00")
-    assert report.imported_balance == Decimal("300000.00")
-    assert report.excluded_amount == Decimal("440000.00")
-    assert report.imported == 3
+    # Solo el ticket pagado desde 2027: el pagare pagado va a carga manual.
+    assert report.already_paid == 1
+    assert report.excluded_count == 3
+    assert report.imported_amount == Decimal("250000.00")
+    assert report.imported_balance == Decimal("250000.00")
+    assert report.excluded_amount == Decimal("250000.00")
+    assert report.imported == 2
 
     nuevo = SupplierDocument.get(
         SupplierDocument.source_key == "femagfab:femagfab:movi:000000044143"
@@ -262,11 +267,13 @@ def test_import_documents_mismo_informe_en_todos_los_caminos(db):
     assert corregido.balance == Decimal("150000.00")
     assert corregido.balance_corrected is True
 
-    nota = SupplierDocument.get(
-        SupplierDocument.source_key == "femagfab:femagfab:documentos:0616"
+    # El pagare valido tampoco se importa (#1068): queda de carga manual.
+    assert (
+        SupplierDocument.get_or_none(
+            SupplierDocument.source_key == "femagfab:femagfab:documentos:0616"
+        )
+        is None
     )
-    assert nota.amount == Decimal("80000.00")
-    assert nota.balance == Decimal("50000.00")
 
     # Los ya importados conservan su saldo en FEMAG.
     assert SupplierDocument.get_by_id(existente.id).balance == Decimal("50000.00")
@@ -301,18 +308,16 @@ def test_import_documents_mismo_informe_en_todos_los_caminos(db):
         SupplierDocumentExclusion.REASON_BALANCE_OUT_OF_RANGE,
         Decimal("50000.00"),
     )
-    assert razones["femagfab:femagfab:documentos:0618"] == (
-        SupplierDocumentExclusion.REASON_NATIVE_NUMBER,
-        Decimal("50000.00"),
-    )
-    assert razones["femagfab:femagfab:documentos:0619"] == (
-        SupplierDocumentExclusion.REASON_BALANCE_OUT_OF_RANGE,
-        Decimal("90000.00"),
-    )
-    assert razones["femagfab:femagfab:documentos:0620"] == (
-        SupplierDocumentExclusion.REASON_WITHOUT_SUPPLIER,
-        Decimal("50000.00"),
-    )
+    # #1068: los pagares no importados tampoco se excluyen, ni el de numero
+    # nativo, el fuera de rango o el sin proveedor.
+    for key in (
+        "femagfab:femagfab:documentos:0616",
+        "femagfab:femagfab:documentos:0617",
+        "femagfab:femagfab:documentos:0618",
+        "femagfab:femagfab:documentos:0619",
+        "femagfab:femagfab:documentos:0620",
+    ):
+        assert key not in razones
 
 
 def _persona():
