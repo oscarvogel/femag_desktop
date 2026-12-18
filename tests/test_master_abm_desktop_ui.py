@@ -511,7 +511,12 @@ def test_truck_created_from_abm_can_be_used_in_load_order_grid(db, monkeypatch):
     from app.models.security import User, UserProfile
     from app.services.load_order_service import LoadOrderService
     from app.services.permission_service import PermissionService
-    from app.ui.desktop_app import FemagDesktopWindow, LoadOrderEntryDialog, LoadOrderProductDialog
+    from app.ui.desktop_app import (
+        FemagDesktopWindow,
+        LoadOrderEntryDialog,
+        LoadOrderProductDialog,
+        _load_order_table_order_count,
+    )
     from app.ui.master_abm import CarrierEntryDialog, DriverEntryDialog, TruckEntryDialog
 
     app = QApplication.instance() or QApplication([])
@@ -579,7 +584,9 @@ def test_truck_created_from_abm_can_be_used_in_load_order_grid(db, monkeypatch):
     table = window.findChild(QTableWidget, "loadOrdersTable")
     headers = [table.horizontalHeaderItem(column).text() for column in range(table.columnCount())]
     assert "Preparación de pallets" in headers
-    assert table.rowCount() == 1
+    # La grilla inserta la fila de detalle inline bajo la orden: rowCount
+    # cuenta esa fila extra, asi que se cuentan solo las ordenes.
+    assert _load_order_table_order_count(table) == 1
     assert dialog.created_order.truck.id == truck.id
     assert dialog.created_order.truck.domain == "ORD123"
 
