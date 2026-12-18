@@ -15,6 +15,7 @@ from app.services.update_service import (
     download_installer,
     fetch_update_info,
     get_update_channel,
+    install_command,
     is_newer_version,
     manifest_url_for_channel,
 )
@@ -276,3 +277,16 @@ def test_download_installer_cleans_stale_and_failed_part(tmp_path):
     with pytest.raises(OSError, match="network down"):
         download_installer(info, destination_dir=tmp_path, opener=failing_opener)
     assert not partial.exists()
+
+
+def test_install_command_is_silent_and_relaunches_only_when_asked(tmp_path):
+    installer = tmp_path / "FEMAG_Desktop_Produccion_Setup.exe"
+
+    base = install_command(installer, relaunch=False)
+    assert base[0] == str(installer)
+    assert "/VERYSILENT" in base
+    assert "/SUPPRESSMSGBOXES" in base
+    assert "/CLOSEAPPLICATIONS" in base
+    assert "/RELANZAR" not in base
+
+    assert install_command(installer, relaunch=True) == base + ["/RELANZAR"]

@@ -268,3 +268,22 @@ def download_installer(
     except Exception:
         partial.unlink(missing_ok=True)
         raise
+
+
+def install_command(installer: Path, relaunch: bool) -> list[str]:
+    """Instalacion silenciosa (Inno Setup), igual que en ventaspy.
+
+    `/CLOSEAPPLICATIONS` hace que el setup cierre FEMAG si sigue abierto
+    antes de reemplazar el EXE. Con `relaunch`, el setup vuelve a abrir
+    FEMAG al terminar (parametro /RELANZAR que lee FEMAG_Desktop.iss);
+    sin el, el sistema queda cerrado, como en la instalacion al salir.
+    """
+    command = [
+        str(installer),
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/CLOSEAPPLICATIONS",
+    ]
+    return command + ["/RELANZAR"] if relaunch else command
