@@ -3,12 +3,16 @@
 Junta en una sola accion los tres pasos que ya existian por separado:
 
 1. el maestro de proveedores (#938, ``SupplierImportService``);
-2. los tickets y pagares con saldo (#939, ``SupplierDocumentImportService``);
+2. los tickets con saldo desde el 01/01/2027 (#939/#1068,
+   ``SupplierDocumentImportService``); los pagares de femagfab no se importan,
+   se cargan a mano en FEMAG Desktop;
 3. la apertura del libro con un saldo inicial por documento (#940).
 
 Los tres son idempotentes, asi que la accion se puede repetir: lo ya importado
 no se duplica y un documento ya importado no se vuelve a leer del legacy (desde
-ese momento sus pagos se registran en FEMAG Desktop). femagfab solo se lee.
+ese momento sus pagos se registran en FEMAG Desktop). Los pagares del legacy
+solo se leen para conciliar documentos ya existentes (#1065). femagfab solo se
+lee.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from app.models.suppliers import SupplierDocument
 from app.services.audit_service import AuditService
 from app.services.permission_service import PermissionService
 from app.services.supplier_document_import_service import (
+    TICKET_IMPORT_FROM,
     LegacyDocumentChange,
     SupplierDocumentImportReport,
     SupplierDocumentImportService,
@@ -76,14 +81,21 @@ class SupplierSyncResult:
     def summary_lines(self) -> list[str]:
         suppliers = self.suppliers
         documents = self.documents
+        desde = TICKET_IMPORT_FROM.strftime("%d/%m/%Y")
         return [
             f"Productores: {suppliers.created} nuevos, {suppliers.merged} unificados por nombre, "
             f"{suppliers.updated} actualizados, {suppliers.unchanged} sin cambios, "
             f"{suppliers.skipped_count} descartados.",
-            f"Documentos: {documents.imported_tickets} tickets y {documents.imported_notes} pagarés "
-            f"nuevos; {documents.already_imported} ya estaban importados.",
+            f"Documentos: {documents.imported_tickets} tickets nuevos desde el {desde}; "
+            f"{documents.already_imported} ya estaban importados.",
             f"Excluidos por falta de datos: {documents.excluded_count} por "
             f"$ {_money(documents.excluded_amount)}.",
+            f"Omitidos por corte (tickets anteriores al {desde} o sin fecha utilizable): "
+            f"{documents.skipped_tickets_by_cut} por "
+            f"$ {_money(documents.skipped_tickets_by_cut_amount)}.",
+            f"Pagarés de femagfab no importados (carga manual en FEMAG Desktop): "
+            f"{documents.skipped_notes_manual_load} por "
+            f"$ {_money(documents.skipped_notes_manual_load_amount)} de saldo.",
             f"Saldos iniciales abiertos en el libro: {self.openings_created}.",
             f"Cambios en el legacy: {len(self.legacy_adjustments)} ajustados, "
             f"{len(self.legacy_conflicts)} con conflicto.",
@@ -150,6 +162,14 @@ class FemagFabSupplierSyncService:
                 "suppliers_updated": suppliers.updated,
                 "tickets_imported": documents.imported_tickets,
                 "notes_imported": documents.imported_notes,
+                "tickets_skipped_by_cut": documents.skipped_tickets_by_cut,
+                "tickets_skipped_by_cut_amount": str(
+                    documents.skipped_tickets_by_cut_amount
+                ),
+                "notes_skipped_manual_load": documents.skipped_notes_manual_load,
+                "notes_skipped_manual_load_amount": str(
+                    documents.skipped_notes_manual_load_amount
+                ),
                 "already_imported": documents.already_imported,
                 "excluded": documents.excluded_count,
                 "excluded_amount": str(documents.excluded_amount),

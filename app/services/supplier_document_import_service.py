@@ -2,42 +2,50 @@
 
 El legacy no tiene una cuenta corriente: tiene el `SALDO` de cada ticket
 (`movi`) y de cada pagare (`documentos`), y lo descuenta a mano cuando alguien
-paga. Este servicio trae los documentos **que todavia se deben** y aplica una
-politica **de solo lo confiable**: lo que no se puede defender queda afuera,
-pero **queda registrado**, con su monto y su motivo, en
-:class:`~app.models.suppliers.SupplierDocumentExclusion`.
+paga. Este servicio aplica una politica **de solo lo confiable**: lo que no se
+puede defender queda afuera, pero **queda registrado**, con su monto y su
+motivo, en :class:`~app.models.suppliers.SupplierDocumentExclusion`.
 
-Politica (medida sobre el dump del 20/11/2026):
+**Corte de importacion (#1068, decision del 18/12/2026)**
 
-**Tickets (`movi`)**
+Filtro **permanente** de toda sincronizacion con femagfab:
 
-- 5.084 tickets tienen ``SALDO = 0``: ya estan pagados, no son deuda. No se
-  importan (se cuentan aparte en ``already_paid``).
-- De los 230 que tienen saldo:
-  - 222 tienen ``SALDO`` igual al importe calculado: entran con ese saldo.
-  - 6 tienen el ``PRECIO`` por tonelada escrito en el campo del saldo (el
-    legacy los escribio mal): entran con el saldo **recalculado**
-    (``kilos x precio / 1000``) y quedan marcados con ``balance_corrected``.
-  - 2 no tienen kilos ni precio utilizable: **quedan afuera**.
+- Los **tickets** (`movi`) solo entran si su fecha efectiva es
+  ``>= TICKET_IMPORT_FROM`` (01/01/2027). La fecha efectiva es la fecha
+  confiable del legacy; si no es confiable, la inferida por vecinos
+  (``_infer_dates``); si no hay ninguna, el ticket no entra. Los omitidos por
+  este corte **no** crean documento ni exclusion: quedan contados en el
+  reporte (``skipped_tickets_by_cut`` y su monto), aun si ademas estuvieran
+  pagados, sin kilos o sin proveedor.
+- Los **pagares** (`documentos`) **nunca** se importan: los carga a mano el
+  operador emitiendolos en FEMAG Desktop (#1004). Los recibidos no ya
+  importados quedan contados en el reporte
+  (``skipped_notes_manual_load`` y su saldo), sin crear documento ni
+  exclusion.
+- Un documento ya importado sigue contando como ``already_imported`` aunque
+  su fecha sea anterior al corte; los existentes en la base no se borran ni
+  se modifican por este corte. ``reconcile_legacy_changes`` (#1065) sigue
+  leyendo los pagares del legacy **solo** para conciliar esos documentos ya
+  existentes.
 
-No hay pagos parciales: ningun ticket tiene ``0 < SALDO < importe``, asi que
-el saldo del legacy es siempre el total o un valor corrupto. Esa comprobacion
-esta en el codigo, no en el supuesto: si mañana aparece un pago parcial, el
-ticket queda afuera y no infla la deuda.
+**Tickets desde el corte**
 
-**Pagarés (`documentos`)**
-
-- 86 tienen ``SALDO = 0``: ya pagados, no son deuda.
-- 49 tienen ``0 < SALDO <= IMPORTE``: el saldo pendiente es coherente.
-- 4 quedan afuera: 3 con saldo negativo (sobrepago) y 1 con saldo mayor que el
-  importe, que no se puede defender.
+- Con ``SALDO = 0`` ya estan pagados, no son deuda: no se importan (se
+  cuentan aparte en ``already_paid``).
+- Si el ``SALDO`` coincide con el importe calculado (``kilos x precio /
+  1000``) entra con ese saldo; si tiene el ``PRECIO`` por tonelada escrito en
+  el campo del saldo, entra con el saldo **recalculado** y queda marcado con
+  ``balance_corrected``. Sin kilos/precio utilizable, sin proveedor en el
+  maestro o con saldo fuera de rango (p. ej. un pago parcial) queda afuera
+  como exclusion registrada.
 
 **Fechas**
 
-126 tickets tienen ``FECHA = 2002-01-01``: son de junio 2026 (el bloque va de
-``COMP=000000046624`` a ``000000046750``) y los tickets vecinos con fecha
-confiable los acotan entre el 16 y el 18 de junio de 2026. Se importan con la
-fecha del vecino anterior, marcados como ``date_inferred``.
+Los tickets con ``FECHA = 2002-01-01`` (bloque de junio 2026) se infieren de
+los vecinos con fecha confiable **solo** para decidir el corte y, si la fecha
+inferida alcanza el corte, entran marcados como ``date_inferred`` con su
+ventana. Si la inferida queda antes del corte, el ticket se omite por corte y
+no infla ``inferred_dates``.
 """
 
 from __future__ import annotations
@@ -71,6 +79,12 @@ from app.services.supplier_ledger_service import (
 #: asi que una fecha mas antigua es un valor por defecto.
 LEGACY_EPOCH = date(2016, 1, 1)
 
+#: Corte permanente de importacion de tickets (#1068, decision del
+#: 18/12/2026): solo entran tickets con fecha efectiva desde esta fecha.
+#: Es la unica constante del corte; la comparten este servicio y el de
+#: sincronizacion cuando necesitan nombrarla.
+TICKET_IMPORT_FROM = date(2027, 1, 1)
+
 TWOPLACES = Decimal("0.01")
 
 #: El legacy no tiene columna de moneda: es una sola moneda, la de la empresa.
@@ -92,6 +106,16 @@ class SupplierDocumentImportReport:
     # Documentos que el legacy ya daba por pagados: no son deuda y no se
     # importan. Se cuentan para que el reporte sea completo.
     already_paid: int = 0
+    # Omitidos por el corte #1068: tickets con fecha efectiva anterior a
+    # TICKET_IMPORT_FROM o sin fecha utilizable. No son exclusiones: no crean
+    # SupplierDocument ni SupplierDocumentExclusion.
+    skipped_tickets_by_cut: int = 0
+    skipped_tickets_by_cut_amount: Decimal = Decimal("0")
+    # Pagares de femagfab recibidos y no importados (#1068): se cargan a mano
+    # en FEMAG Desktop. Tampoco crean documento ni exclusion. El monto es la
+    # suma de los saldos recibidos.
+    skipped_notes_manual_load: int = 0
+    skipped_notes_manual_load_amount: Decimal = Decimal("0")
     excluded: list[SupplierDocumentExclusion] = field(default_factory=list)
     imported_amount: Decimal = Decimal("0")
     imported_balance: Decimal = Decimal("0")
@@ -106,9 +130,16 @@ class SupplierDocumentImportReport:
         return len(self.excluded)
 
     def summary(self) -> str:
+        desde = TICKET_IMPORT_FROM.strftime("%d/%m/%Y")
         return (
-            f"{self.imported_tickets} tickets y {self.imported_notes} pageres "
-            f"importados por {self.imported_amount}; "
+            f"{self.imported_tickets} tickets importados desde el {desde} "
+            f"por {self.imported_amount}; "
+            f"{self.skipped_tickets_by_cut} tickets omitidos por corte "
+            f"(anteriores al {desde} o sin fecha utilizable) por "
+            f"{self.skipped_tickets_by_cut_amount}; "
+            f"{self.skipped_notes_manual_load} pagares no importados "
+            f"(carga manual en FEMAG Desktop) por "
+            f"{self.skipped_notes_manual_load_amount} de saldo; "
             f"{self.excluded_count} excluidos por {self.excluded_amount}; "
             f"{self.corrected_balances} con saldo corregido; "
             f"{self.inferred_dates} con fecha inferida; "
@@ -201,8 +232,23 @@ def _is_reliable_date(value) -> bool:
     return parsed >= LEGACY_EPOCH
 
 
+def _effective_ticket_date(
+    ticket: LegacySupplierTicket,
+    inferred_dates: dict[str, tuple[date, date, date | None]],
+) -> date | None:
+    """Fecha efectiva del ticket (#1068): la confiable o la inferida por vecinos.
+
+    Sin fecha confiable ni inferida devuelve ``None``: no se puede probar que
+    el ticket sea desde el corte en adelante, asi que queda omitido.
+    """
+    if _is_reliable_date(ticket.received_at):
+        return _as_date(ticket.received_at)
+    deduced = inferred_dates.get(ticket.comp)
+    return deduced[0] if deduced is not None else None
+
+
 class SupplierDocumentImportService:
-    """Importa tickets y pageres con su saldo, aplicando la politica."""
+    """Importa tickets desde el corte (#1068) con su saldo; pagares, nunca."""
 
     def __init__(
         self,
@@ -232,16 +278,6 @@ class SupplierDocumentImportService:
                 SupplierDocument.source_key
             ).tuples()
         }
-        native_note_codes = {
-            code
-            for (code,) in SupplierDocument.select(SupplierDocument.source_code)
-            .where(
-                SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE,
-                SupplierDocument.source_instance
-                == SupplierDocument.SOURCE_INSTANCE_NATIVE,
-            )
-            .tuples()
-        }
         suppliers_by_legacy_key = {
             source_key: supplier_id
             for source_key, supplier_id in SupplierLegacyCode.select(
@@ -258,12 +294,10 @@ class SupplierDocumentImportService:
                 suppliers_by_legacy_key=suppliers_by_legacy_key,
             )
         for note in notes:
-            self._import_note(
+            self._count_note_as_manual_load(
                 note,
                 report,
                 existing_keys=existing_keys,
-                native_note_codes=native_note_codes,
-                suppliers_by_legacy_key=suppliers_by_legacy_key,
             )
         return report
 
@@ -554,6 +588,15 @@ class SupplierDocumentImportService:
             report.already_imported += 1
             return
 
+        # Corte #1068: manda sobre pagado/sin kilos/sin proveedor. Sin fecha
+        # efectiva utilizable o anterior al corte, el ticket no entra y no se
+        # le abre exclusion; tampoco infla inferred_dates.
+        effective_date = _effective_ticket_date(ticket, inferred_dates)
+        if effective_date is None or effective_date < TICKET_IMPORT_FROM:
+            report.skipped_tickets_by_cut += 1
+            report.skipped_tickets_by_cut_amount += _decimal(ticket.legacy_balance)
+            return
+
         # Un ticket con saldo 0 ya esta pagado: no es deuda.
         if ticket.legacy_balance == 0:
             report.already_paid += 1
@@ -660,15 +703,21 @@ class SupplierDocumentImportService:
         report.imported_amount += amount
         report.imported_balance += balance
 
-    def _import_note(
+    def _count_note_as_manual_load(
         self,
         note: LegacySupplierPromissoryNote,
         report: SupplierDocumentImportReport,
         *,
         existing_keys: set[str] | None = None,
-        native_note_codes: set[str] | None = None,
-        suppliers_by_legacy_key: dict[str, int] | None = None,
     ) -> None:
+        """Cuenta el pagare recibido sin importarlo (#1068).
+
+        Los pagares de femagfab se cargan a mano en FEMAG Desktop (#1004):
+        por esta via nunca se crea un ``SupplierDocument`` de pagare ni una
+        exclusion, cualquiera sea su fecha, saldo o proveedor. Un pagare ya
+        importado antes de este corte sigue contando como
+        ``already_imported`` y no se toca.
+        """
         source_key = self.source.document_source_key("documentos", note.code)
         if existing_keys is not None:
             already_imported = source_key in existing_keys
@@ -682,94 +731,8 @@ class SupplierDocumentImportService:
         if already_imported:
             report.already_imported += 1
             return
-
-        # Un pagaré con el mismo numero emitido en FEMAG Desktop (#1004) manda:
-        # el del legacy no se importa, para que no queden dos pagarés con el
-        # mismo numero y el mismo importe.
-        if native_note_codes is not None:
-            nativo = note.code in native_note_codes
-        else:
-            nativo = (
-                SupplierDocument.get_or_none(
-                    SupplierDocument.kind == SupplierDocument.KIND_PROMISSORY_NOTE,
-                    SupplierDocument.source_code == note.code,
-                    SupplierDocument.source_instance
-                    == SupplierDocument.SOURCE_INSTANCE_NATIVE,
-                )
-                is not None
-            )
-        if nativo:
-            self._exclude(
-                report,
-                kind=SupplierDocument.KIND_PROMISSORY_NOTE,
-                source_key=source_key,
-                source_code=note.code,
-                supplier_code=note.supplier_code,
-                amount=note.balance,
-                reason=SupplierDocumentExclusion.REASON_NATIVE_NUMBER,
-                detail=(
-                    f"el pagaré {note.code} ya fue emitido en FEMAG Desktop: "
-                    "no se importa el del legacy"
-                ),
-            )
-            return
-
-        if note.balance == 0:
-            report.already_paid += 1
-            return
-
-        if not (Decimal("0") < note.balance <= note.amount):
-            self._exclude(
-                report,
-                kind=SupplierDocument.KIND_PROMISSORY_NOTE,
-                source_key=source_key,
-                source_code=note.code,
-                supplier_code=note.supplier_code,
-                amount=note.balance,
-                reason=SupplierDocumentExclusion.REASON_BALANCE_OUT_OF_RANGE,
-                detail=(
-                    f"importe={note.amount}, saldo={note.balance}; "
-                    "el saldo no es un pendiente coherente"
-                ),
-            )
-            return
-
-        supplier = self._supplier_for(
-            note.supplier_code, suppliers_by_legacy_key
-        )
-        if supplier is None:
-            self._exclude(
-                report,
-                kind=SupplierDocument.KIND_PROMISSORY_NOTE,
-                source_key=source_key,
-                source_code=note.code,
-                supplier_code=note.supplier_code,
-                amount=note.balance,
-                reason=SupplierDocumentExclusion.REASON_WITHOUT_SUPPLIER,
-                detail="el codigo de proveedor no existe en el maestro importado",
-            )
-            return
-
-        SupplierDocument.create(
-            supplier=supplier,
-            kind=SupplierDocument.KIND_PROMISSORY_NOTE,
-            source_key=source_key,
-            source_instance=self.source.instance,
-            source_code=note.code,
-            issued_at=_as_date(note.issued_on),
-            date_inferred=False,
-            amount=note.amount,
-            balance=note.balance,
-            currency=LEGACY_CURRENCY,
-            balance_corrected=False,
-            description=note.concept or None,
-            source_hash=note.source_hash,
-        )
-        if existing_keys is not None:
-            existing_keys.add(source_key)
-        report.imported_notes += 1
-        report.imported_amount += note.amount
-        report.imported_balance += note.balance
+        report.skipped_notes_manual_load += 1
+        report.skipped_notes_manual_load_amount += _decimal(note.balance)
 
     def _exclude(
         self,

@@ -40,7 +40,7 @@ class _FakeSource:
 def ticket(
     comp="000000044143",
     supplier="0656",
-    received=datetime(2026, 3, 2, 10, 38),
+    received=datetime(2027, 3, 2, 10, 38),
     kg="1574",
     price="190000",
     balance=None,
@@ -103,7 +103,7 @@ def test_importa_un_ticket_con_saldo_recalculado(db):
     assert documento.kind == SupplierDocument.KIND_TICKET
     assert documento.balance == Decimal("299060.00")
     assert documento.balance_corrected is False
-    assert documento.issued_at == datetime(2026, 3, 2).date()
+    assert documento.issued_at == datetime(2027, 3, 2).date()
 
 
 def test_corrige_el_saldo_que_el_legacy_guardo_como_precio(db):
@@ -141,7 +141,8 @@ def test_excluye_el_ticket_sin_kilos_o_precio_utilizable(db):
     assert exclusion.amount == Decimal("165000")
 
 
-def test_excluye_el_pagare_con_saldo_fuera_de_rango(db):
+def test_el_pagare_con_saldo_fuera_de_rango_no_se_importa_ni_se_excluye(db):
+    """#1068: ningun pagare se importa; el de saldo fuera de rango tampoco se excluye."""
     from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
 
     _crear_maestro_real(db)
@@ -151,14 +152,15 @@ def test_excluye_el_pagare_con_saldo_fuera_de_rango(db):
     report = service.import_documents()
 
     assert report.imported_notes == 0
-    assert report.excluded_count == 1
+    assert report.excluded_count == 0
+    assert report.skipped_notes_manual_load == 1
+    assert report.skipped_notes_manual_load_amount == Decimal("1400000")
     assert SupplierDocument.select().count() == 0
-    exclusion = SupplierDocumentExclusion.get()
-    assert exclusion.reason == SupplierDocumentExclusion.REASON_BALANCE_OUT_OF_RANGE
+    assert SupplierDocumentExclusion.select().count() == 0
 
 
-def test_excluye_el_pagare_sobrepagado(db):
-    from app.models.suppliers import SupplierDocumentExclusion
+def test_el_pagare_sobrepagado_no_se_importa_ni_se_excluye(db):
+    from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
 
     _crear_maestro_real(db)
     service = SupplierDocumentImportService(
@@ -166,14 +168,17 @@ def test_excluye_el_pagare_sobrepagado(db):
     )
     report = service.import_documents()
 
-    assert report.excluded_count == 1
-    assert SupplierDocumentExclusion.get().reason == (
-        SupplierDocumentExclusion.REASON_BALANCE_OUT_OF_RANGE
-    )
+    assert report.imported_notes == 0
+    assert report.excluded_count == 0
+    assert report.skipped_notes_manual_load == 1
+    assert report.skipped_notes_manual_load_amount == Decimal("-26180")
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
 
 
-def test_importa_el_pagare_con_saldo_coherente(db):
-    from app.models.suppliers import SupplierDocument
+def test_el_pagare_valido_no_se_importa_se_carga_manual(db):
+    """#1068: ni siquiera un pagare valido entra por el import."""
+    from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
 
     _crear_maestro_real(db)
     service = SupplierDocumentImportService(
@@ -181,11 +186,13 @@ def test_importa_el_pagare_con_saldo_coherente(db):
     )
     report = service.import_documents()
 
-    assert report.imported_notes == 1
-    documento = SupplierDocument.get()
-    assert documento.kind == SupplierDocument.KIND_PROMISSORY_NOTE
-    assert documento.amount == Decimal("8000000")
-    assert documento.balance == Decimal("5700000")
+    assert report.imported_notes == 0
+    assert report.imported == 0
+    assert report.skipped_notes_manual_load == 1
+    assert report.skipped_notes_manual_load_amount == Decimal("5700000")
+    assert report.excluded_count == 0
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
 
 
 def test_excluye_el_documento_de_un_proveedor_que_no_esta_en_el_maestro(db):
@@ -205,15 +212,15 @@ def test_excluye_el_documento_de_un_proveedor_que_no_esta_en_el_maestro(db):
 
 
 def test_deduce_la_fecha_de_los_tickets_con_fecha_por_defecto(db):
-    """El bloque con FECHA = 2002 es de junio 2026: lo acotan los vecinos."""
+    """Con vecinos desde 2027, la fecha inferida alcanza el corte y entra."""
     from app.models.suppliers import SupplierDocument
 
     _crear_maestro_real(db)
     tickets = [
-        ticket(comp="000000046620", received=datetime(2026, 6, 16, 9, 0)),
+        ticket(comp="000000046620", received=datetime(2027, 6, 16, 9, 0)),
         ticket(comp="000000046624", received=datetime(2002, 1, 1), kg="970"),
         ticket(comp="000000046750", received=datetime(2002, 1, 2), kg="832"),
-        ticket(comp="000000046780", received=datetime(2026, 6, 18, 9, 0)),
+        ticket(comp="000000046780", received=datetime(2027, 6, 18, 9, 0)),
     ]
     service = SupplierDocumentImportService(source=_FakeSource(tickets=tickets))
     report = service.import_documents()
@@ -222,10 +229,11 @@ def test_deduce_la_fecha_de_los_tickets_con_fecha_por_defecto(db):
     inferidos = list(
         SupplierDocument.select().where(SupplierDocument.date_inferred == True)  # noqa: E712
     )
+    assert len(inferidos) == 2
     for documento in inferidos:
-        assert documento.issued_at == datetime(2026, 6, 16).date()
-        assert documento.date_bracket_from == datetime(2026, 6, 16).date()
-        assert documento.date_bracket_to == datetime(2026, 6, 18).date()
+        assert documento.issued_at == datetime(2027, 6, 16).date()
+        assert documento.date_bracket_from == datetime(2027, 6, 16).date()
+        assert documento.date_bracket_to == datetime(2027, 6, 18).date()
 
 
 def test_la_epoca_del_legacy_deja_afuera_las_fechas_imposibles():
@@ -249,12 +257,13 @@ def test_reimportar_no_duplica_ni_exclusiones(db):
     segundo = SupplierDocumentImportService(source=source).import_documents()
 
     assert segundo.imported == 0
-    # El ticket ya estaba importado; el pagare habia quedado afuera, asi que
-    # vuelve a quedar afuera (y no se duplica la exclusion).
+    # El ticket ya estaba importado; el pagare nunca entro (#1068): vuelve a
+    # contarse como carga manual, sin exclusion que duplicar.
     assert segundo.already_imported == 1
-    assert segundo.excluded_count == 1
+    assert segundo.excluded_count == 0
+    assert segundo.skipped_notes_manual_load == 1
     assert SupplierDocument.select().count() == 1
-    assert SupplierDocumentExclusion.select().count() == 1
+    assert SupplierDocumentExclusion.select().count() == 0
 
 
 def test_el_documento_guarda_la_moneda_explicita(db):
@@ -285,3 +294,142 @@ def test_el_saldo_importado_suma_lo_mismo_que_los_documentos(db):
         (documento.balance for documento in SupplierDocument.select()), Decimal("0")
     )
     assert total_en_base == report.imported_balance
+
+
+# ------------------------------------------------------- corte #1068
+def test_ticket_del_31_12_2026_queda_omitido_por_corte(db):
+    from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
+    from app.services.supplier_document_import_service import TICKET_IMPORT_FROM
+
+    _crear_maestro_real(db)
+    service = SupplierDocumentImportService(
+        source=_FakeSource(
+            tickets=[ticket(received=datetime(2026, 12, 31, 23, 59))]
+        )
+    )
+    report = service.import_documents()
+
+    assert TICKET_IMPORT_FROM == datetime(2027, 1, 1).date()
+    assert report.imported_tickets == 0
+    assert report.skipped_tickets_by_cut == 1
+    assert report.skipped_tickets_by_cut_amount == Decimal("299060.00")
+    assert report.excluded_count == 0
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
+
+
+def test_ticket_del_01_01_2027_entra(db):
+    from app.models.suppliers import SupplierDocument
+
+    _crear_maestro_real(db)
+    service = SupplierDocumentImportService(
+        source=_FakeSource(tickets=[ticket(received=datetime(2027, 1, 1, 0, 0))])
+    )
+    report = service.import_documents()
+
+    assert report.imported_tickets == 1
+    assert report.skipped_tickets_by_cut == 0
+    assert SupplierDocument.get().issued_at == datetime(2027, 1, 1).date()
+
+
+def test_ticket_2002_inferido_a_2026_queda_omitido_y_no_infla_inferred(db):
+    """La fecha inferida manda para el corte: 2026 < corte, omitido."""
+    from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
+
+    _crear_maestro_real(db)
+    tickets = [
+        ticket(comp="000000046620", received=datetime(2026, 6, 16, 9, 0)),
+        ticket(comp="000000046624", received=datetime(2002, 1, 1), kg="970"),
+        ticket(comp="000000046780", received=datetime(2026, 6, 18, 9, 0)),
+    ]
+    service = SupplierDocumentImportService(source=_FakeSource(tickets=tickets))
+    report = service.import_documents()
+
+    assert report.imported_tickets == 0
+    assert report.skipped_tickets_by_cut == 3
+    assert report.inferred_dates == 0
+    assert report.excluded_count == 0
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
+
+
+def test_ticket_sin_fecha_utilizable_queda_omitido_por_corte(db):
+    from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
+
+    _crear_maestro_real(db)
+    service = SupplierDocumentImportService(
+        source=_FakeSource(tickets=[ticket(received=datetime(2002, 1, 1))])
+    )
+    report = service.import_documents()
+
+    assert report.imported_tickets == 0
+    assert report.skipped_tickets_by_cut == 1
+    assert report.skipped_tickets_by_cut_amount == Decimal("299060.00")
+    assert report.excluded_count == 0
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
+
+
+def test_ticket_pre_2027_pagado_sin_kilos_o_sin_proveedor_manda_el_corte(db):
+    """Pre-2027 ademas pagado/sin kilos/sin proveedor: omitido, sin exclusion."""
+    from app.models.suppliers import SupplierDocument, SupplierDocumentExclusion
+
+    _crear_maestro_real(db)
+    tickets = [
+        # Pagado en el legacy.
+        ticket(
+            comp="000000050001",
+            received=datetime(2026, 12, 30, 9, 0),
+            balance="0",
+        ),
+        # Sin kilos utilizables.
+        ticket(
+            comp="000000050002",
+            received=datetime(2026, 12, 30, 9, 0),
+            kg="0",
+            price="165000",
+            balance="165000",
+        ),
+        # Proveedor que no esta en el maestro.
+        ticket(
+            comp="000000050003",
+            received=datetime(2026, 12, 30, 9, 0),
+            supplier="0000",
+        ),
+    ]
+    service = SupplierDocumentImportService(source=_FakeSource(tickets=tickets))
+    report = service.import_documents()
+
+    assert report.skipped_tickets_by_cut == 3
+    assert report.already_paid == 0
+    assert report.excluded_count == 0
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
+
+
+def test_ticket_ya_importado_pre_2027_sigue_siendo_already_imported(db):
+    """Precedencia #1068: lo ya importado no se pierde ni se toca por el corte."""
+    from app.models.suppliers import SupplierDocument
+
+    persona = _crear_maestro_real(db)
+    existente = SupplierDocument.create(
+        supplier=persona,
+        kind=SupplierDocument.KIND_TICKET,
+        source_key="femagfab:femagfab:movi:000000044143",
+        source_instance="femagfab",
+        source_code="000000044143",
+        issued_at=datetime(2026, 3, 2).date(),
+        amount=Decimal("299060.00"),
+        balance=Decimal("123456.00"),
+        source_hash="previo-al-corte",
+    )
+    service = SupplierDocumentImportService(
+        source=_FakeSource(
+            tickets=[ticket(received=datetime(2026, 3, 2, 10, 38))]
+        )
+    )
+    report = service.import_documents()
+
+    assert report.already_imported == 1
+    assert report.skipped_tickets_by_cut == 0
+    assert SupplierDocument.get_by_id(existente.id).balance == Decimal("123456.00")
