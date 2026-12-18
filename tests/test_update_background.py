@@ -33,7 +33,14 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def _cleanup(app, window):
+def _cleanup(app, window, updater=None):
+    # El controlador se conecta a QApplication.aboutToQuit (global del
+    # proceso): si queda conectado, el emit de otro test lo vuelve a disparar.
+    if updater is not None:
+        try:
+            app.aboutToQuit.disconnect(updater._on_about_to_quit)
+        except (TypeError, RuntimeError):
+            pass
     window.deleteLater()
     app.processEvents()
 
@@ -64,7 +71,7 @@ def test_background_updater_downloads_without_blocking_and_marks_ready():
     assert "se instala al cerrar FEMAG" in button.toolTip()
     assert not updater.timer.isActive()
 
-    _cleanup(app, window)
+    _cleanup(app, window, updater)
 
 
 def test_background_updater_mandatory_announces_when_ready(monkeypatch):
@@ -94,7 +101,7 @@ def test_background_updater_mandatory_announces_when_ready(monkeypatch):
     assert len(announces) == 1
     assert "obligatoria" in announces[0][2]
 
-    _cleanup(app, window)
+    _cleanup(app, window, updater)
 
 
 def test_launch_on_quit_uses_silent_command_once(monkeypatch):
@@ -123,7 +130,7 @@ def test_launch_on_quit_uses_silent_command_once(monkeypatch):
     updater.launch_on_quit(relaunch=True)
     assert len(calls) == 1
 
-    _cleanup(app, window)
+    _cleanup(app, window, updater)
 
 
 def test_install_now_asks_before_closing(monkeypatch):
@@ -155,8 +162,8 @@ def test_install_now_asks_before_closing(monkeypatch):
     updater2.install_now()
     assert updater2.relaunch is False
 
-    _cleanup(app, window)
-    _cleanup(app, window2)
+    _cleanup(app, window, updater)
+    _cleanup(app, window2, updater2)
 
 
 def test_about_to_quit_launches_silent_install_without_relaunch(monkeypatch):
@@ -173,10 +180,14 @@ def test_about_to_quit_launches_silent_install_without_relaunch(monkeypatch):
     updater = _BackgroundUpdater(window)
     updater.installer_path = "C:/tmp/setup.exe"
     try:
+        # Delta, no absoluto: en la suite completa puede haber otros
+        # controladores conectados a la señal global (sin instalador
+        # descargado no lanzan nada, pero no se asume que no existan).
+        before = len(calls)
         app.aboutToQuit.emit()
-        assert len(calls) == 1
-        assert "/VERYSILENT" in calls[0][0]
-        assert "/RELANZAR" not in calls[0][0]
+        assert len(calls) == before + 1
+        args = calls[before][0]
+        assert "/VERYSILENT" in args
+        assert "/RELANZAR" not in args
     finally:
-        app.aboutToQuit.disconnect(updater._on_about_to_quit)
-        _cleanup(app, window)
+        _cleanup(app, window, updater)
