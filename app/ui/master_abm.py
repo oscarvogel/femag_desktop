@@ -1366,6 +1366,8 @@ class DriverEntryDialog(QDialog):
         self.usual_truck_combo = _combo("driverUsualTruckInput", _truck_master_options())
         self.name_input = QLineEdit()
         self.name_input.setObjectName("driverNameInput")
+        self.cuit_input = QLineEdit()
+        self.cuit_input.setObjectName("driverCuitInput")
         self.document_input = QLineEdit()
         self.document_input.setObjectName("driverDocumentInput")
         self.phone_input = QLineEdit()
@@ -1389,16 +1391,18 @@ class DriverEntryDialog(QDialog):
         form.addWidget(self.name_input, 1, 1)
         form.addWidget(QLabel("Camión habitual"), 2, 0)
         form.addWidget(self.usual_truck_combo, 2, 1)
-        form.addWidget(QLabel("Documento"), 3, 0)
-        form.addWidget(self.document_input, 3, 1)
-        form.addWidget(QLabel("Telefono"), 4, 0)
-        form.addWidget(self.phone_input, 4, 1)
-        form.addWidget(QLabel("Localidad DGR"), 5, 0)
-        form.addWidget(self.locality_combo, 5, 1)
-        form.addWidget(QLabel("Domicilio fiscal (Rentas)"), 6, 0)
-        form.addWidget(self.fiscal_address_input, 6, 1)
-        form.addWidget(QLabel("Domicilio"), 7, 0)
-        form.addWidget(self.address_input, 7, 1)
+        form.addWidget(QLabel("CUIT"), 3, 0)
+        form.addWidget(self.cuit_input, 3, 1)
+        form.addWidget(QLabel("Documento"), 4, 0)
+        form.addWidget(self.document_input, 4, 1)
+        form.addWidget(QLabel("Telefono"), 5, 0)
+        form.addWidget(self.phone_input, 5, 1)
+        form.addWidget(QLabel("Localidad DGR"), 6, 0)
+        form.addWidget(self.locality_combo, 6, 1)
+        form.addWidget(QLabel("Domicilio fiscal (Rentas)"), 7, 0)
+        form.addWidget(self.fiscal_address_input, 7, 1)
+        form.addWidget(QLabel("Domicilio"), 8, 0)
+        form.addWidget(self.address_input, 8, 1)
         layout.addLayout(form)
         self.feedback = _entry_feedback(layout)
         _entry_footer(layout, self, "saveDriverButton", self._save)
@@ -1425,6 +1429,7 @@ class DriverEntryDialog(QDialog):
         if driver.usual_truck_id is not None:
             _set_combo(self.usual_truck_combo, driver.usual_truck_id)
         self.name_input.setText(driver.name)
+        self.cuit_input.setText(driver.cuit or "")
         self.document_input.setText(driver.document or "")
         self.phone_input.setText(driver.phone or "")
         if driver.locality_id is not None:
@@ -1468,6 +1473,7 @@ class DriverEntryDialog(QDialog):
                     name,
                     carrier=carrier,
                     usual_truck=usual_truck,
+                    cuit=self.cuit_input.text().strip() or None,
                     document=self.document_input.text().strip() or None,
                     phone=self.phone_input.text().strip() or None,
                     address=self.address_input.text().strip() or None,
@@ -1479,6 +1485,7 @@ class DriverEntryDialog(QDialog):
                 driver.name = name
                 driver.carrier = carrier
                 driver.usual_truck = usual_truck
+                driver.cuit = self.cuit_input.text().strip() or None
                 driver.document = self.document_input.text().strip() or None
                 driver.phone = self.phone_input.text().strip() or None
                 driver.address = self.address_input.text().strip() or None
