@@ -171,25 +171,28 @@ def test_emitir_guarda_f150_en_destino_elegido(db, tmp_path, monkeypatch):
 
 
 def test_f150_pendiente_no_cae_la_emision(db, tmp_path, monkeypatch):
-    """Si un dato cambia despues de emitir, el remito sigue emitido y pendiente."""
+    """Con un dato F150 faltante, emitir procede y el F150 queda pendiente en silencio."""
     from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 
+    from app.models.remittances import Remittance
     from app.services.f150_batch_service import F150BatchService
     from app.services.remittance_service import RemittanceService
     from app.ui.remittances import RemittancesPage
 
-    # La emision exige los datos completos (#975). El caso de este test es el
-    # dato que se invalida despues: el remito ya emitido no se revierte.
-    remittance = RemittanceService("ui_f150_pending").issue(
-        _f150_ready_draft("ui_f150_pending")
-    )
-    remittance.carrier.address = None
-    remittance.carrier.save()
+    # #1088: el domicilio del transportista es un dato del F150, no del remito.
+    draft = _f150_ready_draft("ui_f150_pending")
+    draft.carrier.address = None
+    draft.carrier.save()
+    remittance = RemittanceService("ui_f150_pending").issue(draft)
+    assert remittance.status == Remittance.STATUS_ISSUED
     app = QApplication.instance() or QApplication([])
     page = RemittancesPage(
         current_user="ui_f150_pending", output_dir=tmp_path, f150_output_dir=tmp_path
     )
-    monkeypatch.setattr(QMessageBox, "information", lambda *_a, **_k: None)
+    infos = []
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda *_a, **_k: infos.append(_a[2])
+    )
     warnings = []
     monkeypatch.setattr(
         QMessageBox, "warning", lambda *_a, **_k: warnings.append(_a[2])
@@ -203,17 +206,17 @@ def test_f150_pendiente_no_cae_la_emision(db, tmp_path, monkeypatch):
     )
     page._generate_f150_after_emit(remittance)
 
-    assert len(warnings) == 1
-    # Desde #946 el aviso sale **antes** de pedir donde guardar: el operador
-    # sabe que falta sin haber elegido una carpeta.
+    # Retorno silencioso: ni aviso, ni dialogo de guardado, ni archivo.
+    assert warnings == []
+    assert infos == []
     assert asked_paths == []
-    assert "todavia no se puede generar su F150" in warnings[0]
-    assert "transportista: falta domicilio" in warnings[0]
-    assert "Maestros" in warnings[0]
     assert list(tmp_path.glob("F150-*")) == []
     # El remito sigue emitido y pendiente: se genera desde la pantalla de F150.
+    assert Remittance.get_by_id(remittance.id).status == Remittance.STATUS_ISSUED
     assert F150BatchService.is_included(remittance) is False
-    assert F150BatchService.validation_issues(remittance)
+    issues = F150BatchService.validation_issues(remittance)
+    assert issues
+    assert any(issue.startswith("transportista: falta domicilio") for issue in issues)
 
 
 def test_offer_f150_saves_file_named_by_physical_number(db, tmp_path, monkeypatch):

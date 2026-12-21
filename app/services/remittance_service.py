@@ -11,7 +11,10 @@ from app.models.security import User
 from app.models.system import NumberSequence
 from app.services.audit_service import AuditService
 from app.services.auth_service import AuthService
-from app.services.f150_batch_service import F150BatchService
+from app.services.dgr_validation import (
+    destination_address_issues,
+    snapshot_destination_issues,
+)
 from app.services.permission_service import PermissionService
 from app.services.pricing import as_money, price_for_client_list
 
@@ -28,69 +31,6 @@ def can_annul_remittances(user: User | None) -> bool:
     return PermissionService().has_permission(
         user, "Operaciones", "anular", "Remitos"
     )
-
-
-class RemittanceIssueBlocked(ValueError):
-    """La emision quedo bloqueada por datos obligatorios del F150.
-
-    El remito sigue siendo un borrador editable: no se consumio numeracion,
-    no se creo lote/archivo F150 y no se registro la auditoria de emision.
-    """
-
-    def __init__(self, identity: str, issues: list[str]):
-        self.identity = identity
-        self.issues = list(dict.fromkeys(issues))
-        super().__init__(self.operator_message())
-
-    def operator_message(self) -> str:
-        lines = "\n".join(f"- {issue}" for issue in self.issues)
-        return (
-            "Faltan o son inválidos datos obligatorios para generar el "
-            "formulario F150.\n\n"
-            f"Remito {self.identity}:\n{lines}\n\n"
-            f"{self._correction_guidance()}\n\n"
-            "El remito permanece guardado como borrador y puede seguir "
-            "modificándose. Corrija los datos indicados y vuelva a intentar la "
-            "emisión. No se ha consumido ningún número del talonario."
-        )
-
-    def _correction_guidance(self) -> str:
-        text = " ".join(self.issues).casefold()
-        entries = []
-        if "cliente" in text or "destino" in text:
-            entries.append(
-                "Cliente/destino: Maestros → Clientes (CUIT, nombre, domicilio y "
-                "localidad DGR) o el botón Corregir datos DGR de la pantalla F150."
-            )
-        if "transportista" in text:
-            entries.append(
-                "Transportista: Maestros → Transportistas (CUIT, nombre, tipo, "
-                "código, domicilio fiscal y localidad DGR)."
-            )
-        if "chofer" in text:
-            entries.append(
-                "Chofer: Maestros → Choferes (CUIT/documento, nombre, domicilio "
-                "fiscal y localidad DGR)."
-            )
-        if "camión" in text or "camion" in text:
-            entries.append(
-                "Camión/acoplado: Maestros → Transporte (patente, tipo de "
-                "chasis y tipo de acoplado)."
-            )
-        if "detalle:" in text or "no tiene detalle" in text or "producto" in text:
-            entries.append(
-                "Producto: Maestros → Productos (clasificación y unidad DGR, "
-                "precio) o el botón Corregir datos DGR de la pantalla F150."
-            )
-        if "origen dgr" in text:
-            entries.append(
-                "Origen DGR: Configuración del F150 (localidad de origen)."
-            )
-        if "numeracion" in text or "numeración" in text or "numero de remito" in text:
-            entries.append("Numeración: Talonarios / número del formulario.")
-        if not entries:
-            return "Revise los datos del remito y de los maestros."
-        return "Dónde corregir:\n" + "\n".join(f"- {entry}" for entry in entries)
 
 
 class RemittanceAlreadyIssued(ValueError):
@@ -823,9 +763,11 @@ class RemittanceService:
             raise RemittanceAlreadyIssued(
                 self._issue_identity(remittance), remittance.status
             )
-        # Guardar NO es emitir. El preflight del F150 corre dentro de la misma
-        # transaccion que la emision: si falta un dato, se revierte tambien el
-        # precio congelado y nunca se reserva un numero del talonario.
+        # Guardar NO es emitir. Las validaciones propias del remito corren
+        # dentro de la misma transaccion que la emision: si falta un dato, se
+        # revierte tambien el precio congelado y nunca se reserva un numero
+        # del talonario. Los datos del F150 no bloquean la emision (#1088):
+        # se validan recien al generar el archivo.
         with database_proxy.atomic():
             # El lock se toma antes de cualquier lectura o escritura de negocio.
             # El segundo puesto espera aca; al liberarse, revalida el estado real
@@ -842,14 +784,43 @@ class RemittanceService:
                 raise RemittanceChangedElsewhere()
             old_snapshot = self._snapshot(remittance)
             self._refresh_issue_snapshots(remittance)
-            self._freeze_item_prices(remittance)
-            issues = F150BatchService.validation_issues(
-                remittance, require_issued=False
-            )
-            if issues:
-                raise RemittanceIssueBlocked(
-                    self._issue_identity(remittance), issues
+            if not remittance.items.exists():
+                raise ValueError("El remito no tiene productos.")
+            if not remittance.client_cuit:
+                raise ValueError(
+                    "El cliente debe tener CUIT antes de emitir el remito."
                 )
+            if remittance.carrier_id is None or not remittance.carrier_cuit:
+                raise ValueError(
+                    "Debe asignar un transportista con CUIT antes de emitir el remito."
+                )
+            if remittance.truck_id is None or not remittance.truck_domain:
+                raise ValueError(
+                    "Debe asignar un camión antes de emitir el remito."
+                )
+            if remittance.driver_id is None:
+                raise ValueError(
+                    "Debe asignar un chofer antes de emitir el remito."
+                )
+            if not remittance.driver_document:
+                raise ValueError(
+                    "El chofer debe tener CUIT o documento antes de emitir el remito."
+                )
+            address_issues = destination_address_issues(
+                remittance.delivery_address, section="destino", require_locality=False
+            )
+            if address_issues:
+                raise ValueError(
+                    "No se puede emitir el remito: " + "; ".join(address_issues)
+                )
+            snapshot_issues = snapshot_destination_issues(
+                remittance, section="destino"
+            )
+            if snapshot_issues:
+                raise ValueError(
+                    "No se puede emitir el remito: " + "; ".join(snapshot_issues)
+                )
+            self._freeze_item_prices(remittance)
             if not remittance.physical_point_of_sale or not remittance.physical_number:
                 series = remittance.series or RemittanceSeriesService.default()
                 if series is None:

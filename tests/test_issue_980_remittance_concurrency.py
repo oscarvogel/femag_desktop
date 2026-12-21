@@ -34,7 +34,6 @@ from app.models.audit import AuditLog
 from app.models.remittances import Remittance, RemittanceSeries
 from app.services.remittance_service import (
     RemittanceAlreadyIssued,
-    RemittanceIssueBlocked,
     RemittanceSeriesService,
     RemittanceService,
 )
@@ -309,7 +308,8 @@ def test_mysql_lock_releases_after_validation_rejection(
     mysql_models, monkeypatch
 ):
     data = _f150_ready_master_data()
-    data["carrier"].address = None
+    # El rechazo es una validacion propia del remito (#1088), no del F150.
+    data["carrier"].cuit = None
     data["carrier"].save()
     series = _make_series(next_number=300)
     draft = _make_draft(data, series)
@@ -318,7 +318,10 @@ def test_mysql_lock_releases_after_validation_rejection(
     results = _run_two_workers((draft.id, draft.id))
 
     assert all(not row["ok"] for row in results), results
-    assert {row["type"] for row in results} == {"RemittanceIssueBlocked"}
+    assert {row["type"] for row in results} == {"ValueError"}
+    assert {row["message"] for row in results} == {
+        "Debe asignar un transportista con CUIT antes de emitir el remito."
+    }
     assert Remittance.get_by_id(draft.id).status == Remittance.STATUS_DRAFT
     assert RemittanceSeries.get_by_id(series.id).next_number == 300
     assert (

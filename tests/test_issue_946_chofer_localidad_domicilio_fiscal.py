@@ -27,7 +27,7 @@ from app.models.masters import Carrier, Client, ClientAddress, Driver, Product, 
 from app.models.system import AppParameter
 from app.services.f150_batch_service import F150BatchService
 from app.services.f150_encoder import F150ValidationError
-from app.services.remittance_service import RemittanceIssueBlocked, RemittanceService
+from app.services.remittance_service import RemittanceService
 from tests.conftest import _issue_historical
 
 DGR_ROWS = {
@@ -219,7 +219,7 @@ def test_validacion_no_bloquea_con_domicilio_fiscal_sin_respaldo(db):
     assert F150BatchService.validation_issues(remittance) == []
 
 
-def test_validacion_bloquea_sin_localidad_y_nombra_al_chofer(db):
+def test_validacion_reporta_sin_localidad_y_nombra_al_chofer_tras_emitir(db):
     """El error tiene que decir de quien es, no solo que algo falta."""
     draft = _escenario(
         db,
@@ -228,12 +228,13 @@ def test_validacion_bloquea_sin_localidad_y_nombra_al_chofer(db):
         with_driver_locality=False,
         issue=False,
     )
-    with pytest.raises(RemittanceIssueBlocked) as error:
-        RemittanceService("admin").issue(draft)
+    emitted = RemittanceService("admin").issue(draft)
+    assert emitted.status == emitted.STATUS_ISSUED
+    issues = F150BatchService.validation_issues(emitted, require_issued=False)
     assert any(
         issue.startswith("chofer: falta localidad DGR")
         and "GIMENEZ JORGE ARIEL" in issue
-        for issue in error.value.issues
+        for issue in issues
     )
 
 

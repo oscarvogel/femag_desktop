@@ -43,7 +43,6 @@ from app.services.remittance_service import (
     RemittanceAlreadyIssued,
     RemittanceChangedElsewhere,
     RemittanceEditConflict,
-    RemittanceIssueBlocked,
     RemittanceSeriesService,
     RemittanceService,
     can_annul_remittances,
@@ -1143,14 +1142,6 @@ class RemittancesPage(QWidget):
             )
             self.refresh()
             return
-        except RemittanceIssueBlocked as exc:
-            QMessageBox.warning(
-                self,
-                "No se puede emitir el remito",
-                exc.operator_message(),
-            )
-            self.refresh()
-            return
         except Exception as exc:
             QMessageBox.warning(self, "Emitir remito", str(exc))
             return
@@ -1165,26 +1156,22 @@ class RemittancesPage(QWidget):
     def _generate_f150_after_emit(self, remittance: Remittance) -> None:
         """Genera el F150 del remito emitido en la ubicacion elegida.
 
-        La emision ya valido los datos obligatorios del F150 (#975). Aca solo
-        quedan los casos posteriores a la emision: cancelar el selector de
-        archivo o fallar la escritura. En esos casos el remito sigue emitido y
-        el F150 queda pendiente y recuperable desde la pantalla de F150 (#931).
-        Si un dato se invalido entre la emision y este punto, tambien se avisa
-        sin revertir el remito.
+        La emision no exige los datos del F150 (#1088): si al remito emitido
+        le faltan datos del formulario, aca se retorna en silencio y el F150
+        queda pendiente, visible en la pantalla F150 con sus faltantes. Si
+        hay datos completos, quedan los casos posteriores a la emision:
+        cancelar el selector de archivo o fallar la escritura. En esos casos
+        el remito sigue emitido y el F150 queda pendiente y recuperable
+        desde la pantalla de F150 (#931).
         """
         if not remittance.physical_point_of_sale or not remittance.physical_number:
             return
         identity = f"{remittance.physical_point_of_sale}-{remittance.physical_number}"
-        # Aviso antes de pedir la ruta: si falta un dato (por ejemplo la
-        # localidad DGR del chofer) se dice que falta y donde se corrige, en
-        # lugar de abrir el dialogo de guardado y fallar despues (#946).
+        # Sin datos completos del F150 no se abre el dialogo de guardado ni
+        # se avisa: la emision ya dejo el remito listo para imprimir y el
+        # F150 pendiente se ve en su pantalla (#1088).
         issues = F150BatchService(self.current_user).validation_issues(remittance)
         if issues:
-            QMessageBox.warning(
-                self,
-                "F150 pendiente",
-                F150BatchService.pending_message(identity, issues),
-            )
             return
         file_name = f"F150-{remittance.physical_point_of_sale}-{remittance.physical_number}.txt"
         suggested = (self.f150_output_dir / file_name).resolve()

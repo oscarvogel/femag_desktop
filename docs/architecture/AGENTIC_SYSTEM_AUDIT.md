@@ -192,7 +192,7 @@ El agente no reinterpreta estas reglas: las capacidades deben llamar a los servi
 ### 5.2 Remitos
 
 - Independientes de la orden (snapshot propio); numeración interna `REM-xxxxxxxx` + punto/número físico único con `FOR UPDATE` + CAS.
-- `create_manual` / `create_from_order`; `update_draft` con `expected_version`; `issue` con preflight F150 dentro de la transacción; `annul` con bloqueo `FOR UPDATE`.
+- `create_manual` / `create_from_order`; `update_draft` con `expected_version`; `issue` con validaciones propias del remito dentro de la transacción (sin preflight F150: el F150 se valida al generar); `annul` con bloqueo `FOR UPDATE`.
 - Permiso de anulación: **no se detectó chequeo en el servicio ni en la UI** (`RemittancePage._annul_selected` tampoco verifica permisos; se corrige en #1077). Auditoría verificada en emisión (`remittance_service.py:857-864`).
 
 ### 5.3 F150
@@ -311,7 +311,7 @@ Remitos reales, F150 real, importación DBF/MySQL, lógica pesada de liquidacion
 | R01 | Crear remito desde orden | `RemittanceDialog` | `RemittanceService.create_from_order` | E | UI | S | TX | R3 | REQUIRES_REFACTOR | Snapshot independiente; permiso en UI |
 | R02 | Crear remito manual | `RemittanceDialog` | `RemittanceService.create_manual` | E | UI | S | TX | R3 | REQUIRES_REFACTOR | Permiso en UI |
 | R03 | Editar borrador de remito | `RemittanceDialog` | `RemittanceService.update_draft` | E | UI | S | TX + VER | R3 | REQUIRES_REFACTOR | Concurrencia robusta; permiso en UI |
-| R04 | Emitir remito | Remitos | `RemittanceService.issue` | E | UI | S | TX + FOR UPDATE + VER | R3 | REQUIRES_REFACTOR | Preflight F150 en transacción; permiso en UI |
+| R04 | Emitir remito | Remitos | `RemittanceService.issue` | E | UI | S | TX + FOR UPDATE + VER | R3 | REQUIRES_REFACTOR | Sin preflight F150 al emitir (se valida al generar); permiso en UI |
 | R05 | Anular remito | Remitos | `RemittanceService.annul` | E | — | S | TX + FOR UPDATE | R4 | SECURITY_BLOCKED | Sin chequeo de permiso en el servicio ni en la UI (#1077); sin clave admin |
 | R06 | Imprimir/previsualizar/calibrar remito | Remitos | `RemittancePrintService` | L | UI | S | — | R0 | REUSABLE_USE_CASE | Genera archivo; sin efecto de negocio |
 | R07 | Series y numeración de remitos | Parámetros (pestaña Numeración) | `RemittanceSeriesService` | E | UI | N | FOR UPDATE + CAS | R4 | SECURITY_BLOCKED | Configuración crítica de numeración |
