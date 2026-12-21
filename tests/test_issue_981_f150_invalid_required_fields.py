@@ -1,9 +1,11 @@
-"""#981: el preflight F150 rechaza campos obligatorios invalidos o ficticios.
+"""#981/#1088: el preflight F150 estricto detecta campos invalidos o ficticios.
 
-La regla se aplica al emitir (``require_issued=False``). El borrador se sigue
-creando, guardando y editando con las validaciones normales de borrador. Los
-remitos ya emitidos conservan su validacion historica: no se reescriben ni se
-les agregan restricciones nuevas al generar su F150.
+La emision ya no exige los datos del F150 (#1088): el remito emite y el
+preflight estricto (``require_issued=False``) sobre el remito emitido sigue
+reportando los campos vacios, solo espacios o con relleno "Sin especificar".
+El borrador se sigue creando, guardando y editando con las validaciones
+normales de borrador. Los remitos ya emitidos conservan su validacion
+historica al generar: no se reescriben ni se les agregan restricciones nuevas.
 """
 
 from __future__ import annotations
@@ -18,11 +20,7 @@ from app.models.audit import AuditLog
 from app.models.remittances import Remittance, RemittanceSeries
 from app.models.system import AppParameter
 from app.services.f150_batch_service import F150BatchService
-from app.services.remittance_service import (
-    RemittanceIssueBlocked,
-    RemittanceSeriesService,
-    RemittanceService,
-)
+from app.services.remittance_service import RemittanceSeriesService, RemittanceService
 from tests.conftest import _f150_ready_master_data
 
 
@@ -48,16 +46,12 @@ def _draft(data, series: RemittanceSeries) -> Remittance:
     )
 
 
-def _blocked_issues(draft, series, *expected: str) -> list[str]:
+def _emitted_issues(draft, series, *expected: str) -> list[str]:
+    """Emite el borrador (#1088) y devuelve los faltantes del preflight estricto."""
     initial_number = RemittanceSeries.get_by_id(series.id).next_number
-    with pytest.raises(RemittanceIssueBlocked) as error:
-        RemittanceService("admin").issue(draft)
-    issues = error.value.issues
-    for text in expected:
-        assert any(text in issue for issue in issues), issues
-    current = Remittance.get_by_id(draft.id)
-    assert current.status == Remittance.STATUS_DRAFT
-    assert RemittanceSeries.get_by_id(series.id).next_number == initial_number
+    emitted = RemittanceService("admin").issue(draft)
+    assert emitted.status == Remittance.STATUS_ISSUED
+    assert RemittanceSeries.get_by_id(series.id).next_number == initial_number + 1
     assert (
         AuditLog.select()
         .where(
@@ -65,53 +59,56 @@ def _blocked_issues(draft, series, *expected: str) -> list[str]:
             & (AuditLog.action == "emitir")
         )
         .count()
-        == 0
+        == 1
     )
+    issues = F150BatchService.validation_issues(emitted, require_issued=False)
+    for text in expected:
+        assert any(text in issue for issue in issues), issues
     return issues
 
 
-def test_whitespace_client_cuit_blocks(db):
+def test_whitespace_client_cuit_is_reported(db):
     data = _f150_ready_master_data()
     data["client"].cuit = " \t\n "
     data["client"].save()
     series = _series()
 
-    issues = _blocked_issues(_draft(data, series), series, "falta CUIT del cliente")
+    issues = _emitted_issues(_draft(data, series), series, "falta CUIT del cliente")
 
     assert not any("inválido" in issue for issue in issues)
 
 
-def test_letter_client_cuit_blocks(db):
+def test_letter_client_cuit_is_reported(db):
     data = _f150_ready_master_data()
     data["client"].cuit = "20-ABC-12345678-9"
     data["client"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "CUIT del cliente inválido (se esperan 11 dígitos)",
     )
 
 
-def test_whitespace_carrier_cuit_blocks(db):
+def test_whitespace_carrier_cuit_is_reported(db):
     data = _f150_ready_master_data()
     data["carrier"].cuit = "\t \n"
     data["carrier"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series), series, "falta transportista con CUIT"
     )
 
 
-def test_invalid_carrier_cuit_blocks(db):
+def test_invalid_carrier_cuit_is_reported(db):
     data = _f150_ready_master_data()
     data["carrier"].cuit = "ABC"
     data["carrier"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "CUIT del transportista inválido (se esperan 11 dígitos)",
@@ -119,23 +116,23 @@ def test_invalid_carrier_cuit_blocks(db):
 
 
 @pytest.mark.parametrize("domain", [" \t\n", "Sin especificar", "---"])
-def test_missing_or_fictitious_truck_domain_blocks(db, domain):
+def test_missing_or_fictitious_truck_domain_is_reported(db, domain):
     data = _f150_ready_master_data()
     data["truck"].domain = domain
     data["truck"].save()
     series = _series()
 
-    _blocked_issues(_draft(data, series), series, "falta camion")
+    _emitted_issues(_draft(data, series), series, "falta camion")
 
 
-def test_whitespace_carrier_codes_block(db):
+def test_whitespace_carrier_codes_is_reported(db):
     data = _f150_ready_master_data()
     data["carrier"].tipo = " \t"
     data["carrier"].codigo = "Sin especificar"
     data["carrier"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "transportista: falta tipo",
@@ -143,7 +140,7 @@ def test_whitespace_carrier_codes_block(db):
     )
 
 
-def test_placeholder_carrier_and_driver_fiscal_address_block(db):
+def test_placeholder_carrier_and_driver_fiscal_address_is_reported(db):
     data = _f150_ready_master_data()
     data["carrier"].fiscal_address = None
     data["carrier"].address = "Sin especificar"
@@ -153,7 +150,7 @@ def test_placeholder_carrier_and_driver_fiscal_address_block(db):
     data["driver"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "transportista: falta domicilio fiscal",
@@ -161,7 +158,7 @@ def test_placeholder_carrier_and_driver_fiscal_address_block(db):
     )
 
 
-def test_whitespace_truck_types_block(db):
+def test_whitespace_truck_types_is_reported(db):
     data = _f150_ready_master_data()
     data["truck"].trailer_domain = "AC456EF"
     data["truck"].chassis_type = " \t"
@@ -169,7 +166,7 @@ def test_whitespace_truck_types_block(db):
     data["truck"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "camión: falta tipo de chasis",
@@ -177,7 +174,7 @@ def test_whitespace_truck_types_block(db):
     )
 
 
-def test_whitespace_product_rubros_and_unit_block(db):
+def test_whitespace_product_rubros_and_unit_is_reported(db):
     data = _f150_ready_master_data()
     data["product"].rh1 = " \t"
     data["product"].rh2 = "Sin especificar"
@@ -185,7 +182,7 @@ def test_whitespace_product_rubros_and_unit_block(db):
     data["product"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "sin rubros DGR",
@@ -193,7 +190,7 @@ def test_whitespace_product_rubros_and_unit_block(db):
     )
 
 
-def test_whitespace_names_block(db):
+def test_whitespace_names_is_reported(db):
     data = _f150_ready_master_data()
     data["client"].name = " \t\n"
     data["client"].save()
@@ -203,7 +200,7 @@ def test_whitespace_names_block(db):
     data["driver"].save()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "falta nombre del cliente",
@@ -212,14 +209,14 @@ def test_whitespace_names_block(db):
     )
 
 
-def test_whitespace_origin_parameter_blocks(db):
+def test_whitespace_origin_parameter_is_reported(db):
     data = _f150_ready_master_data()
     AppParameter.update(
         value=json.dumps({"locality_code": " \t\n "})
     ).where(AppParameter.key == "f150.origin").execute()
     series = _series()
 
-    _blocked_issues(
+    _emitted_issues(
         _draft(data, series),
         series,
         "falta origen DGR (parámetro f150.origin)",
@@ -263,7 +260,7 @@ def test_draft_with_invalid_fields_saves_and_edits(db):
     assert updated.observations == "Sigue en borrador"
     assert updated.client_cuit == " \t"
     assert updated.carrier.codigo == "Sin especificar"
-    _blocked_issues(updated, series, "falta CUIT del cliente")
+    _emitted_issues(updated, series, "falta CUIT del cliente")
 
 
 def test_all_missing_reported_together(db):
@@ -281,7 +278,7 @@ def test_all_missing_reported_together(db):
     data["product"].save()
     series = _series()
 
-    issues = _blocked_issues(
+    issues = _emitted_issues(
         _draft(data, series),
         series,
         "falta CUIT del cliente",
@@ -296,8 +293,8 @@ def test_all_missing_reported_together(db):
     assert len(issues) >= 7
 
 
-def test_ui_reports_whitespace_fields(db, tmp_path, monkeypatch):
-    from PyQt5.QtWidgets import QApplication, QMessageBox
+def test_ui_emits_with_whitespace_fields_without_warning(db, tmp_path, monkeypatch):
+    from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 
     from app.ui.remittances import RemittancesPage
 
@@ -322,15 +319,22 @@ def test_ui_reports_whitespace_fields(db, tmp_path, monkeypatch):
         lambda _parent, title, text: warnings.append((title, text)),
     )
     monkeypatch.setattr(
-        QMessageBox, "information", lambda *_args, **_kwargs: infos.append(True)
+        QMessageBox,
+        "information",
+        lambda _parent, title, text: infos.append((title, text)),
     )
+    # Los valores ficticios solo los detecta el preflight estricto, asi que
+    # el modo emitido ofrece guardar el F150: se cancela el selector.
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_a, **_k: ("", ""))
 
     page._issue()
     app.processEvents()
 
-    assert infos == []
-    assert len(warnings) == 1
-    assert warnings[0][0] == "No se puede emitir el remito"
-    assert "falta CUIT del cliente" in warnings[0][1]
-    assert "transportista: falta código" in warnings[0][1]
-    assert Remittance.get_by_id(draft.id).status == Remittance.STATUS_DRAFT
+    assert warnings == []
+    assert infos and infos[0][0] == "Remito emitido"
+    emitted = Remittance.get_by_id(draft.id)
+    assert emitted.status == Remittance.STATUS_ISSUED
+    issues = F150BatchService.validation_issues(emitted, require_issued=False)
+    assert "falta CUIT del cliente" in issues
+    assert "transportista: falta código" in issues
+    assert list(tmp_path.iterdir()) == []

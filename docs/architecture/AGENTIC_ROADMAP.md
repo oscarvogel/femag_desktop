@@ -143,9 +143,9 @@ El pedido original proponía fases por dominio (leer, escribir, remitos, F150, t
 
 **Dependencias:** Fase 5; Fase 1A aplicada a `RemittanceService` (permiso interno + anulación con autorización administrativa); decisión explícita sobre tocar F150 real (issue separado con riesgo de negocio); validación contra MySQL real de concurrencia (FOR UPDATE + expected_version) en WSL/MariaDB.
 
-**Entregables:** crear borrador de remito (desde orden/manual) en R2 con preview; emisión R3 con preflight F150 dentro de la transacción, confirmación reforzada (importes, numeración, punto de venta), revalidación de versión; anulación R4 solo tras cablear clave admin; series solo lectura. F150: preflight de lectura (`F01`) y explicación de inconsistencias; generación de lote queda **LEGACY_OWNED** hasta issue explícito aprobado.
+**Entregables:** crear borrador de remito (desde orden/manual) en R2 con preview; emisión R3 con las validaciones propias del remito dentro de la transacción (sin bloquear por datos F150: se valida al generar), confirmación reforzada (importes, numeración, punto de venta), revalidación de versión; anulación R4 solo tras cablear clave admin; series solo lectura. F150: preflight de lectura (`F01`) y explicación de inconsistencias; generación de lote queda **LEGACY_OWNED** hasta issue explícito aprobado.
 
-**Riesgos:** documento fiscal, numeración duplicada, anulación indebida; F150 toca información fiscal real. **Pruebas:** tests de concurrencia MySQL reales (dos sesiones), preflight bloqueante, CAS de serie, anulaciones con doble control, regresión completa de remitos/F150; smoke manual.
+**Riesgos:** documento fiscal, numeración duplicada, anulación indebida; F150 toca información fiscal real. **Pruebas:** tests de concurrencia MySQL reales (dos sesiones), validaciones de emisión del remito, CAS de serie, anulaciones con doble control, regresión completa de remitos/F150; smoke manual.
 
 **Aceptación:** emisión y anulación probadas con revalidación y auditoría; F150 real no se modifica sin aprobación; ningún dato fiscal inventado; validaciones MySQL documentadas.
 

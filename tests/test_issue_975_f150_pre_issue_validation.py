@@ -1,13 +1,16 @@
-"""#975: la emision se bloquea si falta un dato obligatorio del F150.
+"""#975/#1088: la emision ya no exige los datos del F150.
 
-La regla separa guardar de emitir:
+La regla separa guardar, emitir y generar el F150:
 
 - un borrador con datos F150 incompletos se crea, guarda, reabre y edita;
-- Emitir valida los datos efectivos (maestros actuales, snapshots y precios)
-  antes de consumir el talonario;
-- un rechazo conserva el borrador, sus datos y la numeracion, y no deja lote,
-  archivo, precio congelado ni auditoria de emision;
-- corregidos los maestros, el mismo borrador se emite;
+- Emitir aplica solo las validaciones propias del remito (renglones, CUIT de
+  cliente/transportista, camion, chofer con documento y domicilio de entrega)
+  dentro de la transaccion, antes de consumir el talonario;
+- un rechazo por esas validaciones conserva el borrador, sus datos y la
+  numeracion, y no deja lote, archivo, precio congelado ni auditoria de
+  emision;
+- los faltantes que son solo del F150 no bloquean la emision: el remito queda
+  emitido (e imprimible) y el F150 queda pendiente, detectado al generar;
 - cancelar el guardado o fallar la escritura despues de emitir conserva el
   comportamiento #931: remito emitido y F150 pendiente recuperable.
 """
@@ -22,12 +25,11 @@ import pytest
 from app.models.audit import AuditLog
 from app.models.f150 import F150Batch
 from app.models.remittances import Remittance, RemittanceItem, RemittanceSeries
-from app.services.f150_batch_service import F150BatchService
+from app.services.f150_batch_service import F150BatchService, F150ValidationError
 from app.services.load_order_service import LoadOrderService
 from app.services.pricing import price_for_client_list
 from app.services.remittance_service import (
     RemittanceEditConflict,
-    RemittanceIssueBlocked,
     RemittanceSeriesService,
     RemittanceService,
 )
@@ -76,7 +78,7 @@ def test_draft_with_missing_f150_data_saves_reopens_and_edits(db):
     assert len(list(updated.items)) == 1
 
 
-def test_direct_service_issue_blocks_and_reports_all_missing(db):
+def test_direct_service_issue_emits_and_f150_reports_all_missing(db, tmp_path):
     data = _f150_ready_master_data()
     service = RemittanceService("admin")
     draft = _draft(service, data)
@@ -90,23 +92,45 @@ def test_direct_service_issue_blocks_and_reports_all_missing(db):
     data["product"].unidad_dgr = None
     data["product"].save()
 
-    with pytest.raises(RemittanceIssueBlocked) as error:
-        service.issue(draft)
+    # #1088: emitir procede aunque falten datos del F150.
+    emitted = service.issue(draft)
+    assert emitted.status == Remittance.STATUS_ISSUED
+    assert emitted.physical_point_of_sale == "0001"
+    assert emitted.physical_number == "00000975"
+    assert emitted.items[0].unit_price is not None
+    assert (
+        AuditLog.select()
+        .where(
+            (AuditLog.record_ref == f"Remittance:{draft.id}")
+            & (AuditLog.action == "emitir")
+        )
+        .count()
+        == 1
+    )
 
-    issues = error.value.issues
+    issues = F150BatchService.validation_issues(emitted, require_issued=False)
     assert "transportista: falta código" in issues
     assert any(issue.startswith("transportista: falta domicilio") for issue in issues)
     assert any(issue.startswith("chofer: falta localidad DGR") for issue in issues)
     assert any("sin rubros DGR" in issue for issue in issues)
     assert any("sin unidad DGR" in issue for issue in issues)
     assert len(issues) >= 5
+    output = tmp_path / "f150-975.TXT"
+    with pytest.raises(F150ValidationError) as error:
+        F150BatchService("admin").generate([emitted], output)
+    assert not output.exists()
     message = str(error.value)
-    for issue in issues:
-        assert issue in message
-    assert "No se ha consumido ningún número del talonario" in message
+    for expected in (
+        "transportista: falta código",
+        "transportista: falta domicilio",
+        "chofer: falta localidad DGR",
+        "sin rubros DGR",
+        "sin unidad DGR",
+    ):
+        assert expected in message
 
 
-def test_blocked_issue_leaves_number_data_and_effects_intact(db):
+def test_rejected_issue_leaves_number_data_and_effects_intact(db):
     data = _f150_ready_master_data()
     series = RemittanceSeriesService("admin").save(
         name="Talonario 975",
@@ -124,11 +148,15 @@ def test_blocked_issue_leaves_number_data_and_effects_intact(db):
     old_client_name = draft.client_name
     old_carrier_name = draft.carrier_name
     data["client"].name = "Cliente corregido"
+    # El rechazo viene de una validacion propia del remito (#1088), no del F150.
+    data["client"].cuit = None
     data["client"].save()
     data["carrier"].address = None
     data["carrier"].save()
 
-    with pytest.raises(RemittanceIssueBlocked):
+    with pytest.raises(
+        ValueError, match="El cliente debe tener CUIT antes de emitir el remito"
+    ):
         service.issue(draft)
 
     current = Remittance.get_by_id(draft.id)
@@ -155,8 +183,8 @@ def test_blocked_issue_leaves_number_data_and_effects_intact(db):
     assert F150Batch.select().count() == 0
 
 
-def test_ui_blocks_and_shows_all_missing_with_guidance(db, tmp_path, monkeypatch):
-    from PyQt5.QtWidgets import QApplication, QMessageBox
+def test_ui_emits_with_missing_f150_data_and_shows_no_f150_dialog(db, tmp_path, monkeypatch):
+    from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 
     from app.ui.remittances import RemittancesPage
 
@@ -181,21 +209,30 @@ def test_ui_blocks_and_shows_all_missing_with_guidance(db, tmp_path, monkeypatch
         lambda _parent, title, text: warnings.append((title, text)),
     )
     monkeypatch.setattr(
-        QMessageBox, "information", lambda *_args, **_kwargs: infos.append(True)
+        QMessageBox,
+        "information",
+        lambda _parent, title, text: infos.append((title, text)),
+    )
+    asked_paths = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *_args, **_kwargs: (asked_paths.append(True) or ("", "")),
     )
 
     page._issue()
     app.processEvents()
 
-    assert infos == []
-    assert len(warnings) == 1
-    title, text = warnings[0]
-    assert title == "No se puede emitir el remito"
-    assert "transportista: falta domicilio" in text
-    assert "chofer: falta localidad DGR" in text
-    assert "Dónde corregir" in text
-    assert "No se ha consumido ningún número del talonario" in text
-    assert Remittance.get_by_id(draft.id).status == Remittance.STATUS_DRAFT
+    # #1088: emite, avisa "Remito emitido" y calla el F150 pendiente.
+    assert warnings == []
+    assert [title for title, _text in infos] == ["Remito emitido"]
+    assert asked_paths == []
+    assert list(tmp_path.iterdir()) == []
+    emitted = Remittance.get_by_id(draft.id)
+    assert emitted.status == Remittance.STATUS_ISSUED
+    issues = F150BatchService.validation_issues(emitted)
+    assert any(issue.startswith("transportista: falta domicilio") for issue in issues)
+    assert any(issue.startswith("chofer: falta localidad DGR") for issue in issues)
 
 
 def test_corrected_masters_allow_retry_and_refresh_snapshots(db):
@@ -217,31 +254,36 @@ def test_corrected_masters_allow_retry_and_refresh_snapshots(db):
     assert draft.client_cuit == ""
     assert draft.carrier_cuit is None
 
-    with pytest.raises(RemittanceIssueBlocked) as error:
+    # Cliente sin CUIT y transportista sin CUIT bloquean por validacion propia.
+    with pytest.raises(
+        ValueError, match="El cliente debe tener CUIT antes de emitir el remito"
+    ):
         service.issue(draft)
-    assert "falta CUIT del cliente" in error.value.issues
-    assert "falta transportista con CUIT" in error.value.issues
-    assert "transportista: falta código" in error.value.issues
-    assert any(
-        issue.startswith("chofer: falta localidad DGR")
-        for issue in error.value.issues
-    )
+    assert Remittance.get_by_id(draft.id).status == Remittance.STATUS_DRAFT
 
+    # Corregidos los CUIT, quedan solo faltantes del F150: la emision procede.
     client.cuit = "30712345678"
     client.save()
     carrier.cuit = carrier_cuit
-    carrier.codigo = "0001"
     carrier.save()
-    driver.locality = data["address"].locality
-    driver.save()
 
     issued = service.issue(draft)
     assert issued.status == Remittance.STATUS_ISSUED
     # El snapshot se refresca desde el maestro corregido, no queda el viejo.
     assert issued.client_cuit == "30712345678"
     assert issued.carrier_cuit == carrier_cuit
-    assert F150BatchService.validation_issues(issued) == []
     assert issued.items[0].unit_price == price_for_client_list(data["product"], client)
+    issues = F150BatchService.validation_issues(issued, require_issued=False)
+    assert "transportista: falta código" in issues
+    assert any(issue.startswith("chofer: falta localidad DGR") for issue in issues)
+
+    carrier.codigo = "0001"
+    carrier.save()
+    driver.locality = data["address"].locality
+    driver.save()
+
+    issued = Remittance.get_by_id(issued.id)
+    assert F150BatchService.validation_issues(issued) == []
 
 
 def test_issue_refreshes_address_truck_and_driver_snapshots(db):
@@ -285,21 +327,20 @@ def test_explicit_price_is_kept_at_issue(db):
     assert issued.items[0].unit_price == Decimal("250.0000")
 
 
-def test_zero_price_blocks_emission(db):
+def test_zero_price_emits_and_f150_reports_missing_price(db):
     data = _f150_ready_master_data()
     data["product"].precio_neto_base = 0
     data["product"].save()
     service = RemittanceService("admin")
     draft = _draft(service, data, number="00000979")
 
-    with pytest.raises(RemittanceIssueBlocked) as error:
-        service.issue(draft)
-    assert any(
-        "sin precio de operacion" in issue for issue in error.value.issues
-    )
+    issued = service.issue(draft)
+    assert issued.status == Remittance.STATUS_ISSUED
+    issues = F150BatchService.validation_issues(issued, require_issued=False)
+    assert any("sin precio de operacion" in issue for issue in issues)
 
 
-def test_malformed_driver_document_blocks_emission(db):
+def test_malformed_driver_document_emits_and_f150_reports_it(db):
     data = _f150_ready_master_data()
     driver = data["driver"]
     driver.cuit = "ABC"
@@ -308,12 +349,13 @@ def test_malformed_driver_document_blocks_emission(db):
     service = RemittanceService("admin")
     draft = _draft(service, data, number="00000980")
 
-    with pytest.raises(RemittanceIssueBlocked) as error:
-        service.issue(draft)
-    assert "falta CUIT o documento del chofer" in error.value.issues
+    issued = service.issue(draft)
+    assert issued.status == Remittance.STATUS_ISSUED
+    issues = F150BatchService.validation_issues(issued)
+    assert "falta CUIT o documento del chofer" in issues
 
 
-def test_order_based_remittance_blocks_then_emits_after_correction(db):
+def test_order_based_remittance_emits_with_pending_f150_then_generates_after_correction(db, tmp_path):
     from app.models.load_orders import LoadOrderDestination
 
     data = _f150_ready_master_data()
@@ -342,14 +384,18 @@ def test_order_based_remittance_blocks_then_emits_after_correction(db):
 
     data["carrier"].address = None
     data["carrier"].save()
-    with pytest.raises(RemittanceIssueBlocked):
-        service.issue(draft)
+    issued = service.issue(draft)
+    assert issued.status == Remittance.STATUS_ISSUED
+    issues = F150BatchService.validation_issues(issued)
+    assert any(issue.startswith("transportista: falta domicilio") for issue in issues)
 
     data["carrier"].address = "Ruta 12"
     data["carrier"].save()
-    issued = service.issue(draft)
-    assert issued.status == Remittance.STATUS_ISSUED
+    issued = Remittance.get_by_id(issued.id)
     assert F150BatchService.validation_issues(issued) == []
+    output = tmp_path / "f150-981.TXT"
+    F150BatchService("admin").generate([issued], output)
+    assert output.exists()
 
 
 def test_preflight_for_draft_does_not_require_post_issue_state(db):

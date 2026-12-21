@@ -32,10 +32,10 @@ from app.config.database import bind_database, database_proxy
 from app.models import ALL_MODELS, SYNC_MODELS
 from app.models.audit import AuditLog
 from app.models.remittances import Remittance, RemittanceSeries
+from app.services.f150_batch_service import F150BatchService
 from app.services.remittance_service import (
     RemittanceChangedElsewhere,
     RemittanceEditConflict,
-    RemittanceIssueBlocked,
     RemittanceSeriesService,
     RemittanceService,
 )
@@ -160,7 +160,7 @@ def test_issue_with_stale_screen_version_rejects(db):
     assert _audit_count(draft.id, "emitir") == 0
 
 
-def test_draft_can_save_invalid_f150_data_and_issue_blocks(db):
+def test_draft_can_save_invalid_f150_data_and_issue_emits(db):
     data = _f150_ready_master_data()
     series = _series()
     service = RemittanceService("admin")
@@ -172,13 +172,15 @@ def test_draft_can_save_invalid_f150_data_and_issue_blocks(db):
     )
     assert updated.items[0].product_id == data["other_product"].id
 
-    with pytest.raises(RemittanceIssueBlocked) as error:
-        service.issue(Remittance.get_by_id(draft.id))
+    # #1088: el producto sin rubros DGR no bloquea la emision.
+    emitted = service.issue(Remittance.get_by_id(draft.id))
 
-    assert any("sin rubros DGR" in issue for issue in error.value.issues)
-    assert Remittance.get_by_id(draft.id).status == Remittance.STATUS_DRAFT
-    assert RemittanceSeries.get_by_id(series.id).next_number == 700
-    assert _audit_count(draft.id, "emitir") == 0
+    assert emitted.status == Remittance.STATUS_ISSUED
+    assert Remittance.get_by_id(draft.id).status == Remittance.STATUS_ISSUED
+    assert RemittanceSeries.get_by_id(series.id).next_number == 701
+    assert _audit_count(draft.id, "emitir") == 1
+    issues = F150BatchService.validation_issues(emitted, require_issued=False)
+    assert any("sin rubros DGR" in issue for issue in issues)
 
 
 def test_update_draft_rolls_back_on_audit_error(db):
@@ -517,7 +519,7 @@ def test_mysql_update_first_then_issue_waits_and_uses_new_data(
     assert _audit_count(draft.id, "emitir") == 1
 
 
-def test_mysql_update_first_invalid_f150_then_issue_blocks(
+def test_mysql_update_first_invalid_f150_then_issue_emits(
     mysql_models, monkeypatch
 ):
     data = _f150_ready_master_data()
@@ -541,17 +543,18 @@ def test_mysql_update_first_invalid_f150_then_issue_blocks(
         return RemittanceService("B").issue(Remittance.get_by_id(draft.id))
 
     results = _run_ordered(update, ready, issue)
-    update_result = next(row for row in results if row["ok"])
-    issue_result = next(row for row in results if not row["ok"])
-    assert update_result["ok"]
-    assert issue_result["type"] == "RemittanceIssueBlocked"
-    assert "sin rubros DGR" in issue_result["message"]
+    assert all(row["ok"] for row in results), results
 
+    # #1088: la edicion gana el lock, la emision espera y emite con los
+    # renglones actualizados; el F150 queda pendiente por los rubros DGR.
     current = Remittance.get_by_id(draft.id)
-    assert current.status == Remittance.STATUS_DRAFT
+    assert current.status == Remittance.STATUS_ISSUED
     assert current.items[0].product_id == data["other_product"].id
-    assert RemittanceSeries.get_by_id(series.id).next_number == 700
-    assert _audit_count(draft.id, "emitir") == 0
+    assert RemittanceSeries.get_by_id(series.id).next_number == 701
+    assert _audit_count(draft.id, "modificar") == 1
+    assert _audit_count(draft.id, "emitir") == 1
+    issues = F150BatchService.validation_issues(current, require_issued=False)
+    assert any("sin rubros DGR" in issue for issue in issues)
 
 
 def test_mysql_issue_first_then_stale_update_rejects(

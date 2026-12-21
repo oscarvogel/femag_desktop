@@ -20,7 +20,7 @@ from app.models.system import AppParameter
 from app.services.f150_batch_service import F150BatchService
 from app.services.f150_encoder import F150ValidationError
 from app.services.master_service import MasterService
-from app.services.remittance_service import RemittanceIssueBlocked, RemittanceService
+from app.services.remittance_service import RemittanceService
 from tests.conftest import _issue_historical
 
 
@@ -120,9 +120,9 @@ def test_generacion_escribe_domicilio_en_campo_13_y_31(db, tmp_path):
 
 def test_validacion_reporta_falta_de_domicilio(db):
     draft = _escenario(db, carrier_address=None, driver_address=None, issue=False)
-    with pytest.raises(RemittanceIssueBlocked) as error:
-        RemittanceService("admin").issue(draft)
-    issues = error.value.issues
+    emitted = RemittanceService("admin").issue(draft)
+    assert emitted.status == Remittance.STATUS_ISSUED
+    issues = F150BatchService.validation_issues(emitted, require_issued=False)
     # Desde #946 el mensaje dice que falta el domicilio fiscal (Rentas) y que
     # tampoco hay un domicilio de respaldo, y nombra al registro.
     assert any(issue.startswith("transportista: falta domicilio") for issue in issues)
@@ -160,14 +160,18 @@ def test_domicilio_cargado_a_mano_habilita_la_generacion(db, tmp_path):
     assert F150BatchService.validation_issues(remittance) == []
 
 
-def test_emision_bloqueada_por_falta_de_domicilio_conserva_borrador(db):
-    """#975: el domicilio del F150 se exige al emitir, no despues."""
+def test_emision_con_falta_de_domicilio_procede_y_generacion_sigue_bloqueada(db, tmp_path):
+    """#1088: el domicilio del F150 no bloquea la emision; bloquea la generacion."""
     draft = _escenario(db, carrier_address=None, driver_address=None, issue=False)
-    with pytest.raises(RemittanceIssueBlocked):
-        RemittanceService("admin").issue(draft)
+    emitted = RemittanceService("admin").issue(draft)
     current = Remittance.get_by_id(draft.id)
-    assert current.status == Remittance.STATUS_DRAFT
+    assert emitted.status == Remittance.STATUS_ISSUED
+    assert current.status == Remittance.STATUS_ISSUED
     assert current.carrier.address is None
     assert current.driver.address is None
     assert current.physical_point_of_sale == "0001"
     assert current.physical_number == "00000712"
+    output = tmp_path / "f150-712.TXT"
+    with pytest.raises(F150ValidationError):
+        F150BatchService("admin").generate([current], output)
+    assert not output.exists()
