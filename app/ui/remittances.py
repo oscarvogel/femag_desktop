@@ -965,6 +965,69 @@ class RemittanceSeriesPage(QWidget):
         self.refresh()
 
 
+_ESTADO_ORDER = {
+    Remittance.STATUS_DRAFT: 0,
+    Remittance.STATUS_ISSUED: 1,
+    Remittance.STATUS_ANNULLED: 2,
+}
+
+
+def _as_int(value: str | None) -> int:
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def _remittance_sort_key(remittance: Remittance, column: int):
+    """Clave de orden por columna de la lista de remitos (#1090)."""
+    if column == 0:
+        return (_as_int(remittance.remittance_number), remittance.remittance_number.casefold())
+    if column == 1:
+        if remittance.physical_point_of_sale and remittance.physical_number:
+            return (
+                1,
+                _as_int(remittance.physical_point_of_sale),
+                _as_int(remittance.physical_number),
+            )
+        return (0, 0, 0)
+    if column == 2:
+        return remittance.date.toordinal()
+    if column == 3:
+        return remittance.client_name.casefold()
+    if column == 4:
+        return (
+            remittance.delivery_address_text.casefold(),
+            (remittance.delivery_city or "").casefold(),
+        )
+    if column == 5:
+        return _ESTADO_ORDER.get(remittance.status, len(_ESTADO_ORDER))
+    origen = (
+        f"OC {remittance.source_order.order_number}"
+        if remittance.source_order_id
+        else "Manual"
+    )
+    return origen.casefold()
+
+
+def _default_remittance_order(rows: list[Remittance]) -> list[Remittance]:
+    """Faltantes primero: borradores por fecha ascendente, resto descendente.
+
+    Los borradores (faltantes por emitir) van de fecha mas antigua a mas
+    nueva, que es el orden en que Gabriela los completa; los ya emitidos o
+    anulados van por fecha mas reciente primero. El interno desempata el
+    mismo dia.
+    """
+    drafts = sorted(
+        (row for row in rows if row.status == Remittance.STATUS_DRAFT),
+        key=lambda row: (row.date, row.id),
+    )
+    others = sorted(
+        (row for row in rows if row.status != Remittance.STATUS_DRAFT),
+        key=lambda row: (row.date, row.id),
+        reverse=True,
+    )
+    return drafts + others
+
+
 class RemittancesPage(QWidget):
     def __init__(
         self,
@@ -1024,6 +1087,20 @@ class RemittancesPage(QWidget):
         self.table.setSelectionMode(QTableWidget.SingleSelection)
         layout.addWidget(self.table, 1)
 
+        # Orden por defecto: faltantes primero (ver refresh). Un clic en el
+        # encabezado ordena por esa columna y alterna ascendente/descendente;
+        # el orden elegido se conserva en los refresh (#1090).
+        self._sort_column: int | None = None
+        self._sort_order = Qt.AscendingOrder
+        header = self.table.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(False)
+        header.sectionClicked.connect(self._on_header_clicked)
+        for column in range(self.table.columnCount()):
+            header_item = self.table.horizontalHeaderItem(column)
+            if header_item is not None:
+                header_item.setToolTip("Clic para ordenar por esta columna")
+
         new_button.clicked.connect(self._new)
         from_order.clicked.connect(self._from_order)
         edit_button.clicked.connect(self._edit)
@@ -1035,9 +1112,33 @@ class RemittancesPage(QWidget):
         calibration_button.clicked.connect(self._print_calibration)
         self.refresh()
 
+    def _on_header_clicked(self, column: int) -> None:
+        if self._sort_column == column:
+            self._sort_order = (
+                Qt.DescendingOrder
+                if self._sort_order == Qt.AscendingOrder
+                else Qt.AscendingOrder
+            )
+        else:
+            self._sort_column = column
+            self._sort_order = Qt.AscendingOrder
+        header = self.table.horizontalHeader()
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(column, self._sort_order)
+        self.refresh()
+
+    def _order_rows(self, rows: list[Remittance]) -> list[Remittance]:
+        if self._sort_column is None:
+            return _default_remittance_order(rows)
+        return sorted(
+            rows,
+            key=lambda row: (_remittance_sort_key(row, self._sort_column), row.id),
+            reverse=self._sort_order == Qt.DescendingOrder,
+        )
+
     def refresh(self) -> None:
         query = Remittance.select().order_by(Remittance.id.desc())
-        rows = prefetch(query, RemittanceItem.select())
+        rows = self._order_rows(list(prefetch(query, RemittanceItem.select())))
         versions = {
             row.id: RemittanceService.edit_version(row)
             for row in rows
