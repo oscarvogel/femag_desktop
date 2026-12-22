@@ -1180,8 +1180,39 @@ class RemittancesPage(QWidget):
         return item.data(Qt.UserRole + 1) if item else None
 
     def _new(self) -> None:
-        if RemittanceDialog(current_user=self.current_user, parent=self).exec_() == QDialog.Accepted:
+        dialog = RemittanceDialog(current_user=self.current_user, parent=self)
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
+            self._offer_emit_after_save(dialog.remittance)
+
+    def _offer_emit_after_save(self, remittance: Remittance | None) -> None:
+        if remittance is None:
+            return
+        caja = QMessageBox(self)
+        caja.setObjectName("emitRemittanceAfterSaveDialog")
+        caja.setWindowTitle("Emitir remito")
+        caja.setIcon(QMessageBox.Question)
+        caja.setText(
+            f"El remito {remittance.remittance_number} quedó guardado. "
+            "¿Emitirlo ahora y dejarlo listo para imprimir?"
+        )
+        boton_emitir = caja.addButton("Emitir e imprimir", QMessageBox.AcceptRole)
+        boton_solo_guardar = caja.addButton("Solo guardar", QMessageBox.RejectRole)
+        caja.setDefaultButton(boton_solo_guardar)
+        caja.exec_()
+        if caja.clickedButton() is not boton_emitir:
+            return
+        self._emit_and_print_saved(remittance)
+
+    def _emit_and_print_saved(self, remittance: Remittance) -> None:
+        saved = Remittance.get_by_id(remittance.id)
+        expected_version = RemittanceService.edit_version(saved)
+        emitted = self._emit_remittance(saved, expected_version)
+        if emitted is None:
+            return
+        self.refresh()
+        self._print_remittance(emitted)
+        self._generate_f150_after_emit(emitted)
 
     def _from_order(self) -> None:
         selector = OrderDestinationDialog(self)
@@ -1213,38 +1244,44 @@ class RemittancesPage(QWidget):
         if remittance.status != Remittance.STATUS_DRAFT:
             QMessageBox.information(self, "Remitos", "Solo los remitos en borrador pueden editarse.")
             return
-        if RemittanceDialog(current_user=self.current_user, remittance=remittance, parent=self).exec_() == QDialog.Accepted:
+        dialog = RemittanceDialog(
+            current_user=self.current_user, remittance=remittance, parent=self
+        )
+        if dialog.exec_() == QDialog.Accepted:
             self.refresh()
+            self._offer_emit_after_save(dialog.remittance)
 
-    def _issue(self) -> None:
-        remittance = self._selected()
-        if remittance is None:
-            QMessageBox.information(self, "Remitos", "Seleccione un remito.")
-            return
-        expected_version = self._selected_version()
+    def _emit_remittance(
+        self, remittance: Remittance, expected_version: tuple | None
+    ) -> Remittance | None:
         try:
-            emitted = RemittanceService(self.current_user).issue(
+            return RemittanceService(self.current_user).issue(
                 remittance, expected_version=expected_version
             )
         except RemittanceChangedElsewhere as exc:
             QMessageBox.warning(self, "Remito desactualizado", str(exc))
             self.refresh()
-            return
+            return None
         except RemittanceAlreadyIssued as exc:
             title = (
                 "Remito ya emitido"
                 if exc.status == Remittance.STATUS_ISSUED
                 else "Remito no disponible"
             )
-            QMessageBox.information(
-                self,
-                title,
-                str(exc),
-            )
+            QMessageBox.information(self, title, str(exc))
             self.refresh()
-            return
+            return None
         except Exception as exc:
             QMessageBox.warning(self, "Emitir remito", str(exc))
+            return None
+
+    def _issue(self) -> None:
+        remittance = self._selected()
+        if remittance is None:
+            QMessageBox.information(self, "Remitos", "Seleccione un remito.")
+            return
+        emitted = self._emit_remittance(remittance, self._selected_version())
+        if emitted is None:
             return
         self.refresh()
         QMessageBox.information(
@@ -1308,11 +1345,7 @@ class RemittancesPage(QWidget):
             f"Se generó {batch.file_name} en:\n{output}",
         )
 
-    def _print_selected(self) -> None:
-        remittance = self._selected()
-        if remittance is None:
-            QMessageBox.information(self, "Remitos", "Seleccione un remito.")
-            return
+    def _print_remittance(self, remittance: Remittance) -> None:
         physical = (
             f"{remittance.physical_point_of_sale}-{remittance.physical_number}"
             if remittance.physical_point_of_sale and remittance.physical_number
@@ -1328,6 +1361,13 @@ class RemittancesPage(QWidget):
             QMessageBox.warning(self, "Imprimir remito", str(exc))
             return
         self._open_pdf(pdf_path)
+
+    def _print_selected(self) -> None:
+        remittance = self._selected()
+        if remittance is None:
+            QMessageBox.information(self, "Remitos", "Seleccione un remito.")
+            return
+        self._print_remittance(remittance)
 
     def _preview_selected(self) -> None:
         remittance = self._selected()
