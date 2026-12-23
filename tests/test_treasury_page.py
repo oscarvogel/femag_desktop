@@ -264,7 +264,7 @@ def test_sin_cuentas_ofrece_crear_las_iniciales(db):
     page.close()
 
 
-def test_el_menu_de_produccion_ofrece_tesoreria_y_navega_a_la_ruta(db):
+def test_el_menu_de_finanzas_ofrece_tesoreria_y_navega_a_la_ruta(db):
     from app.services.menu_service import REAL_MODULES
     from app.services.permission_service import PermissionService
     from app.ui.menu import build_sidebar_tree_spec
@@ -272,8 +272,8 @@ def test_el_menu_de_produccion_ofrece_tesoreria_y_navega_a_la_ruta(db):
     PermissionService().seed_defaults()
     admin = _user("admin_menu_tesoreria", "Administrador")
     principal = build_sidebar_tree_spec(admin).sections[0]
-    produccion = next(item for item in principal.items if item.title == "Producción")
-    item = next(child for child in produccion.children if child.title == "Tesorería")
+    finanzas = next(item for item in principal.items if item.title == "Finanzas")
+    item = next(child for child in finanzas.children if child.title == "Tesorería")
 
     assert item.route_key == "treasury"
     assert item.placeholder is False
@@ -281,8 +281,11 @@ def test_el_menu_de_produccion_ofrece_tesoreria_y_navega_a_la_ruta(db):
 
     gerencia = _user("gerencia_menu_tesoreria", "Gerencia")
     principal = build_sidebar_tree_spec(gerencia).sections[0]
-    produccion = next(item for item in principal.items if item.title == "Producción")
-    assert [child.title for child in produccion.children] == ["Tesorería"]
+    finanzas = next(item for item in principal.items if item.title == "Finanzas")
+    assert [child.title for child in finanzas.children] == [
+        "Tesorería",
+        "Vencimientos de cobranzas",
+    ]
 
 
 def test_desktop_registra_la_pantalla_de_tesoreria(db):

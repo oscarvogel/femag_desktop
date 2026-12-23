@@ -47,7 +47,7 @@ class WhatsAppEnvioService:
             return legacy_instance
         raise ValueError(
             "El usuario no tiene una instancia de WhatsApp asociada. "
-            "Configúrela desde Sistema > WhatsApp."
+            "Configúrela desde Configuración > Parámetros > WhatsApp."
         )
 
     def resolve_instance_for_user(self, usuario) -> str:

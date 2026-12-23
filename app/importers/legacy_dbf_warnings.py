@@ -24,12 +24,12 @@ WARNING_CATALOG: dict[str, dict[str, str]] = {
     "carrier_code_collision": {
         "classification": "review",
         "description": "El código del chofer coincide con otro transportista y la identidad no coincide.",
-        "action": "Asignar el transportista correcto desde Maestros.",
+        "action": "Asignar el transportista correcto desde Maestros > Transportistas.",
     },
     "carrier_not_found": {
         "classification": "review",
         "description": "No hay un transportista seguro para el chofer.",
-        "action": "Asignar el transportista desde Maestros.",
+        "action": "Asignar el transportista desde Maestros > Transportistas.",
     },
     "carrier_cuit_ambiguous": {
         "classification": "review",

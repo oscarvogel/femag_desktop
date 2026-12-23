@@ -152,6 +152,7 @@ from app.ui.load_order_closure_dialog import LoadOrderClosureDialog
 from app.ui.login_window import LoginWindow
 from app.ui.main_window import MainWindow as ShellBuilder
 from app.ui.menu import filtrar_sidebar
+from app.ui.sidebar_delegate import SidebarItemDelegate
 from app.ui.master_abm import (
     ClientAddressEntryDialog,
     build_client_abm_page,
@@ -967,7 +968,7 @@ class FemagDesktopWindow(QMainWindow):
         container = QFrame()
         container.setObjectName("sidebarContainer")
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(12, 16, 12, 12)
+        layout.setContentsMargins(10, 16, 10, 12)
         layout.setSpacing(12)
 
         logo = QLabel()
@@ -979,8 +980,15 @@ class FemagDesktopWindow(QMainWindow):
         layout.addWidget(logo)
 
         self.nav.setObjectName("sidebar")
-        container.setFixedWidth(215)
+        # 250 px de ancho total, con 10 px de margen a cada lado y la sangria
+        # del delegado (12/24 px): los nombres entran en dos lineas sin cortar
+        # palabras y la ventana sigue entrando en 1366 px.
+        container.setFixedWidth(250)
         self.nav.setSpacing(2)
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.nav.setUniformItemSizes(False)
+        self.nav.setItemDelegate(SidebarItemDelegate(self.nav))
         layout.addWidget(self._sidebar_search_widget())
         self._populate_sidebar()
         layout.addWidget(self.nav, 1)
@@ -1063,6 +1071,11 @@ class FemagDesktopWindow(QMainWindow):
             with QSignalBlocker(self.nav):
                 self.nav.setCurrentRow(row)
             self._navigate(row)
+            expand_group = getattr(self, "_expand_group_for_route", None)
+            if callable(expand_group) and isinstance(route, str):
+                # Si el resultado vive en un grupo, ese grupo queda abierto al
+                # navegar (y sigue abierto cuando se limpia el buscador).
+                expand_group(route)
             return
 
     def _populate_sidebar(self) -> None:
@@ -1082,20 +1095,19 @@ class FemagDesktopWindow(QMainWindow):
                     row = QListWidgetItem(item.title)
                     if item.children:
                         group_key = f"group:{item.title}"
-                        row.setData(Qt.UserRole, group_key)
-                        row.setToolTip("Mostrar u ocultar opciones relacionadas.")
-                        self.nav.addItem(row)
                         # Buscando, todos los grupos se despliegan. El filtro ya
                         # decidio que hijos mostrar, y colapsar el grupo que
                         # coincide taparia justo el resultado que se buscó.
-                        if not buscando:
-                            child_routes = {child.route_key for child in item.children}
-                            if self._current_route in child_routes:
-                                self._expanded_sidebar_groups.add(item.title)
-                        if buscando or item.title in self._expanded_sidebar_groups:
+                        expanded = buscando or item.title in self._expanded_sidebar_groups
+                        row.setData(Qt.UserRole, group_key)
+                        row.setData(Qt.UserRole + 1, expanded)
+                        row.setToolTip("Mostrar u ocultar opciones relacionadas.")
+                        self.nav.addItem(row)
+                        if expanded:
                             for child in item.children:
                                 child_row_index = self.nav.count()
-                                child_row = QListWidgetItem(f"    {child.title}")
+                                child_row = QListWidgetItem(child.title)
+                                child_row.setData(Qt.UserRole + 2, True)
                                 route = child.route_key or "placeholder"
                                 child_row.setData(Qt.UserRole, route)
                                 if child.placeholder:
@@ -2691,7 +2703,7 @@ class FemagDesktopWindow(QMainWindow):
             url = ai_capture_url(order)
             if not url:
                 feedback.show_warning(
-                    "Configure la URL del servidor web en Sistema > Servidor web "
+                    "Configure la URL del servidor web en Configuración > Parámetros > Servidor web "
                     "antes de importar desde foto o PDF.",
                     focus_widget=table,
                 )
@@ -6268,10 +6280,15 @@ QWidget { background: #f6f8fb; color: #172033; font-family: Arial; font-size: 14
 #topbarIconButton { background: #ffffff; color: #516174; border: 1px solid transparent; padding: 8px 10px; }
 #topbarIconButton:hover { border: 1px solid #d9e1ec; background: #f8fafc; }
 #userBlock { color: #172033; font-weight: 600; }
-#sidebar { background: #ffffff; border-right: 1px solid #d9e1ec; padding: 12px; }
-#sidebar::item { min-height: 38px; padding-left: 18px; border-radius: 6px; color: #334155; }
+#sidebar { background: #ffffff; border-right: 1px solid #d9e1ec; padding: 0px; }
+#sidebar::item { min-height: 42px; padding-left: 0px; border-radius: 6px; color: #334155; }
 #sidebar::item:selected { background: #e8f1ff; color: #0b6fdc; border-left: 3px solid #0b6fdc; font-weight: 700; }
 #sidebar::item:disabled { color: #94a3b8; }
+#sidebar QScrollBar:vertical { background: transparent; width: 4px; margin: 0; }
+#sidebar QScrollBar::handle:vertical { background: rgba(116,143,171,125); border-radius: 2px; min-height: 24px; }
+#sidebar QScrollBar::add-line:vertical, #sidebar QScrollBar::sub-line:vertical,
+#sidebar QScrollBar::add-page:vertical, #sidebar QScrollBar::sub-page:vertical { background: transparent; height: 0; }
+#sidebar QScrollBar:horizontal { background: transparent; height: 0; }
 #statusbar { background: #ffffff; color: #64748b; border-top: 1px solid #d9e1ec; }
 #heading { font-size: 25px; font-weight: 700; margin-bottom: 0; color: #111827; }
 #subheading { color: #526174; margin-bottom: 6px; }

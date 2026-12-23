@@ -1,4 +1,4 @@
-"""Pantalla "Maestros > Productores" (#963).
+"""Pantalla "Finanzas > Productores" (#963).
 
 ABM de la persona productora: nombre, contacto, CUIT/DNI y la marca de
 identidad verificada. Reutiliza la tabla con busqueda y orden de los otros
@@ -169,7 +169,7 @@ class SupplierDetailDialog(QDialog):
             f"Documentos importados: {summary.tickets} tickets y {summary.notes} pagarés "
             f"(saldo importado $ {format_money(summary.imported_balance)}). "
             f"Pagos registrados en FEMAG: {summary.payments}. "
-            "El detalle está en Producción → Cuenta corriente productores."
+            "El detalle está en Finanzas > Cuenta corriente productores."
         )
         self.summary_label.setObjectName("supplierDetailSummary")
         self.summary_label.setWordWrap(True)
@@ -255,7 +255,7 @@ def build_supplier_master_page(*, user, current_user: str, parent=None) -> QWidg
     table.setSelectionBehavior(QTableWidget.SelectRows)
     layout.addWidget(table, 1)
     empty_label = QLabel(
-        "No hay productores. Impórtelos desde Producción → Cuenta corriente productores "
+        "No hay productores. Impórtelos desde Finanzas > Cuenta corriente productores "
         "o cree uno nuevo."
     )
     empty_label.setObjectName("supplierMasterEmpty")

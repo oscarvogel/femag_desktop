@@ -262,7 +262,7 @@ def test_escribir_filtra_la_lista_real(qapp):
 
     ventana.sidebar_search.setText("f150")
 
-    assert ventana.filas() == ["Operaciones", "    F150"]
+    assert ventana.filas() == ["Operaciones", "F150"]
 
 
 def test_escribir_no_navega_sola(qapp):
@@ -346,7 +346,7 @@ def test_mientras_se_busca_el_titulo_no_colapsa_el_grupo(qapp):
 
     ventana._toggle_sidebar_group("Operaciones")
 
-    assert ventana.filas() == ["Operaciones", "    F150"]
+    assert ventana.filas() == ["Operaciones", "F150"]
 
 
 def test_sin_buscar_el_titulo_sigue_colapsando(qapp):
