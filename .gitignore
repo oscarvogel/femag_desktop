@@ -4,6 +4,8 @@ __pycache__/
 .venv/
 .venv_broken/
 venv/
+# Entornos virtuales locales con nombre propio (venv_p4/, venv_dev/, ...).
+venv*/
 .env
 backups/
 # Editor tooling MCP (CodeGraph) — local to each machine
@@ -37,6 +39,12 @@ extracto_*.pdf
 presupuesto_*.pdf
 recibo_*.pdf
 orden_carga_*.pdf
+# Exports de clientes en Excel: CUIT, saldos, telefonos. Nunca versionados.
+# No hay ningun .xlsx tracked en este repo.
+*.xlsx
+# Estado de cuenta corriente por cliente: el nombre del archivo trae el
+# nombre y apellido del cliente. No hay ningun archivo tracked que matchee.
+resumen_cuenta_corriente_*.pdf
 # Local audit and test run outputs.
 # No .csv is tracked in this repo, so these stay predictable.
 *audit*.csv
