@@ -284,6 +284,7 @@ def test_page_issue_with_stale_version_shows_message(db, tmp_path, monkeypatch):
         "warning",
         lambda _parent, title, text: warnings.append((title, text)),
     )
+    monkeypatch.setattr(page, "_confirm_emit_remittance", lambda _remittance: True)
 
     page._issue()
     app.processEvents()
