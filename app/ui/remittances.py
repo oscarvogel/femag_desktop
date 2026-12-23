@@ -757,7 +757,7 @@ class RemittanceDialog(QDialog):
 
 
 class OrderDestinationDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, order_id: int | None = None, destination_id: int | None = None):
         super().__init__(parent)
         self.setWindowTitle("Crear remito desde Orden de carga")
         self.resize(620, 220)
@@ -765,9 +765,19 @@ class OrderDestinationDialog(QDialog):
         self.order_combo = QComboBox()
         self.destination_combo = QComboBox()
         self.order_combo.currentIndexChanged.connect(self._refresh_destinations)
+        self.order_combo.blockSignals(True)
         for order in LoadOrder.select().order_by(LoadOrder.order_number.desc()):
             self.order_combo.addItem(f"OC {order.order_number} - {order.status}", order.id)
+        self.order_combo.blockSignals(False)
+        if order_id is not None:
+            selected_index = self.order_combo.findData(order_id)
+            if selected_index >= 0:
+                self.order_combo.setCurrentIndex(selected_index)
         self._refresh_destinations()
+        if destination_id is not None:
+            destination_index = self.destination_combo.findData(destination_id)
+            if destination_index >= 0:
+                self.destination_combo.setCurrentIndex(destination_index)
         layout.addRow("Orden", self.order_combo)
         layout.addRow("Cliente / destino", self.destination_combo)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1214,8 +1224,17 @@ class RemittancesPage(QWidget):
         self._print_remittance(emitted)
         self._generate_f150_after_emit(emitted)
 
-    def _from_order(self) -> None:
-        selector = OrderDestinationDialog(self)
+    def _from_order(
+        self,
+        *,
+        order_id: int | None = None,
+        destination_id: int | None = None,
+    ) -> None:
+        selector = OrderDestinationDialog(
+            self,
+            order_id=order_id,
+            destination_id=destination_id,
+        )
         if selector.exec_() != QDialog.Accepted:
             return
         order, destination = selector.selection()

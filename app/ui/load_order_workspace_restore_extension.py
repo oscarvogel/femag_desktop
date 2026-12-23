@@ -3,8 +3,11 @@ from __future__ import annotations
 import webbrowser
 from pathlib import Path
 
-from PyQt5.QtCore import QDate, Qt, QTimer
+from PyQt5 import sip
+from PyQt5.QtCore import QDate, QEvent, QObject, QSignalBlocker, Qt, QTimer
 from PyQt5.QtWidgets import (
+    QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDateEdit,
@@ -15,16 +18,29 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
+    QSizePolicy,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from app.models.load_orders import LoadOrder
 from app.models.masters import Client
 from app.services.load_order_closure_service import LoadOrderClosureService
+from app.services.load_order_next_step_service import (
+    NEXT_STEP_ARMAR_PALLETS,
+    NEXT_STEP_CERRAR,
+    NEXT_STEP_CREAR_REMITO,
+    NEXT_STEP_EMITIR,
+    NextLoadOrderStep,
+    _batch_pending_remittance_destinations,
+    _load_order_status_counts,
+    compute_next_load_order_step,
+)
 from app.services.load_order_operation_service import LoadOrderOperationService
 from app.services.load_order_service import LoadOrderService
 from app.services.load_order_traceability_service import LoadOrderTraceabilityService
@@ -34,6 +50,114 @@ from app.ui.load_orders import ai_capture_url
 from app.ui.load_order_stock_shortfall_dialog import emit_order_with_stock_check
 from app.ui.load_order_traceability_dialog import LoadOrderTraceabilityDialog
 import app.ui.desktop_app as desktop
+
+
+def user_can_see_remittances(user) -> bool:
+    """True si el menu del usuario incluye la pantalla de Remitos."""
+    if user is None:
+        return False
+    try:
+        from app.ui.menu import build_menu
+
+        for section in build_menu(user):
+            for item in section.items:
+                if item.route_key == "remittances" or item.title == "Remitos":
+                    if item.action_key is not None:
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+class _ThemeChangeFilter(QObject):
+    """Refresca colores derivados cuando el tema cambia en la ventana."""
+
+    _EVENTS = {QEvent.StyleChange, QEvent.PaletteChange, QEvent.PolishRequest}
+
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
+        self._callback = callback
+        # Un único timer single-shot hijo de la página, reutilizado en cada
+        # cambio de estilo. Si la página se destruye, Qt lo destruye con ella
+        # y ya no hay callback pendiente tocando widgets borrados.
+        self._timer = QTimer(parent if parent is not None else self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(self._run_callback)
+
+    def eventFilter(self, watched, event):
+        if event.type() in self._EVENTS:
+            # ``_aplicar_tema`` cambia el stylesheet antes de actualizar
+            # ``self.theme``; se refresca en el siguiente ciclo para leer el
+            # tema nuevo ya asentado.
+            if not sip.isdeleted(self._timer):
+                self._timer.start()
+        return False
+
+    def _run_callback(self):
+        if sip.isdeleted(self):
+            return
+        target = getattr(self._callback, "__self__", None)
+        if target is not None and sip.isdeleted(target):
+            return
+        self._callback()
+
+
+class _ConfirmIssueLoadOrderDialog(QDialog):
+    """Confirmacion previa a emitir: Cancelar es la opcion segura."""
+
+    def __init__(
+        self,
+        number: str,
+        clients: str,
+        products: str,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("confirmIssueLoadOrderDialog")
+        self.setWindowTitle("Emitir orden")
+        self.setModal(True)
+        self.setWindowModality(Qt.ApplicationModal)
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        title = QLabel(f"¿Emitir la orden {number}?")
+        title.setObjectName("confirmIssueTitleLabel")
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        detail = QLabel(f"Cliente: {clients}\nProductos:\n{products}")
+        detail.setObjectName("confirmIssueDetailLabel")
+        detail.setWordWrap(True)
+        layout.addWidget(detail)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.cancel_button = QPushButton("Cancelar")
+        self.cancel_button.setObjectName("confirmIssueCancelButton")
+        self.cancel_button.setDefault(True)
+        self.issue_button = QPushButton("Emitir")
+        self.issue_button.setObjectName("confirmIssueAcceptButton")
+        self.issue_button.setProperty("uiRole", "primary")
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.issue_button)
+        layout.addLayout(buttons)
+        self.cancel_button.clicked.connect(self.reject)
+        self.issue_button.clicked.connect(self.accept)
+        self.cancel_button.setFocus()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.raise_()
+        self.activateWindow()
+        app = QApplication.instance()
+        if app is not None:
+            app.setActiveWindow(self)
+        self.cancel_button.setFocus()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            event.accept()
+            self.reject()
+            return
+        super().keyPressEvent(event)
 
 
 class _BudgetSendChoiceDialog(QDialog):
@@ -121,24 +245,46 @@ def _restored_load_order_page(self):
     selected_order_id: dict[str, int | None] = {"value": None}
     refreshing_selection: dict[str, bool] = {"value": False}
     page_state = {"page": 1, "page_size": 50, "total": 0, "pages": 1}
+    row_ui_state: dict[int, dict] = {}
+    filters_expanded = {"value": False}
 
-    layout.addWidget(desktop._load_order_metrics_strip(service))
     feedback = FormFeedback("loadOrderFeedback")
+    can_view_remittances = user_can_see_remittances(self.user)
+
+    # --- Encabezado: titulo a la izquierda y acciones a la derecha ---------
+    heading_item = layout.takeAt(0)
+    heading = heading_item.widget()
+    header_row = QHBoxLayout()
+    header_row.setSpacing(8)
+    header_row.addWidget(heading)
+    header_row.addStretch(1)
+
+    new_button = desktop._action_button("newLoadOrderButton", "Nueva orden")
+    desktop._set_button_icon(new_button, QStyle.SP_FileIcon)
+    # El helper agrega primero "Reparar cta. corriente" a la fila y lo muestra
+    # recien despues de estar en el layout (#726). Va antes que la accion
+    # principal para que el administrador lo encuentre primero.
+    repair_button, refresh_repair_count = desktop._ledger_repair_button(
+        self, header_row
+    )
+    header_row.addWidget(new_button)
+    layout.insertLayout(0, header_row)
+    layout.setContentsMargins(22, 12, 22, 10)
+    layout.setSpacing(6)
+    layout.insertWidget(2, desktop._load_order_metrics_strip(service))
 
     left_panel = QFrame()
     left_panel.setObjectName("contentPanel")
     left_layout = QVBoxLayout(left_panel)
-    left_layout.setContentsMargins(12, 12, 12, 12)
-    left_layout.setSpacing(10)
+    left_layout.setContentsMargins(10, 8, 10, 8)
+    left_layout.setSpacing(6)
 
-    actions = QHBoxLayout()
-    actions.setSpacing(8)
-    new_button = desktop._action_button("newLoadOrderButton", "Nuevo")
+    # --- Botones de accion existentes --------------------------------------
     edit_button = desktop._action_button("editLoadOrderButton", "Editar", secondary=True)
     detail_button = desktop._action_button("detailLoadOrderButton", "Ver detalle", secondary=True)
     history_button = desktop._action_button("historyLoadOrderButton", "Historial", secondary=True)
     pallets_button = desktop._action_button("palletsLoadOrderButton", "Pallets", secondary=True)
-    issue_button = desktop._action_button("issueLoadOrderButton", "Emitir")
+    issue_button = desktop._action_button("issueLoadOrderButton", "Emitir", secondary=True)
     close_button = desktop._action_button("closeLoadOrderButton", "Cerrar", secondary=True)
     print_button = desktop._action_button("printLoadOrderButton", "Imprimir", secondary=True)
     reprint_button = desktop._action_button("reprintLoadOrderButton", "Reimprimir", secondary=True)
@@ -152,16 +298,9 @@ def _restored_load_order_page(self):
     annul_button = desktop._action_button("annulLoadOrderButton", "Anular", secondary=True)
     annul_button.setProperty("uiRole", "danger")
 
-    desktop._set_button_icon(new_button, QStyle.SP_FileIcon)
-    desktop._set_button_icon(edit_button, QStyle.SP_FileDialogDetailedView)
     desktop._set_button_icon(detail_button, QStyle.SP_FileDialogInfoView)
     desktop._set_button_icon(history_button, QStyle.SP_FileDialogInfoView)
-    desktop._set_button_icon(pallets_button, QStyle.SP_DirOpenIcon)
-    desktop._set_button_icon(issue_button, QStyle.SP_DialogApplyButton)
-    desktop._set_button_icon(close_button, QStyle.SP_DialogCloseButton)
-    desktop._set_button_icon(print_button, QStyle.SP_FileDialogContentsView)
     desktop._set_button_icon(reprint_button, QStyle.SP_BrowserReload)
-    desktop._set_button_icon(budget_button, QStyle.SP_FileDialogInfoView)
     desktop._set_button_icon(traceability_button, QStyle.SP_DialogSaveButton)
     desktop._set_button_icon(capture_button, QStyle.SP_FileDialogStart)
     desktop._set_button_icon(annul_button, QStyle.SP_TrashIcon)
@@ -170,39 +309,27 @@ def _restored_load_order_page(self):
     reprint_button.setVisible(can_reprint)
     can_edit_traceability = desktop._can_edit_load_order_traceability(self.user)
     traceability_button.setVisible(can_edit_traceability)
-    # Esta extension REEMPLAZA la pantalla de ordenes del codigo base, asi que
-    # el boton de reparacion tiene que estar aqui tambien: antes solo estaba
-    # en la pagina base, que en runtime no se ve, y el administrador no lo
-    # encontraba aunque el build estuviera instalado (#726).
-    # El helper lo agrega PRIMERO a la fila y lo muestra recien despues de
-    # estar en el layout (si no, se vuelve una ventana propia).
-    repair_button, refresh_repair_count = desktop._ledger_repair_button(self, actions)
-    for button in (
-        new_button,
-        edit_button,
+    capture_button.setVisible(can_edit_traceability)
+
+    # Los disparadores viejos viven en un contenedor oculto con padre real:
+    # nunca quedan como ventana propia y no son la unica via a la accion.
+    legacy_actions_host = QWidget(page)
+    legacy_actions_host.setObjectName("legacyLoadOrderActions")
+    legacy_actions_layout = QHBoxLayout(legacy_actions_host)
+    legacy_actions_layout.setContentsMargins(0, 0, 0, 0)
+    for legacy_button in (
         detail_button,
         history_button,
-        pallets_button,
-        issue_button,
-        close_button,
-        print_button,
         reprint_button,
-        budget_button,
         traceability_button,
         capture_button,
         annul_button,
     ):
-        actions.addWidget(button)
-    actions.addStretch(1)
-    left_layout.addLayout(actions)
+        legacy_actions_layout.addWidget(legacy_button)
+    legacy_actions_host.setVisible(False)
+    left_layout.addWidget(legacy_actions_host)
 
-    filters = QFrame()
-    filters.setObjectName("loadOrderFilters")
-    filters_layout = QGridLayout(filters)
-    filters_layout.setContentsMargins(10, 10, 10, 10)
-    filters_layout.setHorizontalSpacing(10)
-    filters_layout.setVerticalSpacing(8)
-
+    # --- Busqueda rapida y filtros rapidos ---------------------------------
     order_filter = QLineEdit()
     order_filter.setObjectName("loadOrderNumberFilter")
     order_filter.setPlaceholderText("Ej.: OC-990034")
@@ -222,9 +349,11 @@ def _restored_load_order_page(self):
     for client in client_rows:
         client_filter.addItem(client.name, client.id)
 
+    pending_filter_data = tuple(LoadOrder.PENDING_STATUSES)
     status_filter = QComboBox()
     status_filter.setObjectName("loadOrderStatusFilter")
     status_filter.addItem("Todos los estados", None)
+    status_filter.addItem("Pendientes", pending_filter_data)
     for status in (*LoadOrder.ACTIVE_STATUSES, *LoadOrder.FINAL_STATUSES):
         status_filter.addItem(desktop._display_status(status), status)
 
@@ -245,12 +374,56 @@ def _restored_load_order_page(self):
         "artículo..."
     )
     quick_search.setClearButtonEnabled(True)
+    quick_search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
-    search_button = desktop._action_button("searchLoadOrderButton", "Aplicar filtros")
-    clear_filters_button = desktop._action_button(
-        "clearLoadOrderFiltersButton", "Limpiar", secondary=True
+    pending_filter_button = desktop._action_button(
+        "pendingLoadOrderFilterButton", "Pendientes 0", secondary=True
     )
-    desktop._set_button_icon(search_button, QStyle.SP_FileDialogContentsView)
+    issued_filter_button = desktop._action_button(
+        "issuedLoadOrderFilterButton", "Emitidas 0", secondary=True
+    )
+    all_filter_button = desktop._action_button(
+        "allLoadOrderFilterButton", "Todas", secondary=True
+    )
+    for quick_button in (
+        pending_filter_button,
+        issued_filter_button,
+        all_filter_button,
+    ):
+        quick_button.setCheckable(True)
+        quick_button.setStyleSheet(
+            "QPushButton:checked { background: #155db5; color: white; border-color: #155db5; }"
+        )
+    quick_filter_group = QButtonGroup(page)
+    quick_filter_group.setExclusive(True)
+    for quick_button in (
+        pending_filter_button,
+        issued_filter_button,
+        all_filter_button,
+    ):
+        quick_filter_group.addButton(quick_button)
+    all_filter_button.setChecked(True)
+
+    more_filters_button = desktop._action_button(
+        "moreLoadOrderFiltersButton", "Más filtros", secondary=True
+    )
+    more_filters_button.setCheckable(True)
+
+    search_row = QHBoxLayout()
+    search_row.setSpacing(8)
+    search_row.addWidget(quick_search, 1)
+    search_row.addWidget(pending_filter_button)
+    search_row.addWidget(issued_filter_button)
+    search_row.addWidget(all_filter_button)
+    search_row.addWidget(more_filters_button)
+    left_layout.addLayout(search_row)
+
+    filters = QFrame()
+    filters.setObjectName("loadOrderFilters")
+    filters_layout = QGridLayout(filters)
+    filters_layout.setContentsMargins(8, 6, 8, 6)
+    filters_layout.setHorizontalSpacing(10)
+    filters_layout.setVerticalSpacing(6)
 
     filters_layout.addWidget(QLabel("Orden"), 0, 0)
     filters_layout.addWidget(order_filter, 1, 0)
@@ -259,13 +432,24 @@ def _restored_load_order_page(self):
     filters_layout.addWidget(QLabel("Estado"), 0, 2)
     filters_layout.addWidget(status_filter, 1, 2)
     filters_layout.addWidget(date_enabled, 0, 3)
-    filters_layout.addWidget(date_filter, 1, 3)
-    filters_layout.addWidget(QLabel("Búsqueda rápida"), 0, 4)
-    filters_layout.addWidget(quick_search, 1, 4, 1, 2)
-    filters_layout.addWidget(search_button, 2, 4)
-    filters_layout.addWidget(clear_filters_button, 2, 5)
+    date_container = QHBoxLayout()
+    date_container.setContentsMargins(0, 0, 0, 0)
+    date_container.setSpacing(6)
+    date_filter.setMinimumWidth(130)
+    date_container.addWidget(date_filter)
+    filters_layout.addLayout(date_container, 1, 3)
+
+    search_button = desktop._action_button("searchLoadOrderButton", "Aplicar")
+    clear_filters_button = desktop._action_button(
+        "clearLoadOrderFiltersButton", "Limpiar", secondary=True
+    )
+    filters_layout.addWidget(search_button, 0, 4)
+    filters_layout.addWidget(clear_filters_button, 1, 4)
+    for combo in (client_filter, status_filter):
+        combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     filters_layout.setColumnStretch(1, 1)
-    filters_layout.setColumnStretch(4, 2)
+    filters_layout.setColumnStretch(2, 1)
+    filters.setVisible(False)
     left_layout.addWidget(filters)
 
     results_label = QLabel("")
@@ -273,20 +457,71 @@ def _restored_load_order_page(self):
     left_layout.addWidget(results_label)
     left_layout.addWidget(feedback)
 
-    columns = tuple(spec.table_columns[:-1])
+    columns = (*spec.table_columns[:5], "Pallets", spec.table_columns[6], "Sigue")
     table = QTableWidget(0, len(columns))
     table.setObjectName("loadOrdersTable")
     table.setHorizontalHeaderLabels(columns)
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-    for column, width in enumerate((115, 95, 160, 150, 165, 190, 105)):
-        table.setColumnWidth(column, width)
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeToContents)
+    for column in (2, 4):
+        header.setSectionResizeMode(column, QHeaderView.Stretch)
     table.verticalHeader().setVisible(False)
     table.setShowGrid(False)
     table.setSelectionBehavior(QTableWidget.SelectRows)
     table.setSelectionMode(QTableWidget.SingleSelection)
     table.setAlternatingRowColors(True)
     table.setSortingEnabled(False)
+
+    # --- Barra de la orden elegida -----------------------------------------
+    selected_bar = QFrame()
+    selected_bar.setObjectName("loadOrderSelectedBar")
+    selected_bar.setStyleSheet(
+        "QPushButton { padding-left: 4px; padding-right: 4px; font-weight: 600; }"
+        "QPushButton:disabled { background: rgba(128, 145, 165, 32); color: #778699; border-color: rgba(128, 145, 165, 48); }"
+    )
+    selected_bar_layout = QVBoxLayout(selected_bar)
+    selected_bar_layout.setContentsMargins(4, 4, 4, 4)
+    selected_bar_layout.setSpacing(2)
+
+    selected_number_label = QLabel("")
+    selected_number_label.setObjectName("selectedLoadOrderNumberLabel")
+    selected_client_label = QLabel("")
+    selected_client_label.setObjectName("selectedLoadOrderClientLabel")
+    selected_client_label.setMinimumWidth(1)
+    selected_status_label = QLabel("")
+    selected_status_label.setObjectName("selectedLoadOrderStatusLabel")
+
+    remittance_button = desktop._action_button(
+        "createRemittanceLoadOrderButton", "Crear remito", secondary=True
+    )
+    more_actions_button = desktop._action_button(
+        "moreLoadOrderActionsButton", "Más", secondary=True
+    )
+    for label in (selected_number_label, selected_client_label, selected_status_label):
+        label.setFixedHeight(label.fontMetrics().height() + 4)
+    summary = QHBoxLayout()
+    summary.setSpacing(12)
+    summary.addWidget(selected_number_label)
+    summary.addWidget(selected_client_label)
+    summary.addWidget(selected_status_label)
+    summary.addStretch(1)
+    selected_bar_layout.addLayout(summary)
+    actions = QHBoxLayout()
+    actions.setSpacing(4)
+    for button in (
+        edit_button, pallets_button, issue_button, remittance_button,
+        budget_button, print_button, close_button, more_actions_button,
+    ):
+        actions.addWidget(button, 1)
+    selected_bar_layout.addLayout(actions)
+    left_layout.addWidget(selected_bar)
     left_layout.addWidget(table, 1)
+    step_buttons = {
+        NEXT_STEP_ARMAR_PALLETS: pallets_button,
+        NEXT_STEP_EMITIR: issue_button,
+        NEXT_STEP_CREAR_REMITO: remittance_button,
+        NEXT_STEP_CERRAR: close_button,
+    }
 
     pagination_row = QHBoxLayout()
     pagination_row.setSpacing(8)
@@ -306,6 +541,40 @@ def _restored_load_order_page(self):
 
     layout.addWidget(left_panel, 1)
 
+    # --- Menu "Más" ---------------------------------------------------------
+    more_menu = QMenu(page)
+    more_menu.setObjectName("loadOrderMoreMenu")
+    menu_entries: list[tuple[str, QPushButton, object]] = []
+
+    def _add_menu_action(key: str, text: str, button: QPushButton):
+        action = more_menu.addAction(text)
+        action.setObjectName(f"loadOrderMoreAction_{key}")
+        action.triggered.connect(button.click)
+        menu_entries.append((key, button, action))
+        return action
+
+    _add_menu_action("detail", "Ver detalle", detail_button)
+    _add_menu_action("history", "Historial", history_button)
+    traceability_action = _add_menu_action(
+        "traceability", "Lote / fecha", traceability_button
+    )
+    capture_action = _add_menu_action(
+        "capture", "Importar foto/PDF", capture_button
+    )
+    reprint_action = _add_menu_action(
+        "reprint", "Reimprimir", reprint_button
+    )
+    more_menu.addSeparator()
+    _add_menu_action("annul", "Anular", annul_button)
+    traceability_action.setVisible(can_edit_traceability)
+    capture_action.setVisible(can_edit_traceability)
+    reprint_action.setVisible(can_reprint)
+    more_actions_button.setMenu(more_menu)
+
+    def _sync_menu_actions() -> None:
+        for _key, button, action in menu_entries:
+            action.setEnabled(button.isEnabled())
+
     def _parsed_order_number() -> int | None:
         raw = order_filter.text().strip().upper()
         if not raw:
@@ -321,6 +590,92 @@ def _restored_load_order_page(self):
         client_id = client_filter.itemData(index)
         return Client.get_by_id(client_id) if client_id else None
 
+    def _hidden_active_filter_count() -> int:
+        active = 0
+        if order_filter.text().strip():
+            active += 1
+        if client_filter.currentData() is not None:
+            active += 1
+        status_value = status_filter.currentData()
+        if status_value not in (
+            None,
+            pending_filter_data,
+            LoadOrder.STATUS_ISSUED,
+        ):
+            active += 1
+        if date_enabled.isChecked():
+            active += 1
+        return active
+
+    def _update_more_filters_label() -> None:
+        count = _hidden_active_filter_count()
+        if not filters_expanded["value"] and count:
+            more_filters_button.setText(f"Más filtros ({count})")
+            more_filters_button.setToolTip(
+                f"{count} filtro(s) activo(s) oculto(s). Clic para mostrarlos."
+            )
+        else:
+            more_filters_button.setText("Más filtros")
+            more_filters_button.setToolTip(
+                "Ocultar filtros." if filters_expanded["value"] else "Mostrar filtros."
+            )
+
+    def _sync_quick_button(kind: str | None) -> None:
+        target = {
+            "pending": pending_filter_button,
+            "issued": issued_filter_button,
+            "all": all_filter_button,
+        }.get(kind)
+        # El grupo exclusivo no deja desmarcar el boton activo sin cambiar a
+        # otro; se afloja un instante para representar "ninguno".
+        quick_filter_group.setExclusive(False)
+        try:
+            for button in (
+                pending_filter_button,
+                issued_filter_button,
+                all_filter_button,
+            ):
+                with QSignalBlocker(button):
+                    button.setChecked(button is target)
+        finally:
+            quick_filter_group.setExclusive(True)
+
+    def _quick_kind_for_status_value(status_value) -> str | None:
+        if status_value is None:
+            return "all"
+        if isinstance(status_value, tuple):
+            return "pending"
+        if status_value == LoadOrder.STATUS_ISSUED:
+            return "issued"
+        if status_value == LoadOrder.STATUS_PENDING:
+            return "pending"
+        return None
+
+    def _sync_quick_from_combo() -> None:
+        _sync_quick_button(_quick_kind_for_status_value(status_filter.currentData()))
+
+    def _set_status_combo_to(kind: str) -> None:
+        with QSignalBlocker(status_filter):
+            if kind == "pending":
+                index = status_filter.findData(pending_filter_data)
+            elif kind == "issued":
+                index = status_filter.findData(LoadOrder.STATUS_ISSUED)
+            else:
+                index = status_filter.findData(None)
+            if index >= 0:
+                status_filter.setCurrentIndex(index)
+        _sync_quick_button(kind)
+
+    def _refresh_status_colors() -> None:
+        theme = getattr(self, "theme", None)
+        for row in range(table.rowCount()):
+            item = table.item(row, 6)
+            if item is None:
+                continue
+            status = item.data(Qt.UserRole)
+            if status:
+                item.setForeground(desktop._status_color(status, theme))
+
     def refresh(*, page_number: int | None = None) -> None:
         if not hasattr(service, "list_orders_page"):
             feedback.show_info("Paginación de órdenes no disponible en la capa funcional.")
@@ -331,12 +686,14 @@ def _restored_load_order_page(self):
         day = date_filter.date().toPyDate() if date_enabled.isChecked() else None
         search_text = quick_search.text().strip() or None
         status_value = status_filter.currentData()
+        client = _selected_client()
+
         rows, total = service.list_orders_page(
             page=page_state["page"],
             page_size=page_state["page_size"],
             search=search_text,
             status=status_value,
-            client=_selected_client(),
+            client=client,
             day=day,
             order_number=_parsed_order_number(),
         )
@@ -352,7 +709,7 @@ def _restored_load_order_page(self):
                 page_size=page_state["page_size"],
                 search=search_text,
                 status=status_value,
-                client=_selected_client(),
+                client=client,
                 day=day,
                 order_number=_parsed_order_number(),
             )
@@ -363,20 +720,33 @@ def _restored_load_order_page(self):
             if hasattr(service, "build_grid_snapshots")
             else {}
         )
+        pending_counts, issued_counts = _load_order_status_counts()
+        pending_by_order = _batch_pending_remittance_destinations(rows)
+
         selected_id = selected_order_id["value"]
         if rows and not any(order.id == selected_id for order in rows):
             selected_id = rows[0].id
             selected_order_id["value"] = selected_id
 
+        row_ui_state.clear()
         refreshing_selection["value"] = True
         try:
             table.setRowCount(len(rows))
             selected_row = 0
+            theme = getattr(self, "theme", None)
             for row_index, order in enumerate(rows):
                 snapshot = snapshots.get(order.id) or {}
                 composition = snapshot.get("composition")
                 if composition is None:
                     composition = service.composition(order)
+                pending_ids = pending_by_order.get(order.id, [])
+                step = compute_next_load_order_step(
+                    order.status,
+                    can_issue=bool(getattr(composition, "can_issue", False)),
+                    has_pending_remittance=bool(pending_ids),
+                    can_view_remittances=can_view_remittances,
+                )
+                display_status = desktop._display_status(order.status)
                 values = (
                     desktop._format_order_number(order.order_number),
                     order.date.strftime("%d/%m/%Y"),
@@ -384,12 +754,24 @@ def _restored_load_order_page(self):
                     snapshot.get("deliveries_summary", ""),
                     snapshot.get("products_summary", ""),
                     desktop._load_order_pallet_progress_from_composition(composition),
-                    desktop._display_status(order.status),
+                    display_status,
+                    step.sigue,
                 )
                 for column, value in enumerate(values):
                     table.setItem(row_index, column, QTableWidgetItem(value))
                 table.item(row_index, 0).setData(Qt.UserRole, order.id)
-                table.item(row_index, 6).setForeground(desktop._status_color(order.status))
+                status_item = table.item(row_index, 6)
+                status_item.setData(Qt.UserRole, order.status)
+                status_item.setForeground(desktop._status_color(order.status, theme))
+                row_ui_state[order.id] = {
+                    "snapshot": snapshot,
+                    "composition": composition,
+                    "step": step,
+                    "pending_destination_ids": list(pending_ids),
+                    "number": desktop._format_order_number(order.order_number),
+                    "client": snapshot.get("clients_summary", ""),
+                    "status": display_status,
+                }
                 if order.id == selected_id:
                     selected_row = row_index
             if rows:
@@ -402,6 +784,11 @@ def _restored_load_order_page(self):
 
         if rows:
             load_selected(selected_row)
+
+        pending_filter_button.setText(f"Pendientes {pending_counts}")
+        issued_filter_button.setText(f"Emitidas {issued_counts}")
+        _sync_quick_from_combo()
+
         active_filters = bool(
             order_filter.text().strip()
             or quick_search.text().strip()
@@ -423,11 +810,30 @@ def _restored_load_order_page(self):
         # Contador de ordenes sin cuenta corriente EN el boton: la senal de
         # que hay plata que no esta registrada (#726).
         refresh_repair_count()
+        _update_more_filters_label()
 
     def selected_order() -> LoadOrder | None:
         if selected_order_id["value"] is None:
             return None
         return LoadOrder.get_by_id(selected_order_id["value"])
+
+    def _set_selected_bar(order: LoadOrder | None, step: NextLoadOrderStep | None) -> None:
+        info = row_ui_state.get(order.id, {}) if order else {}
+        selected_number_label.setText(info.get("number", ""))
+        selected_client_label.setText(info.get("client", ""))
+        selected_client_label.setToolTip(selected_client_label.text())
+        selected_status_label.setText(info.get("status", ""))
+        target = step_buttons.get(step.key) if step else None
+        remittance_button.setEnabled(target is remittance_button)
+        for button in step_buttons.values():
+            primary = button is target and button.isEnabled()
+            role = "primary" if primary else "secondary"
+            if button.property("uiRole") != role:
+                button.setProperty("uiRole", role)
+                button.setProperty("secondary", not primary)
+                button.style().unpolish(button)
+                button.style().polish(button)
+                button.update()
 
     def load_selected(row: int) -> None:
         if refreshing_selection["value"] or row < 0:
@@ -458,6 +864,8 @@ def _restored_load_order_page(self):
         capture_button.setToolTip(
             "Seleccione una orden para importar lote y fechas desde una foto o PDF."
         )
+        _set_selected_bar(None, None)
+        _sync_menu_actions()
 
     def set_action_state(order: LoadOrder) -> None:
         is_pending = order.is_unissued
@@ -487,6 +895,19 @@ def _restored_load_order_page(self):
             capture_button.setToolTip(
                 "Importar lote y fechas desde una foto o PDF de la orden."
             )
+        info = row_ui_state.get(order.id)
+        step = info.get("step") if info else None
+        if step is None:
+            pending_ids = _batch_pending_remittance_destinations([order]).get(order.id, [])
+            composition = service.composition(order)
+            step = compute_next_load_order_step(
+                order.status,
+                can_issue=bool(getattr(composition, "can_issue", False)),
+                has_pending_remittance=bool(pending_ids),
+                can_view_remittances=can_view_remittances,
+            )
+        _set_selected_bar(order, step)
+        _sync_menu_actions()
 
     def open_detail_dialog() -> None:
         order = selected_order()
@@ -615,10 +1036,39 @@ def _restored_load_order_page(self):
                 f"Pallets de la orden {desktop._format_order_number(order.order_number)} guardados."
             )
 
+    def _issue_summary(order: LoadOrder) -> tuple[str, str, str]:
+        snapshot = {}
+        try:
+            if hasattr(service, "build_grid_snapshots"):
+                snapshot = (service.build_grid_snapshots([order]) or {}).get(order.id, {})
+        except Exception:
+            snapshot = {}
+        clients = snapshot.get("clients_summary", "")
+        products = snapshot.get("products_text", "")
+        if not products or products == "-":
+            products = snapshot.get("products_summary", "")
+        return (
+            desktop._format_order_number(order.order_number),
+            clients or "-",
+            products or "-",
+        )
+
+    def confirm_issue(order: LoadOrder) -> bool:
+        number, clients, products = _issue_summary(order)
+        dialog = _ConfirmIssueLoadOrderDialog(
+            number,
+            clients,
+            products,
+            page,
+        )
+        return dialog.exec_() == QDialog.Accepted
+
     def issue() -> None:
         order = selected_order()
         if order is None:
             feedback.show_warning("Seleccione una orden para emitir.", focus_widget=table)
+            return
+        if not confirm_issue(order):
             return
         try:
             issued = emit_order_with_stock_check(
@@ -820,13 +1270,16 @@ def _restored_load_order_page(self):
         order_filter.clear()
         client_filter.setCurrentIndex(0)
         quick_search.clear()
-        status_filter.setCurrentIndex(0)
+        with QSignalBlocker(status_filter):
+            status_filter.setCurrentIndex(status_filter.findData(None))
+        _sync_quick_button("all")
         date_enabled.setChecked(False)
         date_filter.setDate(QDate.currentDate())
         page_state["page"] = 1
         refresh(page_number=1)
 
     def apply_filters() -> None:
+        _sync_quick_from_combo()
         page_state["page"] = 1
         refresh(page_number=1)
 
@@ -838,13 +1291,70 @@ def _restored_load_order_page(self):
         if page_state["page"] < page_state["pages"]:
             refresh(page_number=page_state["page"] + 1)
 
+    def select_quick_filter(kind: str) -> None:
+        _set_status_combo_to(kind)
+        page_state["page"] = 1
+        refresh(page_number=1)
+
+    def toggle_more_filters() -> None:
+        filters_expanded["value"] = not filters_expanded["value"]
+        filters.setVisible(filters_expanded["value"])
+        more_filters_button.setChecked(filters_expanded["value"])
+        _update_more_filters_label()
+
+    def _create_remittance_for_order(order: LoadOrder) -> None:
+        info = row_ui_state.get(order.id, {})
+        pending_ids = list(info.get("pending_destination_ids") or [])
+        destination_id = pending_ids[0] if len(pending_ids) == 1 else None
+        self._navigate_to_route("remittances")
+        remittances_page = self.stack.currentWidget() if hasattr(self, "stack") else None
+        from_order = getattr(remittances_page, "_from_order", None)
+        if not callable(from_order):
+            feedback.show_warning(
+                "No se pudo abrir la pantalla de Remitos.", focus_widget=table
+            )
+            return
+        from_order(order_id=order.id, destination_id=destination_id)
+        # Al volver del selector (haya creado o cancelado) se recalcula la
+        # grilla para que "Sigue" refleje los remitos vigentes.
+        refresh()
+
+    def create_remittance() -> None:
+        order = selected_order()
+        if order is not None and order.status == LoadOrder.STATUS_ISSUED:
+            _create_remittance_for_order(order)
+
     quick_search_timer = QTimer(page)
     quick_search_timer.setSingleShot(True)
     quick_search_timer.setInterval(250)
     quick_search_timer.timeout.connect(apply_filters)
     quick_search.textChanged.connect(lambda _text: quick_search_timer.start())
     quick_search.returnPressed.connect(apply_filters)
-    status_filter.currentIndexChanged.connect(lambda _index: apply_filters())
+    status_filter.currentIndexChanged.connect(
+        lambda _index: apply_filters()
+    )
+
+    pending_filter_button.clicked.connect(
+        lambda _checked=False: select_quick_filter("pending")
+    )
+    issued_filter_button.clicked.connect(
+        lambda _checked=False: select_quick_filter("issued")
+    )
+    all_filter_button.clicked.connect(
+        lambda _checked=False: select_quick_filter("all")
+    )
+    more_filters_button.clicked.connect(
+        lambda _checked=False: toggle_more_filters()
+    )
+
+    order_filter.textChanged.connect(lambda _text: _update_more_filters_label())
+    client_filter.currentIndexChanged.connect(
+        lambda _index: _update_more_filters_label()
+    )
+    status_filter.currentIndexChanged.connect(
+        lambda _index: _update_more_filters_label()
+    )
+    date_enabled.toggled.connect(lambda _checked: _update_more_filters_label())
 
     table.currentCellChanged.connect(
         lambda row, _column, _previous_row, _previous_column: load_selected(row)
@@ -868,5 +1378,14 @@ def _restored_load_order_page(self):
     budget_button.clicked.connect(print_budget)
     traceability_button.clicked.connect(open_traceability_dialog)
     capture_button.clicked.connect(open_capture)
+    remittance_button.clicked.connect(create_remittance)
+
+    theme_filter = _ThemeChangeFilter(_refresh_status_colors, page)
+    self.installEventFilter(theme_filter)
+    page.installEventFilter(theme_filter)
+    page._theme_change_filter = theme_filter
+    page.refresh = refresh
+
+    _update_more_filters_label()
     refresh()
     return page

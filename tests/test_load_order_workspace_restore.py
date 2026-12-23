@@ -1,9 +1,18 @@
+import pytest
 from PyQt5.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QLineEdit, QPushButton, QTableWidget
 
 from app.ui.desktop_app import FemagDesktopWindow
 from app.ui.load_order_workspace_restore_extension import (
     install_load_order_workspace_restore_extension,
 )
+
+
+@pytest.fixture(autouse=True)
+def _restore_workspace_after_test(monkeypatch):
+    from app.ui import load_order_workspace_restore_extension as workspace
+
+    monkeypatch.setattr(FemagDesktopWindow, "_load_order_page", FemagDesktopWindow._load_order_page)
+    monkeypatch.setattr(workspace, "_INSTALLED", workspace._INSTALLED)
 
 
 def test_load_order_workspace_restore_is_installed():
@@ -29,7 +38,8 @@ def test_restored_workspace_contract(db):
 
     load_orders = window.findChild(QTableWidget, "loadOrdersTable")
     assert load_orders is not None
-    assert load_orders.columnCount() == 7
+    assert load_orders.columnCount() == 8
+    assert load_orders.horizontalHeaderItem(7).text() == "Sigue"
 
     assert window.findChild(QLineEdit, "loadOrderNumberFilter") is not None
     assert window.findChild(QComboBox, "loadOrderClientFilter") is not None

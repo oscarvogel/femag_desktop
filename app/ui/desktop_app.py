@@ -9,7 +9,7 @@ import webbrowser
 
 from peewee import InterfaceError, OperationalError
 from PyQt5.QtCore import QDate, QEvent, QObject, QRunnable, QSignalBlocker, QThreadPool, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtGui import QColor, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
     QComboBox,
@@ -2483,7 +2483,9 @@ class FemagDesktopWindow(QMainWindow):
                     for column, value in enumerate(values):
                         table.setItem(visual_row, column, QTableWidgetItem(value))
                     table.item(visual_row, 0).setData(Qt.UserRole, order.id)
-                    table.item(visual_row, 6).setForeground(_status_color(order.status))
+                    table.item(visual_row, 6).setForeground(
+                        _status_color(order.status, self.theme)
+                    )
                     has_pallets = bool(composition.pallets)
                     pallet_action = _action_button(
                         f"prepareLoadOrderPalletsButton{order.id}",
@@ -5625,15 +5627,37 @@ def _status_key(status: str) -> str:
     return _display_status(status).replace(" ", "")
 
 
-def _status_color(status: str):
-    colors = {
-        "Borrador": Qt.darkYellow,
-        "Preparacion": Qt.darkYellow,
-        "Emitida": Qt.darkGreen,
-        "Cerrada": Qt.darkGray,
-        "Anulada": Qt.red,
-    }
-    return colors.get(status, Qt.blue)
+def _status_color(status: str, theme: Theme | None = None):
+    """Color de estado legible sobre la fila en tema claro y oscuro.
+
+    Los colores cumplen contraste WCAG AA (>= 4,5:1) contra los fondos de
+    fila de cada tema (blanco/#fbfdff en claro y #1b222c/#232b36 en oscuro).
+    """
+    if theme is None:
+        theme = load_theme()
+    if theme is Theme.DARK:
+        colors = {
+            "Pendiente": "#fbbf24",
+            "Borrador": "#fbbf24",
+            "Preparacion": "#fbbf24",
+            "Emitida": "#86efac",
+            "Cerrada": "#cbd5e1",
+            "Entregada": "#cbd5e1",
+            "Anulada": "#fca5a5",
+        }
+        default = "#93c5fd"
+    else:
+        colors = {
+            "Pendiente": "#92400e",
+            "Borrador": "#92400e",
+            "Preparacion": "#92400e",
+            "Emitida": "#166534",
+            "Cerrada": "#475569",
+            "Entregada": "#475569",
+            "Anulada": "#b91c1c",
+        }
+        default = "#1d4ed8"
+    return QColor(colors.get(status, default))
 
 
 def _estimated_weight(pallet) -> str:
