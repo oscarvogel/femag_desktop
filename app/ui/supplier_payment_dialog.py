@@ -33,6 +33,7 @@ from PyQt5.QtWidgets import (
 from app.models.suppliers import SupplierPayment
 from app.models.treasury import CashAccount
 from app.services.supplier_position_service import SupplierDocumentRow
+from app.ui.grid_row_height import fit_row_heights
 
 METHOD_LABELS = {
     SupplierPayment.METHOD_TRANSFER: "Transferencia",
@@ -178,6 +179,7 @@ class SupplierPaymentDialog(QDialog):
             reason.textChanged.connect(self._update_total)
             self.table.setCellWidget(row, 5, reason)
             self._reason_edits.append(reason)
+        fit_row_heights(self.table)
         for column, width in enumerate((130, 90, 120, 110, 110)):
             self.table.setColumnWidth(column, width)
         self.table.setColumnWidth(5, 180)

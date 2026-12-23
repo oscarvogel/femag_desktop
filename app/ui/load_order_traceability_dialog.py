@@ -47,6 +47,7 @@ from app.services.order_capture_ai_service import (
     extract_capture,
     load_capture_config,
 )
+from app.ui.grid_row_height import fit_row_heights
 from app.ui.theme import Theme, load_theme
 
 logger = logging.getLogger("femag.ui.captura_ia")
@@ -581,6 +582,7 @@ class LoadOrderTraceabilityDialog(QDialog):
                     "envasado": envasado_edit,
                 }
             )
+        fit_row_heights(self.table)
 
         self._editors_by_key = {
             (row["kind"], int(row["id"])): editor

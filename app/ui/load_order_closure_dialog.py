@@ -25,6 +25,7 @@ from app.models.payments import ClientPayment
 from app.services.load_order_closure_service import LoadOrderClosureService
 from app.ui.combo_autocomplete import enable_combo_autocomplete
 from app.ui.date_limits import limit_to_today
+from app.ui.grid_row_height import fit_row_heights
 
 
 METHOD_LABELS = {
@@ -275,6 +276,7 @@ class LoadOrderClosureDialog(QDialog):
                         self._refresh_return_summary(),
                     )
                 )
+        fit_row_heights(self.lines_table)
 
     def _apply_column_widths(self) -> None:
         """Ancho util por columna, con producto y motivo elasticos."""
