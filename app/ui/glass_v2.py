@@ -50,15 +50,42 @@ def glass_v2_stylesheet(theme: Theme = Theme.LIGHT) -> str:
         background: transparent;
         border: none;
         outline: none;
-        padding: 4px;
+        padding: 0px;
     }}
 
     QListWidget#sidebar::item {{
         min-height: 42px;
         margin: 3px 0;
-        padding-left: 14px;
+        padding-left: 0px;
         border-radius: 11px;
         color: #385778;
+    }}
+
+    /* Barra vertical fina del menu; usa el mismo gris del tema que las demas
+       barras, que DARK_OVERRIDES ya invierte para el tema oscuro. */
+    QListWidget#sidebar QScrollBar:vertical {{
+        background: transparent;
+        width: 4px;
+        margin: 0;
+    }}
+
+    QListWidget#sidebar QScrollBar::handle:vertical {{
+        background: rgba(116,143,171,125);
+        border-radius: 2px;
+        min-height: 24px;
+    }}
+
+    QListWidget#sidebar QScrollBar::add-line:vertical,
+    QListWidget#sidebar QScrollBar::sub-line:vertical,
+    QListWidget#sidebar QScrollBar::add-page:vertical,
+    QListWidget#sidebar QScrollBar::sub-page:vertical {{
+        background: transparent;
+        height: 0;
+    }}
+
+    QListWidget#sidebar QScrollBar:horizontal {{
+        background: transparent;
+        height: 0;
     }}
 
     QListWidget#sidebar::item:hover {{

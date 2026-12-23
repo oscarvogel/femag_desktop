@@ -355,15 +355,15 @@ def test_pantalla_vacia_sin_documentos(db):
     assert not page.export_excel_button.isEnabled()
 
 
-def test_el_menu_de_produccion_ofrece_la_pantalla(db):
+def test_el_menu_de_finanzas_ofrece_la_cuenta_corriente_de_productores(db):
     from app.services.permission_service import PermissionService
     from app.ui.menu import build_sidebar_tree_spec
 
     PermissionService().seed_defaults()
     admin = _user("admin_menu_prod", "Administrador")
     principal = build_sidebar_tree_spec(admin).sections[0]
-    produccion = next(item for item in principal.items if item.title == "Producción")
-    item = next(child for child in produccion.children if child.title == "Cuenta corriente productores")
+    finanzas = next(item for item in principal.items if item.title == "Finanzas")
+    item = next(child for child in finanzas.children if child.title == "Cuenta corriente productores")
     assert item.route_key == "supplier_ledger"
     assert item.placeholder is False
 

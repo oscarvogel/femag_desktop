@@ -52,7 +52,7 @@ class ConsolidatedLoadOrderPrintService(BaseConsolidatedLoadOrderPrintService):
             qr_note = Paragraph(
                 "<b>QR de acceso no configurado</b><br/>"
                 "<font size='7'>Configure la URL del servidor web en "
-                "Sistema &gt; Servidor web. La orden se imprime sin QR para no "
+                "Configuración &gt; Parámetros &gt; Servidor web. La orden se imprime sin QR para no "
                 f"imprimir un acceso engañoso. {order_label}.</font>",
                 self.styles["normal"],
             )

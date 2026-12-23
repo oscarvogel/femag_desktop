@@ -556,7 +556,7 @@ def _restored_load_order_page(self):
         url = ai_capture_url(order)
         if not url:
             feedback.show_warning(
-                "Configure la URL del servidor web en Sistema > Servidor web "
+                "Configure la URL del servidor web en Configuración > Parámetros > Servidor web "
                 "antes de importar desde foto o PDF.",
                 focus_widget=table,
             )
