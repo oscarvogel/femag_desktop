@@ -311,6 +311,7 @@ def test_ui_emits_with_whitespace_fields_without_warning(db, tmp_path, monkeypat
         current_user="admin", output_dir=tmp_path, f150_output_dir=tmp_path
     )
     monkeypatch.setattr(page, "_selected", lambda: Remittance.get_by_id(draft.id))
+    monkeypatch.setattr(page, "_confirm_emit_remittance", lambda _remittance: True)
     warnings = []
     infos = []
     monkeypatch.setattr(

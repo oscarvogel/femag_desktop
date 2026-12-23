@@ -165,6 +165,7 @@ def test_ui_issue_with_incomplete_f150_emits_printable_and_no_f150_dialog(
         current_user="admin", output_dir=tmp_path, f150_output_dir=tmp_path
     )
     monkeypatch.setattr(page, "_selected", lambda: Remittance.get_by_id(draft.id))
+    monkeypatch.setattr(page, "_confirm_emit_remittance", lambda _remittance: True)
     warnings = []
     infos = []
     monkeypatch.setattr(
