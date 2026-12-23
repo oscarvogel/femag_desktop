@@ -29,6 +29,7 @@ from app.services.load_order_operation_service import LoadOrderOperationService
 from app.services.load_order_service import LoadOrderService
 from app.services.load_order_traceability_service import LoadOrderTraceabilityService
 from app.ui.combo_autocomplete import enable_combo_autocomplete
+from app.ui.flow_layout import FlowLayout
 from app.ui.form_feedback import FormFeedback
 from app.ui.load_orders import ai_capture_url
 from app.ui.load_order_stock_shortfall_dialog import emit_order_with_stock_check
@@ -131,7 +132,7 @@ def _restored_load_order_page(self):
     left_layout.setContentsMargins(12, 12, 12, 12)
     left_layout.setSpacing(10)
 
-    actions = QHBoxLayout()
+    actions = FlowLayout()
     actions.setSpacing(8)
     new_button = desktop._action_button("newLoadOrderButton", "Nuevo")
     edit_button = desktop._action_button("editLoadOrderButton", "Editar", secondary=True)

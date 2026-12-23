@@ -28,6 +28,7 @@ from PyQt5.QtWidgets import (
 from app.models.accounting import ClientAccountMovement
 from app.models.masters import Client, Salesperson
 from app.models.payments import ClientPayment
+from app.ui.flow_layout import FlowLayout
 from app.ui.financial_history_dialog import FinancialHistoryDialog
 from app.ui.ledger_document_detail_dialog import LedgerDocumentDetailDialog
 from app.utils.datetime_utils import as_datetime
@@ -263,7 +264,8 @@ class CustomerLedgerPage(QWidget):
         header_layout.addLayout(summary_row)
         layout.addWidget(header_card)
 
-        primary_actions = QHBoxLayout()
+        primary_actions = FlowLayout()
+        primary_actions.setSpacing(8)
         self.register_payment_button = QPushButton("＋  Registrar pago")
         self.register_payment_button.setObjectName("customerLedgerRegisterPaymentButton")
         self.register_payment_button.setEnabled(False)
