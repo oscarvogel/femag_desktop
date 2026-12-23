@@ -68,6 +68,7 @@ from app.services.permission_service import PermissionService
 from app.ui.client_fiscal_dialog import ClientFiscalDialog
 from app.ui.combo_autocomplete import combo_current_data, enable_combo_autocomplete
 from app.ui.dgr_locality_combo import create_locality_combo, selected_locality_id
+from app.ui.flow_layout import FlowLayout
 from app.ui.master_detail_dialogs import (
     CarrierDetailDialog,
     ClientDetailDialog,
@@ -2293,7 +2294,8 @@ def build_client_abm_page(
     client_search_feedback = FormFeedback("clientSearchFeedback")
     layout.addWidget(client_search_feedback)
 
-    client_actions = QHBoxLayout()
+    client_actions = FlowLayout()
+    client_actions.setSpacing(8)
     new_client_btn = _action_button("newClientButton", "Nuevo")
     edit_client_btn = _action_button("editClientButton", "Editar", secondary=True)
     emails_btn = _action_button("clientEmailsButton", "Emails", secondary=True)

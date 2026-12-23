@@ -31,7 +31,6 @@ from PyQt5.QtWidgets import (
     QDateEdit,
     QDialog,
     QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -108,6 +107,7 @@ from app.services.supplier_promissory_note_service import (
 )
 from app.services.treasury_service import TreasuryService
 from app.ui.combo_autocomplete import SearchableComboBox
+from app.ui.flow_layout import FlowLayout
 from app.ui.form_feedback import FormFeedback
 from app.ui.supplier_cancellation_dialog import SupplierCancellationDialog
 from app.ui.supplier_compensation_dialog import SupplierCompensationDialog
@@ -345,7 +345,8 @@ class SupplierLedgerPage(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
 
-        header = QHBoxLayout()
+        header = FlowLayout()
+        header.setSpacing(8)
         titles = QVBoxLayout()
         title = QLabel("Cuenta corriente productores")
         title.setStyleSheet("font-size:22px;font-weight:700;")
@@ -362,7 +363,7 @@ class SupplierLedgerPage(QWidget):
         self.sync_status_label.setStyleSheet("color:#64748b;font-size:12px;")
         self.sync_status_label.hide()
         titles.addWidget(self.sync_status_label)
-        header.addLayout(titles, 1)
+        header.addLayout(titles)
         self.export_excel_button = QPushButton("Exportar Excel")
         self.export_excel_button.setObjectName("supplierLedgerExportExcel")
         self.export_excel_button.clicked.connect(self.export_excel)
@@ -375,10 +376,10 @@ class SupplierLedgerPage(QWidget):
         self.promissory_note_button = QPushButton("Emitir pagaré")
         self.promissory_note_button.setObjectName("supplierLedgerEmitPromissoryNote")
         self.promissory_note_button.clicked.connect(self.emit_promissory_note)
-        header.addWidget(self.promissory_note_button, 0, Qt.AlignTop)
-        header.addWidget(self.import_button, 0, Qt.AlignTop)
-        header.addWidget(self.export_excel_button, 0, Qt.AlignTop)
-        header.addWidget(self.export_pdf_button, 0, Qt.AlignTop)
+        header.addWidget(self.promissory_note_button)
+        header.addWidget(self.import_button)
+        header.addWidget(self.export_excel_button)
+        header.addWidget(self.export_pdf_button)
         root.addLayout(header)
 
         self.sync_feedback = FormFeedback("supplierLedgerSyncFeedback")
@@ -396,7 +397,7 @@ class SupplierLedgerPage(QWidget):
         self.legacy_notice_button.clicked.connect(self.open_legacy_dialog)
         root.addWidget(self.legacy_notice_button)
 
-        filters = QGridLayout()
+        filters = FlowLayout(horizontal_spacing=10, vertical_spacing=14)
         self.supplier_combo = SearchableComboBox(placeholder="Buscar productor...")
         self.supplier_combo.setObjectName("supplierLedgerSupplierCombo")
         self.supplier_combo.setMinimumWidth(280)
@@ -421,22 +422,27 @@ class SupplierLedgerPage(QWidget):
         consult.clicked.connect(self.refresh)
         clear = QPushButton("Limpiar filtros")
         clear.clicked.connect(self.clear_filters)
-        for column, (label, widget) in enumerate(
-            (
-                ("Productor", self.supplier_combo),
-                ("Documento", self.kind_combo),
-                ("Desde", self.date_from),
-                ("Hasta", self.date_to),
-            )
+
+        def filter_field(label_text: str, widget) -> QWidget:
+            field = QWidget()
+            field_layout = QVBoxLayout(field)
+            field_layout.setContentsMargins(0, 0, 0, 0)
+            field_layout.setSpacing(2)
+            field_layout.addWidget(QLabel(label_text))
+            field_layout.addWidget(widget)
+            return field
+
+        for label_text, widget in (
+            ("Productor", self.supplier_combo),
+            ("Documento", self.kind_combo),
+            ("Desde", self.date_from),
+            ("Hasta", self.date_to),
         ):
-            filters.addWidget(QLabel(label), 0, column)
-            filters.addWidget(widget, 1, column)
-        filters.addWidget(self.date_filter_check, 0, 4)
-        filters.addWidget(self.only_balance_check, 1, 4)
-        filters.addWidget(consult, 1, 5)
-        filters.addWidget(clear, 1, 6)
-        filters.setColumnStretch(0, 3)
-        filters.setColumnStretch(1, 2)
+            filters.addWidget(filter_field(label_text, widget))
+        filters.addWidget(self.date_filter_check)
+        filters.addWidget(self.only_balance_check)
+        filters.addWidget(consult)
+        filters.addWidget(clear)
         root.addLayout(filters)
 
         kpis = QHBoxLayout()
@@ -474,10 +480,11 @@ class SupplierLedgerPage(QWidget):
         detail = QWidget()
         detail_layout = QVBoxLayout(detail)
         detail_layout.setContentsMargins(0, 0, 0, 0)
-        detail_header = QHBoxLayout()
+        detail_header = FlowLayout()
+        detail_header.setSpacing(8)
         self.detail_title = QLabel()
         self.detail_title.setStyleSheet("font-size:15px;font-weight:700;")
-        detail_header.addWidget(self.detail_title, 1)
+        detail_header.addWidget(self.detail_title)
         self.register_button = QPushButton("Registrar pago")
         self.register_button.setObjectName("supplierLedgerRegisterPayment")
         self.register_button.setStyleSheet("font-weight:700;")
