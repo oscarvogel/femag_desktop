@@ -86,6 +86,7 @@ from app.services.driver_availability_service import DriverBlockedError
 from app.services.load_order_closure_service import LoadOrderClosureService
 from app.services.load_order_operation_service import LoadOrderOperationService
 from app.services.load_order_service import LoadOrderService, can_annul_load_orders
+from app.services.transport_suggestion_service import TransportSuggestionService
 from app.services.load_order_traceability_service import LoadOrderTraceabilityService
 from app.services.money import compute_line_amounts
 from app.services.client_fiscal_service import ClientFiscalService
@@ -3944,6 +3945,7 @@ class LoadOrderEntryDialog(QDialog):
         self.setMinimumSize(980, 600)
         self.resize(1100, 660)
         self.setSizeGripEnabled(True)
+        self._loading_order = False
         self._build()
         self._populate_options()
         self._load_order()
@@ -4330,52 +4332,62 @@ class LoadOrderEntryDialog(QDialog):
     def _load_order(self) -> None:
         if self.order is None:
             return
-        self.order_date.setDate(QDate(self.order.date.year, self.order.date.month, self.order.date.day))
-        _set_combo(self.driver_combo, self.order.driver.id)
-        self._refresh_from_driver()
-        _set_combo(self.truck_combo, self.order.truck.id)
-        if self.order.trailer_domain:
+        # Al abrir una orden guardada se preservan sus patentes (#1094):
+        # mientras dura la carga, _refresh_from_driver no aplica sugerencias.
+        self._loading_order = True
+        try:
+            self.order_date.setDate(QDate(self.order.date.year, self.order.date.month, self.order.date.day))
+            _set_combo(self.driver_combo, self.order.driver.id)
+            self._refresh_from_driver()
+            _set_combo(self.truck_combo, self.order.truck.id)
             self._populate_trailer_options(
                 carrier_id=self.order.carrier.id,
-                preferred=LoadOrderService._normalize_trailer_domain(self.order.trailer_domain),
+                preferred=(
+                    LoadOrderService._normalize_trailer_domain(self.order.trailer_domain)
+                    if self.order.trailer_domain
+                    else None
+                ),
+                autoselect_single=False,
             )
-        self.observations_input.setText(self.order.observations or "")
-        self.destinations = [
-            {
-                "client_id": destination.client.id,
-                "address_id": destination.delivery_address.id,
-                "client_label": destination.client.name,
-                "address_label": f"{destination.delivery_address.client.name} - {destination.delivery_address.address}, {destination.delivery_address.city}",
-                "observations": destination.observations,
-                "products": [
-                    {
-                        "product_id": product.product.id,
-                        "product_label": product.product.name,
-                        "quantity": product.quantity,
-                        "cantidad_facturar_ahora": product.cantidad_facturar_ahora,
-                        "cantidad_segundo_precio": product.cantidad_segundo_precio,
-                        "segundo_precio_neto_unitario": product.segundo_precio_neto_unitario,
-                        "unit": product.unit,
-                        "precio_neto_unitario": product.precio_neto_unitario,
-                        "descuento_porcentaje": product.descuento_porcentaje,
-                        "iva_porcentaje": product.iva_porcentaje,
-                        "total": product.total,
-                    }
-                    for product in destination.products
-                ],
-            }
-            for destination in self.order.destinations.order_by()
-        ]
-        self._render_destinations()
-        self._render_review()
-        self._update_save_button_state()
-        duplicate_message = self._duplicate_merchandise_message()
-        if duplicate_message:
-            self.feedback.show_error(
-                f"La orden contiene mercaderia duplicada: {duplicate_message} "
-                "Quite el duplicado antes de guardar o armar pallets.",
-                focus_widget=self.product_table,
-            )
+            self.observations_input.setText(self.order.observations or "")
+            self.destinations = [
+                {
+                    "client_id": destination.client.id,
+                    "address_id": destination.delivery_address.id,
+                    "client_label": destination.client.name,
+                    "address_label": f"{destination.delivery_address.client.name} - {destination.delivery_address.address}, {destination.delivery_address.city}",
+                    "observations": destination.observations,
+                    "products": [
+                        {
+                            "product_id": product.product.id,
+                            "product_label": product.product.name,
+                            "quantity": product.quantity,
+                            "cantidad_facturar_ahora": product.cantidad_facturar_ahora,
+                            "cantidad_segundo_precio": product.cantidad_segundo_precio,
+                            "segundo_precio_neto_unitario": product.segundo_precio_neto_unitario,
+                            "unit": product.unit,
+                            "precio_neto_unitario": product.precio_neto_unitario,
+                            "descuento_porcentaje": product.descuento_porcentaje,
+                            "iva_porcentaje": product.iva_porcentaje,
+                            "total": product.total,
+                        }
+                        for product in destination.products
+                    ],
+                }
+                for destination in self.order.destinations.order_by()
+            ]
+            self._render_destinations()
+            self._render_review()
+            self._update_save_button_state()
+            duplicate_message = self._duplicate_merchandise_message()
+            if duplicate_message:
+                self.feedback.show_error(
+                    f"La orden contiene mercaderia duplicada: {duplicate_message} "
+                    "Quite el duplicado antes de guardar o armar pallets.",
+                    focus_widget=self.product_table,
+                )
+        finally:
+            self._loading_order = False
 
     def _refresh_from_driver(self) -> None:
         driver_id = self.driver_combo.currentData()
@@ -4419,27 +4431,35 @@ class LoadOrderEntryDialog(QDialog):
         _set_combo(self.carrier_combo, carrier_id)
         truck_options = _truck_options(carrier_id=carrier_id, with_columns=True)
         _fill_combo(self.truck_combo, truck_options)
-        if len(truck_options) == 1:
-            self.truck_combo.setCurrentIndex(1)
-        elif not truck_options:
+        if not truck_options:
             self.feedback.show_warning(
                 "No hay camiones activos para el transportista seleccionado.",
                 focus_widget=self.truck_combo,
             )
-        preferred_trailer = None
-        if driver.usual_truck is not None and driver.usual_truck.trailer_domain:
-            preferred_trailer = LoadOrderService._normalize_trailer_domain(
-                driver.usual_truck.trailer_domain
+        if getattr(self, "_loading_order", False):
+            # Carga de una orden guardada: solo cargar opciones; las
+            # patentes guardadas se seleccionan en _load_order (#1094).
+            self._populate_trailer_options(
+                carrier_id=carrier_id, preferred=None, autoselect_single=False
             )
-        self._populate_trailer_options(carrier_id=carrier_id, preferred=preferred_trailer)
+            self._update_save_button_state()
+            return
+        suggestion = TransportSuggestionService().suggest_for_driver(driver)
+        if suggestion.truck is not None and self.truck_combo.findData(suggestion.truck.id) >= 0:
+            _set_combo(self.truck_combo, suggestion.truck.id)
+        self._populate_trailer_options(
+            carrier_id=carrier_id, preferred=suggestion.trailer_domain
+        )
         self._update_save_button_state()
 
-    def _populate_trailer_options(self, *, carrier_id: int | None, preferred: str | None = None) -> None:
+    def _populate_trailer_options(
+        self, *, carrier_id: int | None, preferred: str | None = None, autoselect_single: bool = True
+    ) -> None:
         options = _trailer_options(carrier_id=carrier_id, with_columns=True)
         _fill_combo(self.trailer_combo, options)
         if preferred and any(option[1] == preferred for option in options):
             self.trailer_combo.setCurrentIndex(self.trailer_combo.findData(preferred))
-        elif len(options) == 1:
+        elif autoselect_single and len(options) == 1:
             self.trailer_combo.setCurrentIndex(1)
 
     def _keep_typed_destination(self) -> None:
