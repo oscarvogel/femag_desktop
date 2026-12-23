@@ -162,7 +162,7 @@ def test_load_order_product_dialog_uses_visible_warning_for_missing_product(db):
     assert not feedback.isHidden()
 
 
-def test_load_order_page_shows_issue_failure_above_table_as_error_banner(db):
+def test_load_order_page_shows_issue_failure_above_table_as_error_banner(db, monkeypatch):
     from PyQt5.QtWidgets import QApplication, QPushButton, QTableWidget
 
     from app.models.security import User, UserProfile
@@ -171,6 +171,11 @@ def test_load_order_page_shows_issue_failure_above_table_as_error_banner(db):
     from app.ui.desktop_app import FemagDesktopWindow
     from app.ui.form_feedback import FormFeedback
 
+    from app.ui import load_order_workspace_restore_extension as workspace
+    from PyQt5.QtWidgets import QDialog
+
+    monkeypatch.setattr(FemagDesktopWindow, "_load_order_page", workspace._restored_load_order_page)
+    monkeypatch.setattr(workspace._ConfirmIssueLoadOrderDialog, "exec_", lambda self: QDialog.Accepted)
     PermissionService().seed_defaults()
     profile = UserProfile.get(UserProfile.name == "Administrador")
     user = User.create(username="issue296_feedback", password_hash="x", profile=profile)
