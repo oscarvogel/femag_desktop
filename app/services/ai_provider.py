@@ -41,6 +41,18 @@ class AIResponse:
     finish_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class AICallRecord:
+    """Registro de una llamada a la IA, sin contenido ni secretos."""
+
+    feature: str
+    provider: str
+    model: str
+    usage: AIUsage | None = field(repr=False)
+    duration_ms: int
+    result: str
+
+
 @runtime_checkable
 class AIProvider(Protocol):
     """Puerto que implementa cada proveedor de IA."""
@@ -93,6 +105,7 @@ class DisabledProvider:
 
     name = "disabled"
     model = ""
+    enabled = False
 
     def complete(self, request: AIRequest, *, timeout: float) -> AIResponse:
         raise AIProviderDisabledError("El proveedor de IA está deshabilitado.")
@@ -110,7 +123,7 @@ def _log_call(
     usage: AIUsage | None,
     started: float,
     result: str,
-) -> None:
+) -> float:
     elapsed_ms = (time.monotonic() - started) * 1000.0
     tokens_in = usage.tokens_in if usage is not None else None
     tokens_out = usage.tokens_out if usage is not None else None
@@ -127,6 +140,33 @@ def _log_call(
         elapsed_ms,
         result,
     )
+    return elapsed_ms
+
+
+def _notify_record(
+    on_record,
+    *,
+    feature: str,
+    provider_name: str,
+    model: str,
+    usage: AIUsage | None,
+    elapsed_ms: float,
+    result: str,
+) -> None:
+    if on_record is None:
+        return
+    record = AICallRecord(
+        feature=feature,
+        provider=provider_name,
+        model=model,
+        usage=usage,
+        duration_ms=max(0, int(round(elapsed_ms))),
+        result=result,
+    )
+    try:
+        on_record(record)
+    except Exception as exc:  # pragma: no cover - defensivo: nunca tapa el error original
+        logger.warning("ai_record_error tipo=%s", type(exc).__name__)
 
 
 def complete_logged(
@@ -135,13 +175,15 @@ def complete_logged(
     *,
     timeout: float,
     feature: str,
+    on_record=None,
 ) -> AIResponse:
     """Llama una sola vez al proveedor y registra el uso sin contenido.
 
     El registro incluye feature, proveedor, modelo, tokens, duración y
     resultado. Nunca registra el texto de la excepción, el prompt, la
     respuesta, el usuario, la URL ni la clave. Vuelve a lanzar la excepción
-    original.
+    original. Si se recibe ``on_record``, lo llama una sola vez después de
+    escribir el log, tanto en éxito como en error.
     """
 
     started = time.monotonic()
@@ -150,7 +192,7 @@ def complete_logged(
     try:
         response = provider.complete(request, timeout=timeout)
     except AIProviderError as exc:
-        _log_call(
+        elapsed_ms = _log_call(
             feature=feature,
             provider_name=provider_name,
             model=model,
@@ -158,9 +200,18 @@ def complete_logged(
             started=started,
             result=exc.code,
         )
+        _notify_record(
+            on_record,
+            feature=feature,
+            provider_name=provider_name,
+            model=model,
+            usage=None,
+            elapsed_ms=elapsed_ms,
+            result=exc.code,
+        )
         raise
     except Exception:
-        _log_call(
+        elapsed_ms = _log_call(
             feature=feature,
             provider_name=provider_name,
             model=model,
@@ -168,14 +219,32 @@ def complete_logged(
             started=started,
             result="error",
         )
+        _notify_record(
+            on_record,
+            feature=feature,
+            provider_name=provider_name,
+            model=model,
+            usage=None,
+            elapsed_ms=elapsed_ms,
+            result="error",
+        )
         raise
 
-    _log_call(
+    elapsed_ms = _log_call(
         feature=feature,
         provider_name=provider_name,
         model=model,
         usage=response.usage,
         started=started,
+        result="ok",
+    )
+    _notify_record(
+        on_record,
+        feature=feature,
+        provider_name=provider_name,
+        model=model,
+        usage=response.usage,
+        elapsed_ms=elapsed_ms,
         result="ok",
     )
     return response
