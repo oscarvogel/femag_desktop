@@ -9,14 +9,19 @@ aceptan si son citas textuales del pedido del usuario.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Iterable
 
 from app.models.security import User
+from app.services import ai_usage_service
 from app.services.ai_provider import AIProviderError, AIRequest, complete_logged
 from app.services.permission_service import PermissionService
+
+logger = logging.getLogger("femag.ai")
 
 #: Versión del prompt del asistente.
 PROMPT_VERSION = 1
@@ -410,12 +415,30 @@ def _sin_permiso() -> AssistantResult:
     )
 
 
+def _proveedor_no_disponible() -> AssistantResult:
+    return _empty_result(
+        "proveedor_no_disponible",
+        "El asistente de IA no está disponible en este momento. "
+        "FEMAG sigue funcionando de forma manual.",
+    )
+
+
+def _limite_alcanzado(status: str) -> AssistantResult:
+    return _empty_result(
+        status,
+        "Se alcanzó el límite diario de consultas de IA. "
+        "El cupo se renueva mañana; FEMAG sigue funcionando de forma manual.",
+    )
+
+
 def interpret_request(
     text: str,
     *,
     user_id,
     provider,
     timeout: float = 30.0,
+    workstation: str | None = None,
+    now: datetime | None = None,
 ) -> AssistantResult:
     """Interpreta un pedido en texto y devuelve una sugerencia sin guardar."""
 
@@ -434,6 +457,23 @@ def interpret_request(
             "El pedido está vacío o supera los 2000 caracteres.",
         )
 
+    if not getattr(provider, "enabled", True):
+        return _proveedor_no_disponible()
+
+    try:
+        reservation = ai_usage_service.reserve(user_id, now=now)
+    except Exception as exc:  # noqa: BLE001 - sin cupo confirmado no se llama
+        logger.warning(
+            "No se pudo reservar el cupo de IA; tipo=%s",
+            type(exc).__name__,
+        )
+        return _proveedor_no_disponible()
+    if reservation in (
+        ai_usage_service.RESULT_USER_LIMIT,
+        ai_usage_service.RESULT_GLOBAL_LIMIT,
+    ):
+        return _limite_alcanzado(reservation)
+
     allowed_actions = [
         action for action in CATALOG.values() if action.key in allowed_before
     ]
@@ -441,73 +481,97 @@ def interpret_request(
         messages=_build_messages(text, allowed_actions),
         json_marker='"schema_version"',
     )
-    try:
-        response = complete_logged(
-            provider,
-            request,
-            timeout=timeout,
-            feature="asistente",
-        )
-    except AIProviderError:
-        return _empty_result(
-            "proveedor_no_disponible",
-            "El asistente de IA no está disponible en este momento. "
-            "FEMAG sigue funcionando de forma manual.",
-        )
+    records: list = []
+    final_result = "ok"
 
-    _user, allowed_after = _load_access(user_id)
-    if not allowed_after:
-        return _sin_permiso()
+    def _record_usage() -> None:
+        if not records:
+            return
+        ai_usage_service.record_usage(
+            records[0],
+            user_id=user_id,
+            workstation=workstation,
+            prompt_version=PROMPT_VERSION,
+            result=final_result,
+        )
 
     try:
-        intent = parse_intent(response.text)
-    except IntentContractError:
-        return _empty_result(
-            "respuesta_invalida",
-            "El asistente devolvió una respuesta inválida. No se abrió ninguna ventana.",
-        )
+        try:
+            response = complete_logged(
+                provider,
+                request,
+                timeout=timeout,
+                feature="asistente",
+                on_record=records.append,
+            )
+        except AIProviderError as exc:
+            final_result = exc.code
+            return _proveedor_no_disponible()
+        except Exception:
+            final_result = "error"
+            raise
 
-    if intent.tipo == "no_soportado":
-        return _empty_result(
-            "no_soportado",
-            "El asistente no puede hacer eso. FEMAG sigue funcionando de forma manual.",
-        )
+        _user, allowed_after = _load_access(user_id)
+        if not allowed_after:
+            return _sin_permiso()
 
-    if intent.accion not in allowed_before:
-        return _empty_result(
-            "respuesta_invalida",
-            "El asistente propuso una acción no permitida. No se abrió ninguna ventana.",
-        )
-    if intent.accion not in allowed_after:
-        return _sin_permiso()
+        try:
+            intent = parse_intent(response.text)
+        except IntentContractError:
+            final_result = "respuesta_invalida"
+            return _empty_result(
+                "respuesta_invalida",
+                "El asistente devolvió una respuesta inválida. No se abrió ninguna ventana.",
+            )
 
-    action = CATALOG[intent.accion]
-    data, missing, discarded = _validate_data(action, intent.datos, text)
+        if intent.tipo == "no_soportado":
+            return _empty_result(
+                "no_soportado",
+                "El asistente no puede hacer eso. FEMAG sigue funcionando de forma manual.",
+            )
 
-    if intent.tipo == "aclaracion":
-        question = _FIELD_QUESTIONS.get(
-            intent.campo or "", f"¿Podés indicar {intent.campo}?"
-        )
-        message = f"Sugerencia, sin guardar. {action.title}: {question}"
+        if intent.accion not in allowed_before:
+            final_result = "respuesta_invalida"
+            return _empty_result(
+                "respuesta_invalida",
+                "El asistente propuso una acción no permitida. No se abrió ninguna ventana.",
+            )
+        if intent.accion not in allowed_after:
+            return _sin_permiso()
+
+        action = CATALOG[intent.accion]
+        data, missing, discarded = _validate_data(action, intent.datos, text)
+
+        if intent.tipo == "aclaracion":
+            question = _FIELD_QUESTIONS.get(
+                intent.campo or "", f"¿Podés indicar {intent.campo}?"
+            )
+            message = f"Sugerencia, sin guardar. {action.title}: {question}"
+            return AssistantResult(
+                status="aclaracion",
+                message=message,
+                action_key=action.key,
+                data=data,
+                missing=missing,
+                discarded=discarded,
+                field=intent.campo,
+                saved=False,
+            )
+
+        message = f"Sugerencia, sin guardar. {action.title}."
         return AssistantResult(
-            status="aclaracion",
+            status="abrir_ventana",
             message=message,
             action_key=action.key,
             data=data,
             missing=missing,
             discarded=discarded,
-            field=intent.campo,
+            field=None,
             saved=False,
         )
-
-    message = f"Sugerencia, sin guardar. {action.title}."
-    return AssistantResult(
-        status="abrir_ventana",
-        message=message,
-        action_key=action.key,
-        data=data,
-        missing=missing,
-        discarded=discarded,
-        field=None,
-        saved=False,
-    )
+    except Exception:
+        if final_result == "ok":
+            final_result = "error"
+        raise
+    finally:
+        _record_usage()

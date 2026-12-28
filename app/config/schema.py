@@ -15,7 +15,7 @@ from peewee import (
 )
 from playhouse.migrate import SqliteMigrator, migrate
 
-from app.models import ALL_MODELS, SYNC_MODELS
+from app.models import AGENT_MODELS, ALL_MODELS, SYNC_MODELS
 
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,19 @@ def ensure_sync_schema(database) -> None:
         _ensure_model_columns(database, model)
 
 
+def ensure_agent_schema(database) -> None:
+    """Crea solo las tablas del agente/IA, sin tocar el resto del esquema."""
+    existing_tables = (
+        set(database.get_tables()) if hasattr(database, "get_tables") else set()
+    )
+    database.create_tables(AGENT_MODELS, safe=True)
+    for model in AGENT_MODELS:
+        # Las tablas recién creadas ya traen todas las columnas; las que ya
+        # existían pueden venir de una versión anterior y se completan.
+        if model._meta.table_name in existing_tables:
+            _ensure_model_columns(database, model)
+
+
 def validate_sync_schema(database) -> None:
     """Valida solo las tablas de sync, sin bloquear puestos de escritorio."""
     missing = [
@@ -198,6 +211,7 @@ def ensure_runtime_schema(database) -> None:
     for model in ALL_MODELS:
         _ensure_model_columns(database, model)
     ensure_sync_schema(database)
+    ensure_agent_schema(database)
     _drop_legacy_production_kilos(database)
     if hasattr(database, "atomic"):
         _backfill_client_emails(database)

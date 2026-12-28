@@ -28,6 +28,7 @@ from typing import Iterable
 
 from PIL import Image
 
+from app.services import ai_usage_service
 from app.services.ai_provider import (
     AIProviderDisabledError,
     AIProviderError,
@@ -874,7 +875,12 @@ def _post_json(url: str, headers: dict, payload: dict, timeout: float) -> dict:
     return post_json(url, headers, payload, timeout)
 
 
-def call_minimax(config: CaptureConfig, messages: list[dict]) -> tuple[str, dict]:
+def call_minimax(
+    config: CaptureConfig,
+    messages: list[dict],
+    *,
+    on_record=None,
+) -> tuple[str, dict]:
     """Llama a MiniMax y devuelve (contenido, usage)."""
 
     if not config.enabled:
@@ -897,6 +903,7 @@ def call_minimax(config: CaptureConfig, messages: list[dict]) -> tuple[str, dict
             request,
             timeout=config.timeout_seconds,
             feature="captura_orden",
+            on_record=on_record,
         )
     except AIProviderDisabledError as exc:
         raise CaptureDisabledError(
@@ -912,6 +919,24 @@ def call_minimax(config: CaptureConfig, messages: list[dict]) -> tuple[str, dict
 # ----------------------------------------------------------------------
 
 
+def _record_capture_usage(
+    records: list,
+    usage_context,
+    *,
+    result: str | None = None,
+) -> None:
+    """Registra la llamada de captura sin consumir cupo diario."""
+
+    if usage_context is None or not records:
+        return
+    ai_usage_service.record_usage(
+        records[0],
+        username=getattr(usage_context, "username", None),
+        workstation=getattr(usage_context, "workstation", None),
+        result=result,
+    )
+
+
 def extract_capture(
     data: bytes,
     filename: str,
@@ -922,11 +947,13 @@ def extract_capture(
     order_date: date | None = None,
     client_name: str | None = None,
     config: CaptureConfig | None = None,
+    usage_context=None,
 ) -> CaptureProposal:
     """Lee una foto/PDF y devuelve la propuesta validada.
 
-    No escribe nada. Los errores de entrada y de proveedor se distinguen para
-    que la pantalla pueda mostrar un mensaje util.
+    No escribe la orden. Los errores de entrada y de proveedor se distinguen
+    para que la pantalla pueda mostrar un mensaje util. Con ``usage_context``
+    registra cada llamada a la IA sin reservar cupo del asistente.
     """
 
     config = config or load_capture_config()
@@ -942,9 +969,32 @@ def extract_capture(
         order_date=order_date,
         client_name=client_name,
     )
-    content, usage = call_minimax(config, build_messages(context, media))
-    payload = _extract_json(content)
-    lines, warnings = validate_extraction(payload, load_lines=load_lines)
+    records: list = []
+    try:
+        content, usage = call_minimax(
+            config,
+            build_messages(context, media),
+            on_record=records.append,
+        )
+    except CaptureError:
+        _record_capture_usage(records, usage_context)
+        raise
+    except Exception:
+        _record_capture_usage(records, usage_context, result="error")
+        raise
+
+    final_result = "ok"
+    try:
+        payload = _extract_json(content)
+        lines, warnings = validate_extraction(payload, load_lines=load_lines)
+    except CaptureProviderError:
+        final_result = "respuesta_invalida"
+        raise
+    except Exception:
+        final_result = "error"
+        raise
+    finally:
+        _record_capture_usage(records, usage_context, result=final_result)
 
     return CaptureProposal(
         schema_version=SCHEMA_VERSION,

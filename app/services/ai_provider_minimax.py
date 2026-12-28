@@ -114,6 +114,12 @@ class MinimaxProvider:
         self.model = config.model
         self._transport = transport
 
+    @property
+    def enabled(self) -> bool:
+        """Verdadero solo si el proveedor tiene una clave cargada."""
+
+        return bool((self.config.api_key or "").strip())
+
     def complete(self, request: AIRequest, *, timeout: float) -> AIResponse:
         if not (self.config.api_key or "").strip():
             raise AIProviderDisabledError("El proveedor de IA está deshabilitado.")
