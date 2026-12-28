@@ -25,9 +25,21 @@ from dataclasses import dataclass, field
 from datetime import date
 from io import BytesIO
 from typing import Iterable
-from urllib import error, request
 
 from PIL import Image
+
+from app.services.ai_provider import (
+    AIProviderDisabledError,
+    AIProviderError,
+    AIRequest,
+    complete_logged,
+)
+from app.services.ai_provider_minimax import (
+    MinimaxConfig,
+    MinimaxProvider,
+    post_json,
+    provider_error_detail,
+)
 
 #: Version del contrato que se le pide al modelo.
 SCHEMA_VERSION = 1
@@ -849,19 +861,7 @@ def build_order_context(
 def _provider_error_detail(detail: str) -> str:
     """Extrae el mensaje util del JSON de error del proveedor."""
 
-    if not detail:
-        return ""
-    try:
-        payload = json.loads(detail)
-    except json.JSONDecodeError:
-        return detail.strip()
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict) and error.get("message"):
-            return str(error["message"]).strip()
-        if payload.get("message"):
-            return str(payload["message"]).strip()
-    return detail.strip()
+    return provider_error_detail(detail)
 
 
 def _post_json(url: str, headers: dict, payload: dict, timeout: float) -> dict:
@@ -871,37 +871,7 @@ def _post_json(url: str, headers: dict, payload: dict, timeout: float) -> dict:
     agregar dependencias HTTP al servidor de la fabrica.
     """
 
-    body = json.dumps(payload).encode("utf-8")
-    http_request = request.Request(
-        url,
-        data=body,
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with request.urlopen(http_request, timeout=timeout) as response:
-            raw = response.read()
-    except error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:500]
-        except Exception:
-            detail = ""
-        message = f"El proveedor de IA respondió HTTP {exc.code}."
-        clean_detail = _provider_error_detail(detail)
-        if clean_detail:
-            message = f"El proveedor de IA rechazó la solicitud: {clean_detail}"
-        raise CaptureProviderError(message) from exc
-    except (error.URLError, TimeoutError, OSError) as exc:
-        raise CaptureProviderError(
-            "No se pudo conectar con el proveedor de IA. Revisá la conexión."
-        ) from exc
-    try:
-        return json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CaptureProviderError(
-            "El proveedor de IA devolvió una respuesta inválida."
-        ) from exc
+    return post_json(url, headers, payload, timeout)
 
 
 def call_minimax(config: CaptureConfig, messages: list[dict]) -> tuple[str, dict]:
@@ -910,65 +880,31 @@ def call_minimax(config: CaptureConfig, messages: list[dict]) -> tuple[str, dict
     if not config.enabled:
         raise CaptureDisabledError(config.disabled_reason() or "La captura con IA no está habilitada.")
 
-    url = f"{config.base_url}/chat/completions"
-    payload = {
-        "model": config.model,
-        "messages": messages,
-        # El pensamiento adaptativo consume parte del presupuesto de salida.
-        # Con 4000 el modelo podía gastarlo pensando y devolver content vacío.
-        "max_completion_tokens": 32768,
-        "reasoning_effort": "low",
-        # MiniMax-M3.1-Flash exige pensamiento adaptativo: rechaza
-        # thinking.type=disabled con HTTP 400.
-        "thinking": {"type": "adaptive"},
-        "stream": False,
-    }
-    headers = {
-        "Authorization": f"Bearer {config.api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    response = _post_json(url, headers, payload, config.timeout_seconds)
-
-    base_resp = response.get("base_resp") if isinstance(response, dict) else None
-    if isinstance(base_resp, dict):
-        code = base_resp.get("status_code")
-        if code not in (None, 0, "0"):
-            message = base_resp.get("status_msg") or f"status_code {code}"
-            raise CaptureProviderError(f"MiniMax rechazó la solicitud: {message}")
-
+    provider = MinimaxProvider(
+        MinimaxConfig(
+            model=config.model,
+            base_url=config.base_url,
+            api_key=config.api_key,
+        ),
+        transport=lambda url, headers, payload, timeout: _post_json(
+            url, headers, payload, timeout
+        ),
+    )
+    request = AIRequest(messages=messages, json_marker='"lineas"')
     try:
-        choice = response["choices"][0]
-        message = choice["message"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise CaptureProviderError(
-            "El proveedor de IA no devolvió una respuesta utilizable."
+        response = complete_logged(
+            provider,
+            request,
+            timeout=config.timeout_seconds,
+            feature="captura_orden",
+        )
+    except AIProviderDisabledError as exc:
+        raise CaptureDisabledError(
+            config.disabled_reason() or "La captura con IA no está habilitada."
         ) from exc
-
-    content = message.get("content")
-    if isinstance(content, list):
-        content = "".join(
-            part.get("text", "")
-            for part in content
-            if isinstance(part, dict) and part.get("type") == "text"
-        )
-    # Con pensamiento adaptativo el modelo puede dejar content vacío y volcar
-    # el JSON en reasoning_content. Se usa solo si parece el JSON esperado.
-    if not isinstance(content, str) or not content.strip():
-        reasoning = message.get("reasoning_content")
-        if isinstance(reasoning, str) and '"lineas"' in reasoning:
-            content = reasoning
-    if not isinstance(content, str) or not content.strip():
-        finish_reason = (
-            choice.get("finish_reason") if isinstance(choice, dict) else None
-        )
-        detail = f" (finish_reason={finish_reason})" if finish_reason else ""
-        raise CaptureProviderError(
-            f"El proveedor de IA devolvió una respuesta vacía{detail}. "
-            "Probá con una foto más chica o reportá el problema."
-        )
-    usage = response.get("usage") if isinstance(response, dict) else None
-    return content, usage if isinstance(usage, dict) else {}
+    except AIProviderError as exc:
+        raise CaptureProviderError(str(exc)) from exc
+    return response.text, response.raw_usage
 
 
 # ----------------------------------------------------------------------
