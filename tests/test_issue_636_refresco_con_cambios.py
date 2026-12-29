@@ -135,6 +135,7 @@ def test_mapa_cubre_rutas_y_modelos_de_las_pantallas(db):
         return {model.__name__ for model in ROUTE_MODELS[route]}
 
     assert {
+        "Remittance",
         "LoadOrder",
         "LoadOrderDestination",
         "LoadOrderProduct",

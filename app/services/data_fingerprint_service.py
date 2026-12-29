@@ -130,6 +130,7 @@ ROUTE_MODELS: dict[str, tuple[type, ...]] = {
     # AuditLog no se incluye a propósito: crece con cualquier acción del sistema
     # y forzaría refrescos de más.
     "load_orders": (
+        Remittance,  # El paso siguiente depende de los remitos vigentes.
         LoadOrder,
         LoadOrderDestination,
         LoadOrderProduct,
