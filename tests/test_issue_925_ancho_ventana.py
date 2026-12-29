@@ -414,13 +414,20 @@ for index in range(clients_flow.count()):
 # El boton de reparacion se agrega primero y se ve en una fila FlowLayout.
 from app.ui.flow_layout import FlowLayout as RepairFlowLayout
 
-repair_layout = RepairFlowLayout()
+repair_host = QWidget(window)
+repair_layout = RepairFlowLayout(repair_host)
 repair_layout.setSpacing(8)
 repair_button, _refresh = desktop_app._ledger_repair_button(window, repair_layout)
 assert repair_layout.itemAt(0).widget() is repair_button
 assert not repair_button.isHidden()
 
+# Liberar los layouts Python antes de destruir QApplication en Windows.
+from PyQt5.QtCore import QCoreApplication, QEvent
+
 window.close()
+window.deleteLater()
+QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+database.close()
 print("OK")
 """
     env = dict(os.environ)
