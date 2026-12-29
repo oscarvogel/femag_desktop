@@ -98,6 +98,7 @@ from app.services.budget_print_service import BudgetPrintService
 from app.services.envelope_print_service import EnvelopePrintService
 from app.services.payment_receipt_print_service import PaymentReceiptPrintService
 from app.ui.form_feedback import FormFeedback
+from app.ui.flow_layout import FlowLayout
 from app.services import account_statement_mail_service
 from app.services import account_statement_print_service
 from app.services import account_statement_share_service
@@ -708,14 +709,15 @@ class FemagDesktopWindow(QMainWindow):
     def _topbar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("topbar")
-        layout = QHBoxLayout(bar)
+        layout = FlowLayout()
+        bar.setLayout(layout)
         layout.setContentsMargins(8, 4, 8, 8)
         layout.setSpacing(10)
 
         search = QLineEdit()
         search.setObjectName("globalSearch")
         search.setPlaceholderText("Buscar orden, cliente, chofer...")
-        search.setMinimumWidth(320)
+        search.setMinimumWidth(180)
         search.setMaximumWidth(520)
         search.returnPressed.connect(lambda: self._on_global_search(search))
 
@@ -773,7 +775,7 @@ class FemagDesktopWindow(QMainWindow):
         user.setObjectName("userBlock")
         user.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
-        layout.addWidget(search, 1)
+        layout.addWidget(search)
         layout.addStretch(1)
         layout.addWidget(notifications)
         layout.addWidget(more_button)
@@ -2313,7 +2315,7 @@ class FemagDesktopWindow(QMainWindow):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(0)
 
-        actions = QHBoxLayout()
+        actions = FlowLayout()
         actions.setContentsMargins(10, 10, 10, 6)
         actions.setSpacing(8)
         new_button = _action_button("newLoadOrderButton", "Nuevo")

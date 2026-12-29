@@ -56,6 +56,7 @@ from app.ui.combo_autocomplete import (
     combo_current_data,
     commit_combo_text,
 )
+from app.ui.flow_layout import FlowLayout
 from app.ui.grid_row_height import fit_row_heights
 from app.ui.remittance_history_dialog import RemittanceHistoryDialog
 
@@ -1165,7 +1166,8 @@ class RemittancesPage(QWidget):
         title.setObjectName("pageTitle")
         layout.addWidget(title)
 
-        actions = QHBoxLayout()
+        actions = FlowLayout()
+        actions.setSpacing(8)
         new_button = QPushButton("+ Nuevo remito")
         new_button.setObjectName("newRemittanceButton")
         from_order = QPushButton("Crear desde Orden de carga")
