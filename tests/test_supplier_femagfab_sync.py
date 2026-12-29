@@ -104,10 +104,15 @@ def admin(db):
     return _user("admin_sync", "Administrador")
 
 
-def test_importa_maestro_documentos_y_abre_el_libro(admin):
-    """#1068: entran los tickets desde 2027; el pagare queda de carga manual."""
+def test_importa_el_maestro_sin_importar_documentos(admin):
+    """#1123: solo el maestro de productores; ni tickets ni pagarés."""
     from app.models.audit import AuditLog
-    from app.models.suppliers import Supplier, SupplierAccountMovement, SupplierDocument
+    from app.models.suppliers import (
+        Supplier,
+        SupplierAccountMovement,
+        SupplierDocument,
+        SupplierDocumentExclusion,
+    )
     from app.services.supplier_femagfab_sync_service import FemagFabSupplierSyncService
     from app.services.supplier_position_service import (
         SupplierPositionFilters,
@@ -117,32 +122,36 @@ def test_importa_maestro_documentos_y_abre_el_libro(admin):
     result = FemagFabSupplierSyncService(source=_FakeSource()).run(user=admin)
 
     assert Supplier.select().count() == 2  # las dos fichas de la cooperativa son una persona
-    # 3 tickets desde 2027; el pagare de femagfab no se importa (#1068).
-    assert SupplierDocument.select().count() == 3
-    assert result.documents.imported_notes == 0
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
+    assert result.documents.already_imported == 0
+    assert result.documents.skipped_tickets == 4
+    assert result.documents.skipped_tickets_amount == Decimal("601405")
     assert result.documents.skipped_notes_manual_load == 1
     assert result.documents.skipped_notes_manual_load_amount == Decimal("5700000")
-    assert result.documents.skipped_tickets_by_cut == 0
-    assert result.documents.excluded_count == 1
-    assert result.openings_created == 3
-    assert SupplierAccountMovement.select().count() == 3
+    assert result.openings_created == 0
+    assert SupplierAccountMovement.select().count() == 0
     position = SupplierPositionService().position(SupplierPositionFilters())
-    assert position.payable == Decimal("589060.00")
+    assert position.payable == Decimal("0.00")
     assert position.receivable == Decimal("0.00")
     auditoria = AuditLog.select().where(AuditLog.action == "importar_femagfab").get()
-    assert auditoria.new_value["tickets_skipped_by_cut"] == 0
-    assert auditoria.new_value["tickets_skipped_by_cut_amount"] == "0"
-    assert auditoria.new_value["notes_skipped_manual_load"] == 1
-    assert auditoria.new_value["notes_skipped_manual_load_amount"] == "5700000"
-    assert "Excluidos por falta de datos: 1 por $ 12.345,00." in result.summary_lines()
+    assert auditoria.new_value["tickets_not_imported"] == 4
+    assert auditoria.new_value["tickets_not_imported_amount"] == "601405"
+    assert auditoria.new_value["notes_not_imported_manual_load"] == 1
+    assert auditoria.new_value["notes_not_imported_manual_load_amount"] == "5700000"
+    assert auditoria.new_value["already_imported"] == 0
+    assert auditoria.new_value["openings_created"] == 0
+    lineas = result.summary_lines()
     assert (
-        "Omitidos por corte (tickets anteriores al 01/01/2027 o sin fecha utilizable): "
-        "0 por $ 0,00." in result.summary_lines()
+        "Documentos: no se importan desde femagfab; solo se trae el maestro de "
+        "productores." in lineas
     )
+    assert "Tickets de femagfab no importados: 4 por $ 601.405,00." in lineas
     assert (
         "Pagarés de femagfab no importados (carga manual en FEMAG Desktop): "
-        "1 por $ 5.700.000,00 de saldo." in result.summary_lines()
+        "1 por $ 5.700.000,00 de saldo." in lineas
     )
+    assert "Documentos que ya estaban en la base (no se tocan): 0." in lineas
 
 
 def test_repetir_la_importacion_no_duplica_nada(admin):
@@ -158,27 +167,40 @@ def test_repetir_la_importacion_no_duplica_nada(admin):
     service.run(user=admin)
     second = service.run(user=admin)
 
-    assert second.documents.imported == 0
-    # Los 3 tickets ya importados; el pagare nunca entro (#1068) y se vuelve a
-    # contar como carga manual, sin crear documento ni exclusion.
-    assert second.documents.already_imported == 3
+    # Nada se importa: repetir la sincronizacion vuelve a contar lo mismo y no
+    # crea documentos, exclusiones ni movimientos.
+    assert second.documents.already_imported == 0
+    assert second.documents.skipped_tickets == 4
     assert second.documents.skipped_notes_manual_load == 1
     assert second.openings_created == 0
     assert Supplier.select().count() == 2
-    assert SupplierDocument.select().count() == 3
-    assert SupplierDocumentExclusion.select().count() == 1
-    assert SupplierAccountMovement.select().count() == 3
+    assert SupplierDocument.select().count() == 0
+    assert SupplierDocumentExclusion.select().count() == 0
+    assert SupplierAccountMovement.select().count() == 0
 
 
 def test_un_pago_registrado_no_se_pisa_al_reimportar(admin):
-    from app.models.suppliers import SupplierDocument
+    from app.models.suppliers import Supplier, SupplierDocument
     from app.services.supplier_femagfab_sync_service import FemagFabSupplierSyncService
     from app.services.supplier_ledger_service import AllocationRequest, SupplierLedgerService
 
     service = FemagFabSupplierSyncService(source=_FakeSource())
     service.run(user=admin)
-    ticket = SupplierDocument.get(SupplierDocument.source_code == "000000045000")
+    supplier = Supplier.get(Supplier.name == "KLEM JORGE")
+    ticket = SupplierDocument.create(
+        supplier=supplier,
+        kind=SupplierDocument.KIND_TICKET,
+        source_key="femagfab:femagfab:movi:000000045000",
+        source_instance="femagfab",
+        source_code="000000045000",
+        issued_at=datetime(2027, 6, 2).date(),
+        amount=Decimal("90000"),
+        balance=Decimal("90000"),
+        currency="ARS",
+        source_hash="preexistente",
+    )
     ledger = SupplierLedgerService(admin.username)
+    ledger.open_ledger_from_imports()
     ledger.register_payment(
         supplier=ticket.supplier,
         amount=Decimal("1000"),
@@ -239,8 +261,9 @@ def test_el_boton_de_la_pantalla_importa_y_refresca(admin, monkeypatch):
     )
     page.import_from_femagfab()
 
-    assert page.position_table.rowCount() == 2
+    assert page.position_table.rowCount() == 0
     assert "Productores:" in shown["info"]
+    assert page.payable_label.text() == "A pagar: $ 0,00"
 
 
 def test_cancelar_la_confirmacion_no_importa(admin, monkeypatch):

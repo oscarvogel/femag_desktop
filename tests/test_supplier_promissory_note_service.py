@@ -328,8 +328,7 @@ def test_reimportar_el_legacy_no_importa_el_pagare_emitido_en_femag(db):
 
     reporte = SupplierDocumentImportService(source=origen).import_documents()
 
-    # No se importa un segundo pagare con el mismo numero...
-    assert reporte.imported_notes == 0
+    # No se importa un segundo pagare con el mismo numero (#1123)...
     assert reporte.skipped_notes_manual_load == 1
     assert reporte.skipped_notes_manual_load_amount == Decimal("1500000.00")
     assert (
