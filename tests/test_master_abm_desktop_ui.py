@@ -519,6 +519,10 @@ def test_truck_created_from_abm_can_be_used_in_load_order_grid(db, monkeypatch):
     )
     from app.ui.master_abm import CarrierEntryDialog, DriverEntryDialog, TruckEntryDialog
 
+    from app.ui.load_order_workspace_restore_extension import _restored_load_order_page
+
+    # Usar la grilla operativa independientemente del orden de ejecución.
+    monkeypatch.setattr(FemagDesktopWindow, "_load_order_page", _restored_load_order_page)
     app = QApplication.instance() or QApplication([])
     PermissionService().seed_defaults()
     profile = UserProfile.get(UserProfile.name == "Administrador")
@@ -583,7 +587,8 @@ def test_truck_created_from_abm_can_be_used_in_load_order_grid(db, monkeypatch):
     app.processEvents()
     table = window.findChild(QTableWidget, "loadOrdersTable")
     headers = [table.horizontalHeaderItem(column).text() for column in range(table.columnCount())]
-    assert "Preparación de pallets" in headers
+    assert headers[5] == "Pallets"
+    assert headers[7] == "Sigue"
     # La grilla inserta la fila de detalle inline bajo la orden: rowCount
     # cuenta esa fila extra, asi que se cuentan solo las ordenes.
     assert _load_order_table_order_count(table) == 1

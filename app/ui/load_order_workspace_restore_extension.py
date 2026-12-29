@@ -435,7 +435,7 @@ def _restored_load_order_page(self):
     date_container = QHBoxLayout()
     date_container.setContentsMargins(0, 0, 0, 0)
     date_container.setSpacing(6)
-    date_filter.setMinimumWidth(130)
+    date_filter.setMinimumWidth(max(160, date_filter.fontMetrics().horizontalAdvance("00/00/0000") + 88))
     date_container.addWidget(date_filter)
     filters_layout.addLayout(date_container, 1, 3)
 
