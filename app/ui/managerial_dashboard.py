@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -21,6 +22,7 @@ from PyQt5.QtWidgets import (
 
 from app.reports.managerial_dashboard import ManagerialDashboardService, ReportPeriod
 from app.reports.managerial_dashboard_html import ManagerialDashboardHtmlReport
+from app.ui.flow_layout import FlowLayout
 from app.ui.managerial_repurchase_dialog import ManagerialRepurchaseDialog
 from app.ui.managerial_summary_send import ManagerialSummarySendDialog
 
@@ -97,11 +99,26 @@ class ManagerialDashboardPage(QWidget):
             self.refresh()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("managerialDashboardScrollArea")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        outer.addWidget(scroll)
+
+        content = QWidget()
+        content.setObjectName("managerialDashboardContent")
+        root = QVBoxLayout(content)
         root.setContentsMargins(22, 18, 22, 18)
         root.setSpacing(14)
 
-        header = QHBoxLayout()
+        header = FlowLayout()
+        header.setSpacing(8)
         title_box = QVBoxLayout()
         title = QLabel("Dashboard gerencial")
         title.setObjectName("pageTitle")
@@ -109,7 +126,7 @@ class ManagerialDashboardPage(QWidget):
         subtitle.setObjectName("pageSubtitle")
         title_box.addWidget(title)
         title_box.addWidget(subtitle)
-        header.addLayout(title_box, 1)
+        header.addLayout(title_box)
 
         self.period_combo = QComboBox()
         self.period_combo.setObjectName("managerialPeriodPreset")
@@ -233,6 +250,10 @@ class ManagerialDashboardPage(QWidget):
         self.products_table.cellDoubleClicked.connect(self._open_product_buyers)
         self.clients_table.cellDoubleClicked.connect(self._open_client_products)
 
+        scroll.setWidget(content)
+        self.scroll_area = scroll
+        self.content_widget = content
+
     def _add_budget_usd_card(self, root: QVBoxLayout) -> None:
         frame = QFrame()
         frame.setObjectName("managerialBudgetUsdCard")
@@ -282,6 +303,7 @@ class ManagerialDashboardPage(QWidget):
         table.setAlternatingRowColors(True)
         table.verticalHeader().setVisible(False)
         table.horizontalHeader().setStretchLastSection(True)
+        table.setMinimumHeight(180)
         return table
 
     def _period_changed(self) -> None:
