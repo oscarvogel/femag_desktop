@@ -328,8 +328,6 @@ def test_production_menu_group_exposes_receipt_import_route(db):
         "Contraste de producción",
         "Inventario inicial",
         "Conteo físico",
-        "Cuenta corriente productores",
-        "Tesorería",
     ]
     child = produccion.children[0]
     assert child.route_key == "raw_material_receipts"
@@ -343,10 +341,10 @@ def test_production_menu_group_exposes_receipt_import_route(db):
     conteo = produccion.children[4]
     assert conteo.route_key == "stock_count"
     assert conteo.placeholder is False
-    # La pantalla debe quedar dentro del bloque propio de Producción, sin romper
-    # la cadena Operaciones -> Informes -> Maestros -> Cuenta corriente.
-    assert titles.index("Producción") < titles.index("Operaciones")
-    assert titles.index("Cuenta corriente") == titles.index("Maestros") + 1
+    # La pantalla debe quedar dentro del bloque propio de Producción, antes de
+    # Finanzas -> Informes -> Configuración, y Cuenta corriente sigue suelta.
+    assert titles.index("Producción") < titles.index("Finanzas")
+    assert titles.index("Cuenta corriente") == 5
 
 
 def test_sidebar_navigates_to_receipt_import_page(db):

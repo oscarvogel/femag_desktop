@@ -325,19 +325,20 @@ def test_desktop_sidebar_groups_master_abms_without_breaking_routes(db):
     rows = [nav.item(row) for row in range(nav.count())]
     masters_row = next(row for row, item in enumerate(rows) if item.text() == "Maestros")
     assert nav.item(masters_row).data(Qt.UserRole) == "group:Maestros"
+    config_row = next(row for row, item in enumerate(rows) if item.text() == "Configuración")
+    assert nav.item(config_row).data(Qt.UserRole) == "group:Configuración"
 
     nav.setCurrentRow(masters_row)
     app.processEvents()
     rows = [nav.item(row) for row in range(nav.count())]
-    labels = [item.text().strip() for item in rows]
+    labels = [item.text() for item in rows]
     masters_index = labels.index("Maestros")
-    assert labels[masters_index + 1 : masters_index + 10] == [
-        "Clientes",
-        "Vendedores",
+    assert labels[masters_index + 1 : masters_index + 9] == [
         "Productos",
         "Precios por lista",
         "Envío de lista de precios",
         "Tipos de IVA",
+        "Vendedores",
         "Transportistas",
         "Choferes",
         "Camiones",
