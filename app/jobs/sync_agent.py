@@ -130,6 +130,20 @@ def run_snapshot(limit: int | None = None) -> int:
             database.close()
 
 
+def _publish_daily(client, *, force=False):
+    if os.getenv("FEMAG_SYNC_MANAGERIAL_DAILY") != "1":
+        return None
+    from app.services.managerial_daily_publisher import ManagerialDailyPublisher
+
+    publisher = ManagerialDailyPublisher()
+    if force or publisher.should_publish():
+        result = publisher.publish(client)
+        if not result["accepted"]:
+            raise RuntimeError("El servidor no acepto el corte diario.")
+        return result
+    return None
+
+
 def run_sync(limit: int | None = None) -> int:
     database = initialize_runtime_database()
     database.connect(reuse_if_open=True)
@@ -147,12 +161,14 @@ def run_sync(limit: int | None = None) -> int:
             logger.warning(
                 "No se pudieron actualizar las cotizaciones: %s", exc
             )
+        failed = []
         managerial = None
         managerial_publisher = ManagerialSnapshotPublisher()
         if managerial_publisher.should_publish():
             try:
                 managerial = managerial_publisher.publish(client)
             except Exception as exc:
+                failed.append("managerial")
                 logger.warning(
                     "No se pudo publicar el snapshot gerencial: %s", exc
                 )
@@ -162,6 +178,7 @@ def run_sync(limit: int | None = None) -> int:
             try:
                 repurchase = repurchase_publisher.publish(client)
             except Exception as exc:
+                failed.append("repurchase")
                 logger.warning(
                     "No se pudo publicar el snapshot de recompra: %s", exc
                 )
@@ -170,6 +187,7 @@ def run_sync(limit: int | None = None) -> int:
             try:
                 managerial_history = managerial_publisher.publish_history(client)
             except Exception as exc:
+                failed.append("managerial_history")
                 logger.warning(
                     "No se pudo publicar la historia gerencial: %s", exc
                 )
@@ -178,12 +196,21 @@ def run_sync(limit: int | None = None) -> int:
             try:
                 repurchase_history = repurchase_publisher.publish_history(client)
             except Exception as exc:
+                failed.append("repurchase_history")
                 logger.warning(
                     "No se pudo publicar la historia de recompra: %s", exc
                 )
+        daily = None
+        try:
+            daily = _publish_daily(client)
+        except Exception as exc:
+            failed.append("daily")
+            logger.warning("Fallo del corte diario (%s)", type(exc).__name__)
         print(
             json.dumps(
                 {
+                    "failed_streams": failed,
+                    "daily": daily,
                     "inbound": inbound,
                     "snapshot": snapshot,
                     "rates": rates.as_dict() if rates is not None else None,
@@ -196,7 +223,7 @@ def run_sync(limit: int | None = None) -> int:
                 indent=2,
             )
         )
-        return 0 if not snapshot["skipped"] else 1
+        return 1 if snapshot["skipped"] or failed else 0
     finally:
         if not database.is_closed():
             database.close()
@@ -214,9 +241,11 @@ def run_managerial() -> int:
         repurchase = repurchase_publisher.publish(client)
         managerial_history = managerial_publisher.publish_history(client)
         repurchase_history = repurchase_publisher.publish_history(client)
+        daily = _publish_daily(client, force=True)
         print(
             json.dumps(
                 {
+                    "daily": daily,
                     "managerial": managerial,
                     "repurchase": repurchase,
                     "managerial_history": managerial_history,
