@@ -33,6 +33,7 @@ from app.models.load_orders import (
     LoadOrderPalletAllocation,
     LoadOrderProduct,
 )
+from app.services.ai_usage_service import AIUsageContext
 from app.services.load_order_traceability_service import (
     LINE,
     LOOSE_CONTENT,
@@ -47,6 +48,7 @@ from app.services.order_capture_ai_service import (
     extract_capture,
     load_capture_config,
 )
+from app.ui.grid_row_height import fit_row_heights
 from app.ui.theme import Theme, load_theme
 
 logger = logging.getLogger("femag.ui.captura_ia")
@@ -381,6 +383,7 @@ class _CaptureTask(QRunnable):
         order_date,
         client_name: str | None,
         config,
+        usage_context=None,
     ):
         super().__init__()
         self.signals = _CaptureSignals()
@@ -392,6 +395,7 @@ class _CaptureTask(QRunnable):
         self.order_date = order_date
         self.client_name = client_name
         self.config = config
+        self.usage_context = usage_context
 
     def run(self) -> None:
         try:
@@ -404,6 +408,7 @@ class _CaptureTask(QRunnable):
                 order_date=self.order_date,
                 client_name=self.client_name,
                 config=self.config,
+                usage_context=self.usage_context,
             )
         except CaptureError as exc:
             self.signals.failed.emit(str(exc))
@@ -581,6 +586,7 @@ class LoadOrderTraceabilityDialog(QDialog):
                     "envasado": envasado_edit,
                 }
             )
+        fit_row_heights(self.table)
 
         self._editors_by_key = {
             (row["kind"], int(row["id"])): editor
@@ -664,6 +670,9 @@ class LoadOrderTraceabilityDialog(QDialog):
             return
 
         mime = mimetypes.guess_type(file_path.name)[0] or ""
+        usage_context = AIUsageContext(
+            username=getattr(self.service, "current_user", None)
+        )
         self._set_capture_busy(True, "Leyendo la orden con IA...")
         task = _CaptureTask(
             data=data,
@@ -674,6 +683,7 @@ class LoadOrderTraceabilityDialog(QDialog):
             order_date=self.order.date,
             client_name=self.order.client.name if self.order.client else None,
             config=config,
+            usage_context=usage_context,
         )
         task.signals.completed.connect(self._capture_completed)
         task.signals.failed.connect(self._capture_failed)

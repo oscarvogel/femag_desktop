@@ -40,11 +40,11 @@ def test_usuario_sin_permiso_pendientes_no_ve_seguimiento_de_recompra(db):
     from app.ui.menu import build_sidebar_tree_spec
 
     user = _user_with_profile("Gerencia")
-    titles = [
-        item.title
-        for section in build_sidebar_tree_spec(user).sections
-        for item in section.items
-    ]
+    titles: list[str] = []
+    for section in build_sidebar_tree_spec(user).sections:
+        for item in section.items:
+            titles.append(item.title)
+            titles.extend(child.title for child in item.children or [])
     assert "Seguimiento de recompra" not in titles
 
 

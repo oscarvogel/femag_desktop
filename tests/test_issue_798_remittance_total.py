@@ -29,8 +29,9 @@ def test_new_remittance_shows_zero_total_and_subtotal_column(db):
     assert dialog.total_title_label.text() == "TOTAL GENERAL"
     assert dialog.total_value_label.text() == "$ 0.00"
     assert "font-size: 24px" in dialog.total_value_label.styleSheet()
-    assert dialog.items.columnCount() == 5
+    assert dialog.items.columnCount() == 6
     assert dialog.items.horizontalHeaderItem(4).text() == "Subtotal"
+    assert dialog.items.horizontalHeaderItem(5).text() == "Quitar"
     assert dialog.items.item(0, 4).text() == "$ 0.00"
 
 

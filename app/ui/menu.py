@@ -48,53 +48,26 @@ def build_sidebar_tree_spec(user: User, *, active_route: str = "dashboard") -> S
             disabled_reason=source.disabled_reason,
         )
 
-    operations_children = [
-        item
-        for item in (
-            approved_item("Órdenes de carga"),
-            approved_item("Remitos"),
-            approved_item("F150", "Generar F150"),
-        )
-        if item.route_key != "placeholder" or item.action_key is not None
-    ]
+    def visible_item(item: MenuItemView) -> bool:
+        return item.route_key != "placeholder" or item.action_key is not None
 
-    informes_children = [
-        item
-        for item in (
-            approved_item("Informe operativo diario", "Pendientes", route_key="daily_operations"),
-            approved_item("Órdenes pendientes", "Pendientes", route_key="pending_orders_aging"),
-            approved_item("Trazabilidad por lote", "Pendientes", route_key="lot_traceability"),
-            approved_item("Devoluciones y reclamos", "Pendientes", route_key="returns_report"),
-            approved_item("Vencimientos de cobranzas", "Pendientes", route_key="collection_due_report"),
-            approved_item("Ventas por producto", "Pendientes", route_key="operational_product_sales"),
-        )
-        if item.route_key != "placeholder" or item.action_key is not None
+    # Sueltos: lo que se usa todos los días, sin abrir ningun grupo. El orden
+    # es el aprobado (Inicio, Ordenes, Remitos, F150, Clientes, Cuenta corriente).
+    principal_items = [
+        approved_item("Inicio", "Dashboard"),
     ]
-    # El informe de recompra es para el personal con "Pendientes": si el menú
-    # no trae ese ítem, no se agrega (el resto de informes conserva su regla).
-    repurchase_followup = approved_item(
-        "Seguimiento de recompra", "Pendientes", route_key="repurchase_followup"
-    )
-    if repurchase_followup.action_key is not None:
-        informes_children.append(repurchase_followup)
+    for item in (
+        approved_item("Órdenes de carga"),
+        approved_item("Remitos"),
+        approved_item("F150", "Generar F150"),
+        approved_item("Clientes"),
+    ):
+        if visible_item(item):
+            principal_items.append(item)
+    principal_items.append(approved_item("Cuenta corriente", route_key="customer_ledger"))
 
-    master_children = [
-        item
-        for item in (
-            approved_item("Clientes"),
-            approved_item("Vendedores"),
-            approved_item("Productos"),
-            approved_item("Precios por lista", "Productos", route_key="product_price_bulk"),
-            approved_item("Envío de lista de precios"),
-            approved_item("Tipos de IVA"),
-            approved_item("Transportistas"),
-            approved_item("Choferes"),
-            approved_item("Camiones"),
-            approved_item("Productores"),
-        )
-        if item.route_key != "placeholder" or item.action_key is not None
-    ]
-
+    # Producción: solo las pantallas propias del proceso productivo. Tesorería
+    # y Cuenta corriente productores pasan a Finanzas.
     production_children = [
         item
         for item in (
@@ -103,92 +76,130 @@ def build_sidebar_tree_spec(user: User, *, active_route: str = "dashboard") -> S
             approved_item("Contraste de producción"),
             approved_item("Inventario inicial"),
             approved_item("Conteo físico"),
-            approved_item("Cuenta corriente productores"),
-            approved_item("Tesorería", route_key="treasury"),
         )
-        if item.route_key != "placeholder" or item.action_key is not None
+        if visible_item(item)
     ]
 
-    principal_items = [approved_item("Dashboard")]
-
-    managerial_dashboard = approved_item("Dashboard Gerencial")
-    if managerial_dashboard.action_key is not None:
-        principal_items.append(
-            MenuItemView(
-                title="Dashboard Gerencial",
-                children=[
-                    MenuItemView(
-                        title="Resumen gerencial",
-                        placeholder=False,
-                        action_key=managerial_dashboard.action_key,
-                        route_key="managerial_dashboard",
-                    ),
-                    MenuItemView(
-                        title="Ventas y despachos",
-                        placeholder=False,
-                        action_key=managerial_dashboard.action_key,
-                        route_key="managerial_sales_dispatch",
-                    ),
-                    MenuItemView(
-                        title="Cuenta corriente y deuda vencida",
-                        placeholder=False,
-                        action_key=managerial_dashboard.action_key,
-                        route_key="managerial_account_risk",
-                    ),
-                    MenuItemView(
-                        title="Cobranzas y movimientos",
-                        placeholder=False,
-                        action_key=managerial_dashboard.action_key,
-                        route_key="daily_collections",
-                    ),
-                    MenuItemView(
-                        title="Clientes",
-                        placeholder=False,
-                        action_key=managerial_dashboard.action_key,
-                        route_key="managerial_clients",
-                    ),
-                    *(
-                        [
-                            MenuItemView(
-                                title="Rentabilidad por producto",
-                                placeholder=False,
-                                action_key=menu_items["Rentabilidad por producto"].action_key,
-                                route_key="product_profitability",
-                            )
-                        ]
-                        if "Rentabilidad por producto" in menu_items
-                        else []
-                    ),
-                ],
-            )
+    finance_children = [
+        item
+        for item in (
+            approved_item("Tesorería", route_key="treasury"),
+            approved_item("Cuenta corriente productores"),
+            approved_item("Productores"),
+            approved_item("Vencimientos de cobranzas", "Pendientes", route_key="collection_due_report"),
         )
+        if visible_item(item)
+    ]
 
-    if production_children:
-        principal_items.append(MenuItemView(title="Producción", children=production_children))
-    if operations_children:
-        principal_items.append(MenuItemView(title="Operaciones", children=operations_children))
-    if informes_children:
-        principal_items.append(MenuItemView(title="Informes", children=informes_children))
-    if master_children:
-        principal_items.append(MenuItemView(title="Maestros", children=master_children))
+    # Informes reúne el bloque gerencial (con sus permisos actuales), los
+    # informes operativos y el Centro de avisos. Vencimientos de cobranzas
+    # vive en Finanzas.
+    managerial_dashboard = approved_item("Dashboard Gerencial")
+    managerial_children: list[MenuItemView] = []
+    if managerial_dashboard.action_key is not None:
+        managerial_children = [
+            MenuItemView(
+                title="Resumen gerencial",
+                placeholder=False,
+                action_key=managerial_dashboard.action_key,
+                route_key="managerial_dashboard",
+            ),
+            MenuItemView(
+                title="Ventas y despachos",
+                placeholder=False,
+                action_key=managerial_dashboard.action_key,
+                route_key="managerial_sales_dispatch",
+            ),
+            MenuItemView(
+                title="Cuenta corriente y deuda vencida",
+                placeholder=False,
+                action_key=managerial_dashboard.action_key,
+                route_key="managerial_account_risk",
+            ),
+            MenuItemView(
+                title="Cobranzas y movimientos",
+                placeholder=False,
+                action_key=managerial_dashboard.action_key,
+                route_key="daily_collections",
+            ),
+            MenuItemView(
+                title="Clientes",
+                placeholder=False,
+                action_key=managerial_dashboard.action_key,
+                route_key="managerial_clients",
+            ),
+            *(
+                [
+                    MenuItemView(
+                        title="Rentabilidad por producto",
+                        placeholder=False,
+                        action_key=menu_items["Rentabilidad por producto"].action_key,
+                        route_key="product_profitability",
+                    )
+                ]
+                if "Rentabilidad por producto" in menu_items
+                else []
+            ),
+        ]
 
-    principal_items.append(approved_item("Cuenta corriente", route_key="customer_ledger"))
+    informes_children = [
+        approved_item("Informe operativo diario", "Pendientes", route_key="daily_operations"),
+        approved_item("Órdenes pendientes", "Pendientes", route_key="pending_orders_aging"),
+        approved_item("Trazabilidad por lote", "Pendientes", route_key="lot_traceability"),
+        approved_item("Devoluciones y reclamos", "Pendientes", route_key="returns_report"),
+        approved_item("Ventas por producto", "Pendientes", route_key="operational_product_sales"),
+    ]
+    # El informe de recompra es para el personal con "Pendientes": si el menú
+    # no trae ese ítem, no se agrega (el resto de informes conserva su regla).
+    repurchase_followup = approved_item(
+        "Seguimiento de recompra", "Pendientes", route_key="repurchase_followup"
+    )
+    if repurchase_followup.action_key is not None:
+        informes_children.append(repurchase_followup)
+    informes_children.append(
+        approved_item("Centro de avisos", "Avisos", route_key="avisos")
+    )
+    informes_group_children = [*managerial_children, *informes_children]
 
-    system_children = [
+    # Maestros: pantallas de ABM y catalogos. Configuración queda solo con la
+    # administracion del sistema.
+    maestros_children = [
+        item
+        for item in (
+            approved_item("Productos"),
+            approved_item("Precios por lista", "Productos", route_key="product_price_bulk"),
+            approved_item("Envío de lista de precios"),
+            approved_item("Tipos de IVA"),
+            approved_item("Vendedores"),
+            approved_item("Transportistas"),
+            approved_item("Choferes"),
+            approved_item("Camiones"),
+        )
+        if visible_item(item)
+    ]
+
+    configuration_children = [
         item
         for item in (
             approved_item("Parámetros", "Parámetros", route_key="parameters"),
-            approved_item("Importación DBF", "Importación", route_key="legacy_dbf_import"),
             approved_item("Usuarios", route_key="user_management"),
             approved_item("Perfiles y permisos", "Permisos por menú", route_key="user_management"),
             approved_item("Auditoría", route_key="audit_query"),
+            approved_item("Importación DBF", "Importación", route_key="legacy_dbf_import"),
         )
         if item.action_key is not None
     ]
-    if system_children:
-        principal_items.append(MenuItemView(title="Sistema", children=system_children))
 
-    principal_items.append(approved_item("Avisos", route_key="avisos"))
+    if production_children:
+        principal_items.append(MenuItemView(title="Producción", children=production_children))
+    if finance_children:
+        principal_items.append(MenuItemView(title="Finanzas", children=finance_children))
+    if informes_group_children:
+        principal_items.append(MenuItemView(title="Informes", children=informes_group_children))
+    if maestros_children:
+        principal_items.append(MenuItemView(title="Maestros", children=maestros_children))
+    if configuration_children:
+        principal_items.append(MenuItemView(title="Configuración", children=configuration_children))
 
     return SidebarTreeSpec(
         sections=[
@@ -257,6 +268,60 @@ def _coincide(consulta: str, titulo: str) -> bool:
     return consulta in normalizar_texto_menu(titulo)
 
 
+#: Nombres anteriores de los grupos del menu. El operador los sigue usando
+#: para buscar ("maestros", "sistema", "operaciones", "dashboard") aunque las
+#: pantallas ahora vivan en otro grupo o sueltas. Se asocian por ruta y no por
+#: titulo porque hay dos "Clientes" (el maestro y el informe gerencial).
+_RUTAS_POR_GRUPO_ANTERIOR: dict[str, frozenset[str]] = {
+    "maestros": frozenset(
+        {
+            "clients",
+            "salespeople",
+            "products",
+            "product_price_bulk",
+            "price_list_send",
+            "vat_types",
+            "carriers",
+            "drivers",
+            "trucks",
+            "suppliers",
+        }
+    ),
+    "sistema": frozenset(
+        {
+            "parameters",
+            "legacy_dbf_import",
+            "user_management",
+            "audit_query",
+        }
+    ),
+    "operaciones": frozenset({"load_orders", "remittances", "f150"}),
+    "dashboard": frozenset(
+        {
+            "dashboard",
+            "managerial_dashboard",
+            "managerial_sales_dispatch",
+            "managerial_account_risk",
+            "daily_collections",
+            "managerial_clients",
+            "product_profitability",
+        }
+    ),
+}
+
+
+def _rutas_alias_grupo_anterior(consulta: str) -> frozenset[str]:
+    # El alias es solo para el nombre viejo del grupo, no para cualquier
+    # fragmento: "re" o "cion" no pueden activar Maestros/Operaciones/etc.
+    if len(consulta) < 4:
+        return frozenset()
+    rutas: set[str] = set()
+    for nombre, grupo_rutas in _RUTAS_POR_GRUPO_ANTERIOR.items():
+        if nombre.startswith(consulta):
+            rutas.update(grupo_rutas)
+    return frozenset(rutas)
+
+
 def _contar_acciones(sections: list[MenuSectionView]) -> int:
     """Cuantas acciones hay en total, sin contar dos veces los titulos de grupo.
 
@@ -318,13 +383,14 @@ def filtrar_sidebar(sections: list[MenuSectionView], consulta: str) -> SidebarSe
 
     secciones_filtradas: list[MenuSectionView] = []
     matches = 0
+    rutas_alias = _rutas_alias_grupo_anterior(consulta)
 
     for section in sections:
         items_filtrados: list[MenuItemView] = []
 
         for item in section.items:
             if not item.children:
-                if _coincide(consulta, item.title):
+                if _coincide(consulta, item.title) or item.route_key in rutas_alias:
                     items_filtrados.append(item)
                     matches += 1
                 continue
@@ -332,7 +398,9 @@ def filtrar_sidebar(sections: list[MenuSectionView], consulta: str) -> SidebarSe
             grupo_coincide = _coincide(consulta, item.title)
             hijos = [
                 hijo for hijo in item.children
-                if grupo_coincide or _coincide(consulta, hijo.title)
+                if grupo_coincide
+                or _coincide(consulta, hijo.title)
+                or hijo.route_key in rutas_alias
             ]
             if not grupo_coincide and not hijos:
                 continue

@@ -1,3 +1,4 @@
+from app.models.agent import AgentUsage, AgentUsageDaily
 from app.models.audit import AuditLog
 from app.models.client_agenda import ClientAgendaEntry
 from app.models.payments import ClientPayment, ClientPaymentDetail, PaymentMethod
@@ -156,4 +157,13 @@ SYNC_MODELS = [
     SyncCursor,
     SyncConflict,
     SyncProjection,
+]
+
+
+#: Tablas del agente/IA (#1110). Igual que las de sync, no se exigen en la
+#: validación del arranque para no bloquear puestos viejos antes de que el
+#: administrador actualice la base; ``ensure_runtime_schema`` las crea.
+AGENT_MODELS = [
+    AgentUsage,
+    AgentUsageDaily,
 ]

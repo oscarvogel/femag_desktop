@@ -597,6 +597,7 @@ class CustomerLedgerPage(QWidget):
 
     def refresh(self) -> None:
         previous_id = self._current_client_id()
+        scroll_value = self.clients_table.verticalScrollBar().value()
         # Una sola fotografía completa: vendedor/búsqueda/saldo se filtran
         # después en memoria. Refresh queda reservado para cambios reales de
         # movimientos o clientes.
@@ -623,6 +624,8 @@ class CustomerLedgerPage(QWidget):
         # Un refresh completo significa que los movimientos pudieron cambiar.
         self._detail_client_id = None
         self._render_clients(previous_id=previous_id)
+        # El timer no puede mover la lista mientras el operador la está leyendo.
+        self.clients_table.verticalScrollBar().setValue(scroll_value)
 
     def _render_clients(self, *, previous_id: int | None = None) -> None:
         self.clients_table.blockSignals(True)

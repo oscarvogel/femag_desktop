@@ -330,6 +330,6 @@ def test_permisos_por_perfil_y_menu(seeded):
     assert page.new_button.isEnabled()
 
     principal = build_sidebar_tree_spec(secretaria).sections[0]
-    maestros = next(item for item in principal.items if item.title == "Maestros")
-    item = next(child for child in maestros.children if child.title == "Productores")
+    finanzas = next(item for item in principal.items if item.title == "Finanzas")
+    item = next(child for child in finanzas.children if child.title == "Productores")
     assert item.route_key == "suppliers"
