@@ -419,12 +419,20 @@ repair_button, _refresh = desktop_app._ledger_repair_button(window, repair_layou
 assert repair_layout.itemAt(0).widget() is repair_button
 assert not repair_button.isHidden()
 
-# Liberar los layouts Python antes de destruir QApplication en Windows.
-from PyQt5.QtCore import QCoreApplication, QEvent
+# El intérprete puede destruir QApplication antes que los objetos de Qt
+# pendientes en Windows. Finalizar el trabajo y la aplicación en ese orden.
+import gc
+from PyQt5 import sip
+from PyQt5.QtCore import QCoreApplication, QEvent, QThreadPool
 
 window.close()
+assert QThreadPool.globalInstance().waitForDone(15000)
+app.processEvents()
 window.deleteLater()
 QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+assert sip.isdeleted(window)
+gc.collect()
+sip.delete(app)
 database.close()
 print("OK")
 """
