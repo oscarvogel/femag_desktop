@@ -2,7 +2,8 @@ peewee>=3.17,<4
 PyMySQL>=1.1
 python-dotenv>=1.0
 pytest>=8.0
-PyQt5>=5.15
+# PyQt5 5.15.12 cierra la aplicacion en las pruebas de Linux y Windows (#1100).
+PyQt5==5.15.11
 pyqt5libs @ git+https://github.com/oscarvogel/pyqt5libs.git@master
 Pillow>=10.4,<11
 reportlab>=4.0

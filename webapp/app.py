@@ -23,6 +23,7 @@ from flask import (
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from app.config.database import database_proxy
+from app.services.ai_usage_service import AIUsageContext
 from app.services.audit_query_service import AuditQueryService
 from app.services.order_capture_ai_service import (
     CaptureDisabledError,
@@ -748,6 +749,10 @@ self.addEventListener("fetch", event => {
                 order_date=order.date,
                 client_name=client_name,
                 config=config,
+                usage_context=AIUsageContext(
+                    username=username,
+                    workstation=audit.client_station(),
+                ),
             )
         except CaptureInputError as exc:
             flash(str(exc), "error")
