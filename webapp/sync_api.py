@@ -152,6 +152,19 @@ def receive_managerial_snapshot():
     return jsonify(result)
 
 
+@sync_api.post("/snapshots/managerial-daily")
+def receive_managerial_daily_snapshot():
+    from webapp.managerial_daily_service import apply_daily
+
+    if os.getenv("FEMAG_SYNC_MANAGERIAL_DAILY") != "1":
+        return jsonify({"error": "disabled"}), 404
+    try:
+        result = apply_daily(request.get_json(silent=True))
+    except ValueError:
+        return jsonify({"error": "invalid_daily_snapshot"}), 422
+    return jsonify(result)
+
+
 @sync_api.post("/snapshots/managerial-repurchase")
 def receive_managerial_repurchase_snapshot():
     snapshot = request.get_json(silent=True)

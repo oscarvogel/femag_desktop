@@ -105,6 +105,9 @@ class SyncHttpClient:
             "/api/sync/v1/snapshots/managerial", snapshot
         )
 
+    def post_managerial_daily_snapshot(self, snapshot: dict) -> dict:
+        return self._post_with_retry("/api/sync/v1/snapshots/managerial-daily", snapshot)
+
     def post_managerial_repurchase_snapshot(self, snapshot: dict) -> dict:
         return self._post_with_retry(
             "/api/sync/v1/snapshots/managerial-repurchase", snapshot
