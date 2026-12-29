@@ -33,35 +33,6 @@ def _app():
     return _APP
 
 
-@pytest.fixture(autouse=True)
-def _cerrar_ventanas_de_otros_tests():
-    """Destruye las ventanas que dejaron abiertos los tests anteriores.
-
-    ``app.setStyleSheet`` reaplica el estilo a TODAS las ventanas vivas. La
-    suite acumula decenas de ``FemagDesktopWindow`` sin cerrar y cada cambio
-    de tema se vuelve cada vez más lento: en CI y en el RC local este archivo
-    pasaba de segundos a más de veinte minutos. ``close()`` solo las oculta y
-    ``deleteLater`` sin procesar no las borra: hay que despachar el borrado
-    diferido y colectar los ciclos de Python que las retienen. Ningún test de
-    este archivo usa ventanas ajenas.
-    """
-    import gc
-
-    from PyQt5 import sip
-    from PyQt5.QtCore import QCoreApplication, QEvent
-
-    app = _app()
-    for widget in list(app.topLevelWidgets()):
-        if sip.isdeleted(widget):
-            continue
-        widget.close()
-        widget.deleteLater()
-    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-    app.processEvents()
-    gc.collect()
-    yield
-
-
 @pytest.fixture()
 def tema_real():
     app = _app()
