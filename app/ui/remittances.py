@@ -1137,6 +1137,13 @@ class RemittancesPage(QWidget):
         )
 
     def refresh(self) -> None:
+        selected_id = None
+        current_row = self.table.currentRow()
+        if current_row >= 0:
+            current_item = self.table.item(current_row, 0)
+            if current_item is not None:
+                selected_id = current_item.data(Qt.UserRole)
+        scroll_value = self.table.verticalScrollBar().value()
         query = Remittance.select().order_by(Remittance.id.desc())
         rows = self._order_rows(list(prefetch(query, RemittanceItem.select())))
         versions = {
@@ -1164,6 +1171,20 @@ class RemittancesPage(QWidget):
                     item.setData(Qt.UserRole, remittance.id)
                     item.setData(Qt.UserRole + 1, versions.get(remittance.id))
                 self.table.setItem(row, col, item)
+        self._restore_selection(selected_id)
+        self.table.verticalScrollBar().setValue(scroll_value)
+
+    def _restore_selection(self, selected_id) -> None:
+        """Conserva la fila seleccionada por id aunque cambie de posicion."""
+        if selected_id is not None:
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item is not None and item.data(Qt.UserRole) == selected_id:
+                    self.table.setCurrentCell(row, 0)
+                    self.table.selectRow(row)
+                    return
+        self.table.clearSelection()
+        self.table.setCurrentItem(None)
 
     def _selected(self) -> Remittance | None:
         row = self.table.currentRow()
@@ -1275,12 +1296,38 @@ class RemittancesPage(QWidget):
             QMessageBox.warning(self, "Emitir remito", str(exc))
             return None
 
+    def _confirm_emit_remittance(self, remittance: Remittance) -> bool:
+        if remittance.physical_point_of_sale and remittance.physical_number:
+            formulario = f"{remittance.physical_point_of_sale}-{remittance.physical_number}"
+        else:
+            formulario = "sin numerar"
+        caja = QMessageBox(self)
+        caja.setObjectName("confirmEmitRemittanceDialog")
+        caja.setWindowTitle("Emitir remito")
+        caja.setIcon(QMessageBox.Warning)
+        caja.setText(
+            f"¿Emitir el remito {remittance.remittance_number}?\n\n"
+            f"Formulario: {formulario}\n"
+            f"Cliente: {remittance.client_name}\n\n"
+            "Emitir es irreversible: esta acción no se puede deshacer."
+        )
+        boton_emitir = caja.addButton("Emitir", QMessageBox.AcceptRole)
+        boton_cancelar = caja.addButton("Cancelar", QMessageBox.RejectRole)
+        caja.setDefaultButton(boton_cancelar)
+        caja.setEscapeButton(boton_cancelar)
+        caja.exec_()
+        return caja.clickedButton() is boton_emitir
+
     def _issue(self) -> None:
         remittance = self._selected()
         if remittance is None:
             QMessageBox.information(self, "Remitos", "Seleccione un remito.")
             return
-        emitted = self._emit_remittance(remittance, self._selected_version())
+        expected_version = self._selected_version()
+        if remittance.status == Remittance.STATUS_DRAFT:
+            if not self._confirm_emit_remittance(remittance):
+                return
+        emitted = self._emit_remittance(remittance, expected_version)
         if emitted is None:
             return
         self.refresh()
