@@ -1,0 +1,267 @@
+"""Contexto verificado para el agente comercial conversacional (#1125, etapa 2).
+
+Arma los hechos que recibe el proveedor de IA: cliente, vendedor asignado,
+productos relevantes con precio de la lista del cliente, IVA, unidad y stock
+real, y la evidencia de la oportunidad. No incluye costos internos ni datos de
+otros clientes. El modelo no consulta la base: sólo recibe este JSON.
+
+Reglas de precio: se reutiliza ``price_for_client_list`` y la rutina única de
+importes (``compute_line_amounts``) con el descuento registrado del cliente,
+igual que lo hace el circuito de órdenes/presupuestos.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+from app.models.commercial_agent import CommercialOpportunity
+from app.models.load_orders import LoadOrder, LoadOrderDestination, LoadOrderProduct
+from app.models.masters import Client, Product, TipoIVA
+from app.services.money import compute_line_amounts, quantize_money, quantize_quantity
+from app.services.pricing import price_for_client_list
+from app.services.stock_service import StockService
+
+ARGENTINA_TZ = timezone(timedelta(hours=-3))
+
+
+def argentina_today(now: datetime | None = None) -> date:
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ARGENTINA_TZ).date()
+
+
+@dataclass(frozen=True)
+class CommercialAgentSettings:
+    """Parámetros del motor conversacional (etapa 2, tramo B1)."""
+
+    company_key: str = "femag"
+    instance_id: str | None = None
+    history_days: int = 180
+    max_context_products: int = 5
+    max_history_messages: int = 10
+    ai_timeout_seconds: float = 30.0
+    ai_provider: str = "minimax"
+    ai_model: str = "MiniMax-M3.1-Flash"
+    ai_base_url: str = "https://api.minimax.io/v1"
+    ai_api_key: str = ""
+    ai_enabled: bool = False
+
+    @classmethod
+    def from_env(cls, env=None) -> "CommercialAgentSettings":
+        values = os.environ if env is None else env
+
+        def text(name: str, default: str) -> str:
+            raw = values.get(name)
+            return str(raw).strip() if raw is not None and str(raw).strip() else default
+
+        def integer(name: str, default: int) -> int:
+            try:
+                return int(text(name, str(default)))
+            except ValueError:
+                return default
+
+        def number(name: str, default: float) -> float:
+            try:
+                return float(text(name, str(default)))
+            except ValueError:
+                return default
+
+        provider = text("FEMAG_COMMERCIAL_AGENT_AI_PROVIDER", "minimax").lower()
+        api_key = text("FEMAG_COMMERCIAL_AGENT_AI_API_KEY", "")
+        enabled = provider not in {"", "disabled", "none", "off"} and bool(api_key)
+        instance_id = text("FEMAG_COMMERCIAL_AGENT_INSTANCE_ID", "") or None
+        return cls(
+            company_key=text("FEMAG_COMMERCIAL_AGENT_COMPANY_KEY", "femag"),
+            instance_id=instance_id,
+            history_days=max(1, integer("FEMAG_COMMERCIAL_AGENT_CONTEXT_HISTORY_DAYS", 180)),
+            max_context_products=max(
+                1, integer("FEMAG_COMMERCIAL_AGENT_MAX_CONTEXT_PRODUCTS", 5)
+            ),
+            max_history_messages=max(
+                0, integer("FEMAG_COMMERCIAL_AGENT_MAX_HISTORY_MESSAGES", 10)
+            ),
+            ai_timeout_seconds=max(
+                1.0, number("FEMAG_COMMERCIAL_AGENT_AI_TIMEOUT_SECONDS", 30.0)
+            ),
+            ai_provider=provider or "disabled",
+            ai_model=text("FEMAG_COMMERCIAL_AGENT_AI_MODEL", "MiniMax-M3.1-Flash"),
+            ai_base_url=text(
+                "FEMAG_COMMERCIAL_AGENT_AI_BASE_URL", "https://api.minimax.io/v1"
+            ).rstrip("/"),
+            ai_api_key=api_key,
+            ai_enabled=enabled,
+        )
+
+    @property
+    def conversation_instance(self) -> str:
+        return self.instance_id or "simulacion"
+
+
+def build_ai_provider(settings: CommercialAgentSettings):
+    """Proveedor de IA según la configuración; apagado si falta la clave."""
+
+    from app.services.ai_provider import DisabledProvider
+
+    if not settings.ai_enabled:
+        return DisabledProvider()
+    if settings.ai_provider != "minimax":
+        return DisabledProvider()
+    from app.services.ai_provider_minimax import MinimaxConfig, MinimaxProvider
+
+    return MinimaxProvider(
+        MinimaxConfig(
+            model=settings.ai_model,
+            base_url=settings.ai_base_url,
+            api_key=settings.ai_api_key,
+        )
+    )
+
+
+def serialize_opportunity_facts(opportunity: CommercialOpportunity) -> dict:
+    """Evidencia de la oportunidad tal como se le muestra a la IA."""
+
+    return {
+        "id": opportunity.id,
+        "motivo": opportunity.reason,
+        "prioridad": opportunity.priority,
+        "cliente": opportunity.client_name,
+        "producto": opportunity.product_name,
+        "vendedor": opportunity.salesperson_name,
+        "fecha_corte": opportunity.cutoff_date.isoformat()
+        if opportunity.cutoff_date
+        else None,
+        "evidencia": opportunity.evidence or {},
+    }
+
+
+class CommercialContextService:
+    """Arma el contexto verificado de un cliente para el agente."""
+
+    def __init__(self, settings: CommercialAgentSettings | None = None):
+        self.settings = settings or CommercialAgentSettings.from_env()
+
+    def _recent_product_ids(self, client_id: int, *, as_of: date) -> list[int]:
+        since = as_of - timedelta(days=self.settings.history_days)
+        effective = (LoadOrder.STATUS_ISSUED, LoadOrder.STATUS_CLOSED)
+        rows = (
+            LoadOrderProduct.select(LoadOrderProduct.product, LoadOrder.date)
+            .join(
+                LoadOrderDestination,
+                on=(LoadOrderProduct.destination == LoadOrderDestination.id),
+            )
+            .join(LoadOrder, on=(LoadOrderDestination.order == LoadOrder.id))
+            .where(
+                (
+                    (LoadOrderDestination.client == client_id)
+                    | (LoadOrder.client == client_id)
+                )
+                & (LoadOrder.status.in_(effective))
+                & (LoadOrder.date >= since)
+                & (LoadOrder.date <= as_of)
+            )
+            .order_by(LoadOrder.date.desc())
+            .limit(200)
+        )
+        seen: list[int] = []
+        for row in rows:
+            product_id = row.product_id
+            if product_id and product_id not in seen:
+                seen.append(product_id)
+        return seen
+
+    def _product_facts(self, product: Product, client: Client) -> dict:
+        list_price = price_for_client_list(product, client)
+        tipo_iva = product.tipo_iva
+        iva_porcentaje = (
+            float(tipo_iva.porcentaje)
+            if tipo_iva is not None
+            else float(TipoIVA.iva_default().porcentaje)
+        )
+        amounts = compute_line_amounts(
+            quantity=Decimal("1"),
+            unit_price=list_price,
+            discount_percentage=client.descuento_porcentaje or 0.0,
+            vat_percentage=iva_porcentaje,
+        )
+        balance = StockService.balance_for(product)
+        stock_kg = Decimal(balance.balance_kg or 0)
+        facts = {
+            "id": product.id,
+            "nombre": product.name,
+            "unidad": product.unit,
+            "moneda": "ARS",
+            "precio_unitario_neto": str(quantize_money(amounts.net_taxable)),
+            "iva_porcentaje": iva_porcentaje,
+            "precio_unitario_con_iva": str(quantize_money(amounts.total)),
+            "stock_kg": str(quantize_quantity(stock_kg)),
+            "stock_disponible": stock_kg > 0,
+        }
+        return facts
+
+    def build(
+        self,
+        *,
+        client_id: int,
+        opportunity_id: int | None = None,
+        product_id: int | None = None,
+        as_of: date | None = None,
+    ) -> dict:
+        """Devuelve el JSON de hechos verificados o lanza ValueError."""
+
+        client = Client.get_or_none(Client.id == client_id)
+        if client is None:
+            raise ValueError(f"Cliente inexistente: {client_id}")
+        if not client.active:
+            raise ValueError("El cliente está inactivo; no se prepara contacto.")
+
+        as_of = as_of or argentina_today()
+        opportunity = None
+        if opportunity_id is not None:
+            opportunity = CommercialOpportunity.get_or_none(
+                CommercialOpportunity.id == opportunity_id
+            )
+            if opportunity is None:
+                raise ValueError(f"Oportunidad inexistente: {opportunity_id}")
+            if opportunity.client_id != client_id:
+                raise ValueError("La oportunidad no pertenece al cliente indicado.")
+            if product_id is None:
+                product_id = opportunity.product_id
+
+        ordered_ids: list[int] = []
+        for candidate in (product_id, *self._recent_product_ids(client.id, as_of=as_of)):
+            if candidate and candidate not in ordered_ids:
+                ordered_ids.append(candidate)
+            if len(ordered_ids) >= self.settings.max_context_products:
+                break
+
+        products: list[dict] = []
+        for pid in ordered_ids:
+            product = Product.get_or_none(Product.id == pid)
+            if product is None:
+                continue
+            products.append(self._product_facts(product, client))
+
+        salesperson = client.salesperson if client.salesperson_id else None
+        facts = {
+            "fecha_corte": as_of.isoformat(),
+            "cliente": {
+                "nombre": client.name,
+                "vendedor": salesperson.name if salesperson is not None else None,
+            },
+            "productos": products,
+            "oportunidad": (
+                serialize_opportunity_facts(opportunity)
+                if opportunity is not None
+                else None
+            ),
+            "nota": (
+                "Datos verificados de FEMAG al corte. El precio unitario neto "
+                "corresponde a la lista vigente del cliente con el descuento "
+                "registrado aplicado; el IVA se informa por separado."
+            ),
+        }
+        return facts

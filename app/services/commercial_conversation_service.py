@@ -1,0 +1,870 @@
+"""Conversaciones comerciales del agente (#1125, etapa 2, tramo B1).
+
+Caso de uso sin red saliente: arma el primer contacto a partir de una
+oportunidad y responde textos entrantes con contexto verificado y contrato
+estricto. Los mensajes salientes quedan como ``borrador``: el envío real por
+WhatsApp y el polling entran en el tramo B2.
+
+- ``simulate=True`` (por defecto en la CLI) no escribe nada en la base.
+- Guardar es idempotente: no duplica conversaciones, mensajes ni señales.
+- Un opt-out del cliente se detecta sin llamar a la IA y frena la conversación.
+- Si la IA no cumple el contrato, o la conversación ya está bloqueada por un
+  humano o por una derivación, no se responde automáticamente.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import unicodedata
+from datetime import datetime
+
+from app.models.commercial_agent import (
+    CommercialConversation,
+    CommercialMessage,
+    CommercialOpportunity,
+    CommercialSignal,
+)
+from app.models.masters import Client
+from app.services import ai_usage_service
+from app.services.ai_provider import AIProviderError, AIRequest, complete_logged
+from app.services.audit_service import AuditService
+from app.services.commercial_agent_context import (
+    CommercialAgentSettings,
+    CommercialContextService,
+    argentina_today,
+    build_ai_provider,
+)
+from app.services.commercial_agent_contract import (
+    PROMPT_VERSION,
+    AgentReply,
+    build_agent_messages,
+    parse_agent_reply,
+)
+
+logger = logging.getLogger("femag.commercial_agent")
+
+AUDIT_MODULE = "Agente comercial"
+DEFAULT_ACTOR = "agente_comercial"
+AI_FEATURE = "comercial_whatsapp"
+AI_WORKSTATION = "agente-comercial"
+MAX_INBOUND_CHARS = 4000
+
+_OPT_OUT_PATTERNS = (
+    re.compile(
+        r"\bno (me )?(escribas|escriba|escriban|mandes|mande|manden|"
+        r"envies|envie|envien)\b"
+    ),
+    re.compile(
+        r"\b(no quiero|no deseo) (recibir )?(mas )?"
+        r"(mensajes|whatsapp|comunicaciones)\b"
+    ),
+    re.compile(
+        r"\b(dej[ae]n? de escribirme|deja de mandarme|dejen de mandarme|"
+        r"no me molesten|no me contacten|no contactar|no molestar)\b"
+    ),
+    re.compile(
+        r"\b(dar(me|le|les)? de baja|darme de baja|deme de baja|denme de baja|"
+        r"quiero (la |el )?baja|baja del servicio|baja de (los )?mensajes)\b"
+    ),
+)
+_OPT_OUT_WORDS = frozenset({"stop", "baja", "salir", "unsubscribe"})
+
+
+def _normalize(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value or "")
+    without_accents = "".join(
+        char for char in decomposed if not unicodedata.combining(char)
+    )
+    return " ".join(without_accents.casefold().split())
+
+
+def detect_opt_out(text: str) -> bool:
+    """Detecta un pedido de no recibir más mensajes, sin ambigüedad."""
+
+    normalized = _normalize(text)
+    if not normalized:
+        return False
+    if normalized.strip(" .!¡?¿") in _OPT_OUT_WORDS:
+        return True
+    return any(pattern.search(normalized) for pattern in _OPT_OUT_PATTERNS)
+
+
+def _iso(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _serialize_signal(signal: CommercialSignal) -> dict:
+    return {
+        "id": signal.id,
+        "tipo": signal.kind,
+        "producto_id": signal.product_id,
+        "producto": signal.product_name,
+        "detalle": signal.detail,
+        "origen": signal.source,
+    }
+
+
+def _serialize_ai_signal(signal) -> dict:
+    return {
+        "tipo": signal.kind,
+        "producto_id": signal.product_id,
+        "producto": signal.product_name,
+        "detalle": signal.detail,
+        "producto_en_contexto": signal.producto_en_contexto,
+    }
+
+
+class CommercialConversationService:
+    """Caso de uso de conversaciones (etapa 2, sin envío)."""
+
+    def __init__(
+        self,
+        settings: CommercialAgentSettings | None = None,
+        context_service: CommercialContextService | None = None,
+    ):
+        self.settings = settings or CommercialAgentSettings.from_env()
+        self.context = context_service or CommercialContextService(self.settings)
+
+    # -- identidad -----------------------------------------------------
+
+    def conversation_key(self, client_id: int) -> str:
+        return (
+            f"{self.settings.company_key}:"
+            f"{self.settings.conversation_instance}:{client_id}"
+        )
+
+    # -- IA -------------------------------------------------------------
+
+    def _complete(self, provider, *, messages: list[dict], client_text: str,
+                  facts: dict, history_texts=()) -> dict:
+        """Llama a la IA, valida el contrato y devuelve un resultado común."""
+
+        if getattr(provider, "enabled", True) is False:
+            return {
+                "estado": "proveedor_no_disponible",
+                "problemas": ["proveedor_deshabilitado"],
+            }
+
+        request = AIRequest(messages=messages, json_marker='"schema_version"')
+        recorded: list = []
+
+        def _on_record(record) -> None:
+            recorded.append(record)
+
+        try:
+            response = complete_logged(
+                provider,
+                request,
+                timeout=self.settings.ai_timeout_seconds,
+                feature=AI_FEATURE,
+                on_record=_on_record,
+            )
+        except AIProviderError as exc:
+            self._record_usage(recorded)
+            logger.info("commercial_agent_ai_error codigo=%s", exc.code)
+            return {"estado": "proveedor_no_disponible", "problemas": [exc.code]}
+        except Exception as exc:  # noqa: BLE001 - nunca tapa el flujo
+            self._record_usage(recorded)
+            logger.warning(
+                "commercial_agent_ai_error tipo=%s", type(exc).__name__
+            )
+            return {"estado": "proveedor_no_disponible", "problemas": ["error"]}
+
+        self._record_usage(recorded)
+        reply = parse_agent_reply(
+            response.text,
+            facts=facts,
+            allowed_products=facts.get("productos", []),
+            client_text=client_text,
+            history_texts=history_texts,
+        )
+        return {
+            "estado": reply.status,
+            "reply": reply,
+            "proveedor": getattr(provider, "name", ""),
+            "modelo": getattr(provider, "model", ""),
+        }
+
+    @staticmethod
+    def _record_usage(records: list) -> None:
+        for record in records:
+            try:
+                ai_usage_service.record_usage(
+                    record,
+                    user_id=None,
+                    workstation=AI_WORKSTATION,
+                    prompt_version=PROMPT_VERSION,
+                    result=record.result,
+                )
+            except Exception as exc:  # noqa: BLE001 - nunca rompe el flujo
+                logger.warning(
+                    "commercial_agent_usage_error tipo=%s", type(exc).__name__
+                )
+
+    # -- persistencia ---------------------------------------------------
+
+    def _next_seq(self, conversation: CommercialConversation) -> int:
+        query = (
+            CommercialMessage.select(CommercialMessage.seq)
+            .where(CommercialMessage.conversation == conversation)
+            .order_by(CommercialMessage.seq.desc())
+            .first()
+        )
+        return (query.seq if query is not None else 0) + 1
+
+    def _recent_history(self, conversation: CommercialConversation) -> list[dict]:
+        limit = self.settings.max_history_messages
+        if limit <= 0:
+            return []
+        rows = list(
+            CommercialMessage.select()
+            .where(CommercialMessage.conversation == conversation)
+            .order_by(CommercialMessage.seq.desc())
+            .limit(limit)
+        )
+        rows.reverse()
+        return [
+            {
+                "rol": row.role,
+                "direccion": row.direction,
+                "texto": row.body,
+            }
+            for row in rows
+        ]
+
+    def _persist_signals(
+        self,
+        *,
+        conversation: CommercialConversation,
+        client_id: int,
+        opportunity_id: int | None,
+        reply: AgentReply,
+        message: CommercialMessage | None,
+    ) -> list[CommercialSignal]:
+        saved: list[CommercialSignal] = []
+        for signal in reply.signals:
+            row = CommercialSignal.create(
+                conversation=conversation,
+                client_id=client_id,
+                opportunity_id=opportunity_id,
+                kind=signal.kind,
+                product_id=signal.product_id,
+                product_name=signal.product_name,
+                detail={"detalle": signal.detail},
+                source=CommercialSignal.SOURCE_AGENT,
+                message=message,
+            )
+            saved.append(row)
+        return saved
+
+    def _persist_escalation(
+        self,
+        *,
+        conversation: CommercialConversation,
+        client_id: int,
+        opportunity_id: int | None,
+        reason: str | None,
+        detail: str | None,
+        issues: tuple[str, ...],
+        message: CommercialMessage | None,
+    ) -> CommercialSignal:
+        return CommercialSignal.create(
+            conversation=conversation,
+            client_id=client_id,
+            opportunity_id=opportunity_id,
+            kind=CommercialSignal.KIND_ESCALATION,
+            detail={
+                "motivo": reason,
+                "detalle": detail,
+                "problemas": list(issues),
+            },
+            source=CommercialSignal.SOURCE_AGENT,
+            message=message,
+        )
+
+    @staticmethod
+    def _audit(action: str, record_ref: str, *, new_value=None, observation=None) -> None:
+        try:
+            AuditService().record(
+                user=DEFAULT_ACTOR,
+                module=AUDIT_MODULE,
+                action=action,
+                record_ref=record_ref,
+                new_value=new_value,
+                observation=observation,
+            )
+        except Exception as exc:  # noqa: BLE001 - auditar no rompe el caso de uso
+            logger.warning("commercial_agent_audit_error tipo=%s", type(exc).__name__)
+
+    # -- primer contacto ------------------------------------------------
+
+    def draft_first_contact(
+        self,
+        *,
+        opportunity_id: int,
+        save: bool = False,
+        provider=None,
+        as_of=None,
+    ) -> dict:
+        """Redacta el primer mensaje de una oportunidad (sin enviarlo)."""
+
+        opportunity = CommercialOpportunity.get_or_none(
+            CommercialOpportunity.id == opportunity_id
+        )
+        if opportunity is None:
+            raise ValueError(f"Oportunidad inexistente: {opportunity_id}")
+        client = Client.get_or_none(Client.id == opportunity.client_id)
+        if client is None:
+            raise ValueError("La oportunidad apunta a un cliente inexistente.")
+        if not client.active:
+            return {"estado": "omitida", "motivo": "cliente_inactivo"}
+
+        key = self.conversation_key(client.id)
+        existing = CommercialConversation.select().where(
+            CommercialConversation.conversation_key == key
+        ).first()
+        if existing is not None:
+            if existing.status in CommercialConversation.BLOCKED_STATUSES:
+                return {
+                    "estado": "omitida",
+                    "motivo": f"conversacion_{existing.status}",
+                    "conversacion_id": existing.id,
+                }
+            if existing.status == CommercialConversation.STATUS_DRAFT:
+                draft = (
+                    CommercialMessage.select()
+                    .where(
+                        (CommercialMessage.conversation == existing)
+                        & (CommercialMessage.direction == CommercialMessage.DIRECTION_OUTBOUND)
+                    )
+                    .order_by(CommercialMessage.seq.asc())
+                    .first()
+                )
+                if draft is not None:
+                    if not save:
+                        return {
+                            "estado": "omitida",
+                            "motivo": "borrador_existente",
+                            "conversacion_id": existing.id,
+                            "mensaje_id": draft.id,
+                        }
+                    return self._draft_payload(
+                        existing, draft, "guardado", modo="guardado"
+                    )
+            # Una conversación ya abierta no recibe otro primer contacto.
+
+
+        as_of = as_of or argentina_today()
+        facts = self.context.build(
+            client_id=client.id,
+            opportunity_id=opportunity.id,
+            as_of=as_of,
+        )
+        history: list[dict] = []
+        if existing is not None:
+            history = self._recent_history(existing)
+        messages = build_agent_messages(
+            objective="primer_contacto",
+            facts=facts,
+            history=history,
+            client_message=None,
+            prompt_version=PROMPT_VERSION,
+        )
+        ai = self._complete(
+            provider or build_ai_provider(self.settings),
+            messages=messages,
+            client_text="",
+            facts=facts,
+            history_texts=[item["texto"] for item in history],
+        )
+        if ai["estado"] == "proveedor_no_disponible":
+            return {
+                "estado": "proveedor_no_disponible",
+                "problemas": ai["problemas"],
+                "cliente_id": client.id,
+                "oportunidad_id": opportunity.id,
+            }
+        reply: AgentReply = ai["reply"]
+        payload = self._reply_payload(
+            reply,
+            estado=ai["estado"],
+            provider=ai,
+            objetivo="primer_contacto",
+            cliente=client,
+            oportunidad=opportunity,
+            modo="guardado" if save else "simulacion",
+        )
+        if not save:
+            return payload
+
+        if reply.status == "ok":
+            with _atomic():
+                conversation = self._create_conversation(
+                    client=client, opportunity=opportunity, status=CommercialConversation.STATUS_DRAFT
+                )
+                message = CommercialMessage.create(
+                    conversation=conversation,
+                    direction=CommercialMessage.DIRECTION_OUTBOUND,
+                    role=CommercialMessage.ROLE_ASSISTANT,
+                    body=reply.message,
+                    seq=1,
+                    status=CommercialMessage.STATUS_DRAFT,
+                    dedupe_key=f"out:{conversation.conversation_key}:1",
+                    payload={
+                        "objetivo": "primer_contacto",
+                        "accion": reply.action,
+                        "hechos_usados": list(reply.facts_used),
+                        "problemas": list(reply.issues),
+                        "proveedor": ai.get("proveedor"),
+                        "modelo": ai.get("modelo"),
+                    },
+                )
+                signals = self._persist_signals(
+                    conversation=conversation,
+                    client_id=client.id,
+                    opportunity_id=opportunity.id,
+                    reply=reply,
+                    message=message,
+                )
+                self._audit(
+                    "borrador primer contacto",
+                    conversation.conversation_key,
+                    new_value={"mensaje_id": message.id, "oportunidad_id": opportunity.id},
+                )
+            payload["conversacion_id"] = conversation.id
+            payload["mensaje_id"] = message.id
+            payload["senales_guardadas"] = [_serialize_signal(s) for s in signals]
+            return payload
+
+        # Escalamiento o respuesta inválida: no se manda nada al cliente.
+        with _atomic():
+            conversation = self._create_conversation(
+                client=client,
+                opportunity=opportunity,
+                status=CommercialConversation.STATUS_ESCALATED,
+                escalation_reason=reply.escalation_reason,
+            )
+            escalation = self._persist_escalation(
+                conversation=conversation,
+                client_id=client.id,
+                opportunity_id=opportunity.id,
+                reason=reply.escalation_reason,
+                detail=reply.escalation_detail,
+                issues=reply.issues,
+                message=None,
+            )
+            self._audit(
+                "escalar primer contacto",
+                conversation.conversation_key,
+                new_value={
+                    "motivo": reply.escalation_reason,
+                    "problemas": list(reply.issues),
+                },
+            )
+        payload["conversacion_id"] = conversation.id
+        payload["escalamiento_id"] = escalation.id
+        payload["senales_guardadas"] = []
+        return payload
+
+    def _create_conversation(
+        self,
+        *,
+        client: Client,
+        opportunity: CommercialOpportunity | None,
+        status: str,
+        escalation_reason: str | None = None,
+    ) -> CommercialConversation:
+        return CommercialConversation.create(
+            conversation_key=self.conversation_key(client.id),
+            company_key=self.settings.company_key,
+            instance_id=self.settings.instance_id,
+            client_id=client.id,
+            client_name=client.name,
+            client_phone=client.whatsapp_phone,
+            opportunity_id=opportunity.id if opportunity is not None else None,
+            product_id=opportunity.product_id if opportunity is not None else None,
+            status=status,
+            responsible=(
+                opportunity.salesperson_name
+                if opportunity is not None and opportunity.salesperson_name
+                else (
+                    client.salesperson.name
+                    if client.salesperson_id and client.salesperson is not None
+                    else None
+                )
+            ),
+            escalation_reason=escalation_reason,
+        )
+
+    def _reply_payload(
+        self,
+        reply: AgentReply,
+        *,
+        estado: str,
+        provider: dict,
+        objetivo: str,
+        cliente: Client | None,
+        oportunidad: CommercialOpportunity | None,
+        modo: str,
+        conversation: CommercialConversation | None = None,
+    ) -> dict:
+        return {
+            "modo": modo,
+            "objetivo": objetivo,
+            "estado": estado,
+            "accion": reply.action,
+            "mensaje": reply.message,
+            "motivo_escalamiento": reply.escalation_reason,
+            "detalle_escalamiento": reply.escalation_detail,
+            "senales": [_serialize_ai_signal(s) for s in reply.signals],
+            "hechos_usados": list(reply.facts_used),
+            "problemas": list(reply.issues),
+            "proveedor": provider.get("proveedor"),
+            "modelo": provider.get("modelo"),
+            "cliente_id": cliente.id if cliente is not None else None,
+            "cliente_nombre": cliente.name if cliente is not None else None,
+            "oportunidad_id": oportunidad.id if oportunidad is not None else None,
+            "conversacion_id": conversation.id if conversation is not None else None,
+        }
+
+    def _draft_payload(self, conversation, message, estado: str, *, modo: str) -> dict:
+        payload = message.payload or {}
+        return {
+            "modo": modo,
+            "objetivo": payload.get("objetivo", "primer_contacto"),
+            "estado": "omitida",
+            "motivo": "borrador_existente",
+            "accion": payload.get("accion", "responder"),
+            "mensaje": message.body,
+            "motivo_escalamiento": conversation.escalation_reason,
+            "detalle_escalamiento": None,
+            "senales": [],
+            "hechos_usados": payload.get("hechos_usados", []),
+            "problemas": payload.get("problemas", []),
+            "proveedor": payload.get("proveedor"),
+            "modelo": payload.get("modelo"),
+            "cliente_id": conversation.client_id,
+            "cliente_nombre": conversation.client_name,
+            "oportunidad_id": conversation.opportunity_id,
+            "conversacion_id": conversation.id,
+            "mensaje_id": message.id,
+        }
+
+    # -- respuesta a un entrante ----------------------------------------
+
+    def reply_to_inbound(
+        self,
+        *,
+        text: str,
+        client_id: int | None = None,
+        conversation_id: int | None = None,
+        opportunity_id: int | None = None,
+        save: bool = False,
+        provider=None,
+        gateway_message_id: str | None = None,
+        now: datetime | None = None,
+    ) -> dict:
+        """Procesa un mensaje entrante del cliente y redacta la respuesta."""
+
+        if not isinstance(text, str) or not text.strip():
+            return {"estado": "omitida", "motivo": "mensaje_vacio"}
+        text = text.strip()
+        if len(text) > MAX_INBOUND_CHARS:
+            return {"estado": "omitida", "motivo": "mensaje_largo"}
+
+        conversation = None
+        if conversation_id is not None:
+            conversation = CommercialConversation.get_or_none(
+                CommercialConversation.id == conversation_id
+            )
+            if conversation is None:
+                raise ValueError(f"Conversación inexistente: {conversation_id}")
+            if client_id is not None and conversation.client_id != client_id:
+                raise ValueError("La conversación no pertenece al cliente indicado.")
+            client_id = conversation.client_id
+        if client_id is None:
+            raise ValueError("Falta client_id o conversation_id.")
+
+        client = Client.get_or_none(Client.id == client_id)
+        if client is None:
+            raise ValueError(f"Cliente inexistente: {client_id}")
+        if not client.active:
+            return {"estado": "omitida", "motivo": "cliente_inactivo"}
+
+        if conversation is None:
+            conversation = (
+                CommercialConversation.select()
+                .where(CommercialConversation.client_id == client.id)
+                .order_by(CommercialConversation.id.desc())
+                .first()
+            )
+
+        if conversation is not None and conversation.status in CommercialConversation.BLOCKED_STATUSES:
+            return {
+                "estado": "omitida",
+                "motivo": f"conversacion_{conversation.status}",
+                "conversacion_id": conversation.id,
+            }
+        if conversation is not None and conversation.status == CommercialConversation.STATUS_DRAFT:
+            if save:
+                return {
+                    "estado": "omitida",
+                    "motivo": "conversacion_borrador",
+                    "conversacion_id": conversation.id,
+                }
+
+        if save and conversation is None:
+            return {"estado": "omitida", "motivo": "sin_conversacion"}
+
+        if conversation is not None and gateway_message_id:
+            dedupe = f"gw:{gateway_message_id}"
+            if (
+                CommercialMessage.select()
+                .where(CommercialMessage.dedupe_key == dedupe)
+                .first()
+                is not None
+            ):
+                return {
+                    "estado": "duplicado",
+                    "motivo": "mensaje_ya_procesado",
+                    "conversacion_id": conversation.id,
+                }
+
+        # Opt-out: no se consulta a la IA ni se responde.
+        if detect_opt_out(text):
+            result = {
+                "modo": "guardado" if save else "simulacion",
+                "objetivo": "respuesta",
+                "estado": "opt_out",
+                "accion": None,
+                "mensaje": "",
+                "motivo_escalamiento": None,
+                "detalle_escalamiento": None,
+                "senales": [],
+                "hechos_usados": [],
+                "problemas": [],
+                "proveedor": None,
+                "modelo": None,
+                "cliente_id": client.id,
+                "cliente_nombre": client.name,
+                "oportunidad_id": conversation.opportunity_id if conversation else opportunity_id,
+                "conversacion_id": conversation.id if conversation else None,
+            }
+            if save and conversation is not None:
+                with _atomic():
+                    inbound = self._persist_inbound(
+                        conversation, text, gateway_message_id=gateway_message_id,
+                        now=now, seq=self._next_seq(conversation),
+                    )
+                    conversation.status = CommercialConversation.STATUS_OPT_OUT
+                    conversation.closed_reason = "opt_out"
+                    conversation.last_inbound_at = inbound.created_at
+                    conversation.save()
+                    signal = CommercialSignal.create(
+                        conversation=conversation,
+                        client_id=client.id,
+                        opportunity_id=conversation.opportunity_id,
+                        kind=CommercialSignal.KIND_OPT_OUT,
+                        detail={"detalle": "El cliente pidió no recibir más mensajes."},
+                        source=CommercialSignal.SOURCE_SYSTEM,
+                        message=inbound,
+                    )
+                    self._audit(
+                        "opt-out",
+                        conversation.conversation_key,
+                        new_value={"mensaje_id": inbound.id},
+                    )
+                result["mensaje_id"] = inbound.id
+                result["senal_id"] = signal.id
+            return result
+
+        if conversation is not None and conversation.status == CommercialConversation.STATUS_DRAFT and not save:
+            pass
+
+        effective_opportunity_id = (
+            conversation.opportunity_id if conversation is not None else opportunity_id
+        )
+        try:
+            facts = self.context.build(
+                client_id=client.id,
+                opportunity_id=effective_opportunity_id,
+                product_id=(
+                    conversation.product_id if conversation is not None else None
+                ),
+            )
+        except ValueError:
+            facts = self.context.build(client_id=client.id)
+
+        history = self._recent_history(conversation) if conversation is not None else []
+        messages = build_agent_messages(
+            objective="respuesta",
+            facts=facts,
+            history=history,
+            client_message=text,
+            prompt_version=PROMPT_VERSION,
+        )
+
+        inbound_message = None
+        if save and conversation is not None:
+            with _atomic():
+                inbound_message = self._persist_inbound(
+                    conversation,
+                    text,
+                    gateway_message_id=gateway_message_id,
+                    now=now,
+                    seq=self._next_seq(conversation),
+                )
+
+        ai = self._complete(
+            provider or build_ai_provider(self.settings),
+            messages=messages,
+            client_text=text,
+            facts=facts,
+            history_texts=[item["texto"] for item in history],
+        )
+        result = {
+            "modo": "guardado" if save else "simulacion",
+            "objetivo": "respuesta",
+            "cliente_id": client.id,
+            "cliente_nombre": client.name,
+            "oportunidad_id": effective_opportunity_id,
+            "conversacion_id": conversation.id if conversation else None,
+        }
+        if ai["estado"] == "proveedor_no_disponible":
+            result.update(
+                {
+                    "estado": "proveedor_no_disponible",
+                    "problemas": ai["problemas"],
+                    "accion": None,
+                    "mensaje": "",
+                }
+            )
+            return result
+
+        reply: AgentReply = ai["reply"]
+        result.update(
+            {
+                "estado": ai["estado"],
+                "accion": reply.action,
+                "mensaje": reply.message,
+                "motivo_escalamiento": reply.escalation_reason,
+                "detalle_escalamiento": reply.escalation_detail,
+                "senales": [_serialize_ai_signal(s) for s in reply.signals],
+                "hechos_usados": list(reply.facts_used),
+                "problemas": list(reply.issues),
+                "proveedor": ai.get("proveedor"),
+                "modelo": ai.get("modelo"),
+            }
+        )
+        if not save or conversation is None:
+            return result
+
+        with _atomic():
+            if inbound_message is not None:
+                conversation.last_inbound_at = inbound_message.created_at
+            if reply.status == "ok":
+                seq = self._next_seq(conversation)
+                outbound = CommercialMessage.create(
+                    conversation=conversation,
+                    direction=CommercialMessage.DIRECTION_OUTBOUND,
+                    role=CommercialMessage.ROLE_ASSISTANT,
+                    body=reply.message,
+                    seq=seq,
+                    status=CommercialMessage.STATUS_DRAFT,
+                    dedupe_key=f"out:{conversation.conversation_key}:{seq}",
+                    payload={
+                        "objetivo": "respuesta",
+                        "accion": reply.action,
+                        "hechos_usados": list(reply.facts_used),
+                        "problemas": list(reply.issues),
+                        "proveedor": ai.get("proveedor"),
+                        "modelo": ai.get("modelo"),
+                    },
+                )
+                signals = self._persist_signals(
+                    conversation=conversation,
+                    client_id=client.id,
+                    opportunity_id=conversation.opportunity_id,
+                    reply=reply,
+                    message=inbound_message,
+                )
+                conversation.save()
+                result["mensaje_id"] = inbound_message.id if inbound_message else None
+                result["respuesta_id"] = outbound.id
+                result["senales_guardadas"] = [_serialize_signal(s) for s in signals]
+            else:
+                conversation.status = CommercialConversation.STATUS_ESCALATED
+                conversation.escalation_reason = reply.escalation_reason
+                conversation.save()
+                escalation = self._persist_escalation(
+                    conversation=conversation,
+                    client_id=client.id,
+                    opportunity_id=conversation.opportunity_id,
+                    reason=reply.escalation_reason,
+                    detail=reply.escalation_detail,
+                    issues=reply.issues,
+                    message=inbound_message,
+                )
+                self._audit(
+                    "escalar conversación",
+                    conversation.conversation_key,
+                    new_value={
+                        "motivo": reply.escalation_reason,
+                        "problemas": list(reply.issues),
+                    },
+                )
+                result["mensaje_id"] = inbound_message.id if inbound_message else None
+                result["escalamiento_id"] = escalation.id
+                result["senales_guardadas"] = []
+        return result
+
+    def _persist_inbound(
+        self,
+        conversation: CommercialConversation,
+        text: str,
+        *,
+        gateway_message_id: str | None,
+        now: datetime | None,
+        seq: int,
+    ) -> CommercialMessage:
+        dedupe = (
+            f"gw:{gateway_message_id}"
+            if gateway_message_id
+            else f"manual:{conversation.conversation_key}:{seq}"
+        )
+        extra = {"created_at": now} if now is not None else {}
+        return CommercialMessage.create(
+            conversation=conversation,
+            direction=CommercialMessage.DIRECTION_INBOUND,
+            role=CommercialMessage.ROLE_CLIENT,
+            body=text,
+            seq=seq,
+            status=CommercialMessage.STATUS_RECEIVED,
+            dedupe_key=dedupe,
+            gateway_message_id=gateway_message_id,
+            payload={},
+            **extra,
+        )
+
+
+class _atomic:
+    """Transacción sobre la base activa (compatible con tests SQLite)."""
+
+    def __enter__(self):
+        from app.config.database import database_proxy
+
+        self._database = database_proxy.obj
+        self._ctx = self._database.atomic() if self._database is not None else None
+        if self._ctx is not None:
+            self._ctx.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._ctx is not None:
+            return self._ctx.__exit__(exc_type, exc, tb)
+        return False
