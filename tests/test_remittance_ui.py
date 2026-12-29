@@ -130,6 +130,7 @@ def test_issue_action_offers_f150_after_emit(db, tmp_path, monkeypatch):
     )
     page.table.selectRow(0)
     monkeypatch.setattr(QMessageBox, "information", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(page, "_confirm_emit_remittance", lambda _remittance: True)
     generated = []
     monkeypatch.setattr(page, "_generate_f150_after_emit", generated.append)
 

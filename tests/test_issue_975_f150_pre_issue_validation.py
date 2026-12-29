@@ -201,6 +201,7 @@ def test_ui_emits_with_missing_f150_data_and_shows_no_f150_dialog(db, tmp_path, 
         current_user="admin", output_dir=tmp_path, f150_output_dir=tmp_path
     )
     monkeypatch.setattr(page, "_selected", lambda: Remittance.get_by_id(draft.id))
+    monkeypatch.setattr(page, "_confirm_emit_remittance", lambda _remittance: True)
     warnings = []
     infos = []
     monkeypatch.setattr(

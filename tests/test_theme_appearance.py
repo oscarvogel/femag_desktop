@@ -15,7 +15,11 @@ import pytest
 #: SHA256 del QSS claro con la ruta del asset neutralizada. Si cambia, alguien
 #: toco un color de `glass_v2.py` a proposito y hay que actualizarlo a mano.
 #:
-#: Ultimo cambio: #1016 agrego el padding derecho de los controles que dibujan
+#: Ultimo cambio: menu lateral por tareas (diseño aprobado el 23/12/2026): `QListWidget#sidebar` quedo
+#: sin padding (los margenes y la sangria los pone el delegado) y se agrego la
+#: barra vertical fina del sidebar (QScrollBar vertical de 4 px y horizontal
+#: oculta), en ambos temas. No cambio ningun color del claro.
+#: Antes: #1016 agrego el padding derecho de los controles que dibujan
 #: sus propias flechas (spinbox, combo, date) en dialogos y en el stack
 #: principal: sin aire a la derecha el texto queda pegado al boton de flechas.
 #: El diff de `glass_v2.py` en ese PR fue de 23 lineas agregadas y 0 borradas:
@@ -23,7 +27,7 @@ import pytest
 #: la flecha se vea.
 #: Antes: #965 (reglas `QLabel[uiRole="kpi"]` y `QLabel[uiRole="notice"]`).
 LIGHT_STYLESHEET_SHA256 = (
-    "d86b7f9ee147650bed31d5e76111958b356a1cd518d990c34785ed5961cbe3e0"
+    "7d7f003b74e53a8df7c811ef13ba052f456414bdc9942508247650e56785f134"
 )
 
 _URL_RE = re.compile(r'url\("[^"]*"\)')

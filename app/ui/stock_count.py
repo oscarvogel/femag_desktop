@@ -14,6 +14,7 @@ from app.models.stock_count import StockCount
 from app.services.stock_count_service import StockCountError, StockCountService
 from app.services.stock_service import StockService
 from app.ui.form_feedback import FormFeedback
+from app.ui.grid_row_height import fit_row_heights
 
 HEADERS = ("Producto", "Stock del libro (kg)", "Bolsas contadas", "Equivale a (kg)", "Diferencia (kg)")
 
@@ -241,6 +242,7 @@ class StockCountPage(QWidget):
             )
             celda.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.table.setItem(indice, 4, celda)
+        fit_row_heights(self.table)
 
         if sin_peso:
             aviso = (

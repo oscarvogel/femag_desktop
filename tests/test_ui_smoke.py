@@ -14,9 +14,13 @@ def test_menu_filters_items_by_permission(db):
 
     assert "Sistema" not in [section.title for section in menu if section.items]
     assert any(item.title == "Clientes" for section in menu for item in section.items)
-    assert "Configuración" not in [
-        item.title for section in build_sidebar_tree_spec(viewer).sections for item in section.items
-    ]
+    principal = build_sidebar_tree_spec(viewer).sections[0]
+    assert "Inicio" in [item.title for item in principal.items]
+    assert "Clientes" in [item.title for item in principal.items]
+    configuracion = next(item for item in principal.items if item.title == "Configuración")
+    config_titles = {child.title for child in configuracion.children}
+    assert "Parámetros" not in config_titles
+    assert "Usuarios" not in config_titles
 
 
 def test_dashboard_counts_and_future_placeholder(db):
@@ -97,34 +101,59 @@ def test_sidebar_spec_groups_operations_and_masters(db):
     user = AuthService().create_user("admin_transport_menu", "clave", "Administrador")
 
     principal = build_sidebar_tree_spec(user).sections[0]
-    operations = next(item for item in principal.items if item.title == "Operaciones")
-    masters = next(item for item in principal.items if item.title == "Maestros")
-
-    assert [child.title for child in operations.children] == ["Órdenes de carga", "Remitos", "F150"]
-    assert [child.route_key for child in operations.children] == ["load_orders", "remittances", "f150"]
-    assert [child.title for child in masters.children] == [
+    titles = [item.title for item in principal.items]
+    assert titles[:6] == [
+        "Inicio",
+        "Órdenes de carga",
+        "Remitos",
+        "F150",
         "Clientes",
-        "Vendedores",
+        "Cuenta corriente",
+    ]
+    assert [item.route_key for item in principal.items[:6]] == [
+        "dashboard",
+        "load_orders",
+        "remittances",
+        "f150",
+        "clients",
+        "customer_ledger",
+    ]
+
+    maestros = next(item for item in principal.items if item.title == "Maestros")
+    assert [child.title for child in maestros.children] == [
         "Productos",
         "Precios por lista",
         "Envío de lista de precios",
         "Tipos de IVA",
+        "Vendedores",
         "Transportistas",
         "Choferes",
         "Camiones",
-        "Productores",
     ]
-    assert [child.route_key for child in masters.children] == [
-        "clients",
-        "salespeople",
+    assert [child.route_key for child in maestros.children] == [
         "products",
         "product_price_bulk",
         "price_list_send",
         "vat_types",
+        "salespeople",
         "carriers",
         "drivers",
         "trucks",
-        "suppliers",
+    ]
+    configuracion = next(item for item in principal.items if item.title == "Configuración")
+    assert [child.title for child in configuracion.children] == [
+        "Parámetros",
+        "Usuarios",
+        "Perfiles y permisos",
+        "Auditoría",
+        "Importación DBF",
+    ]
+    assert [child.route_key for child in configuracion.children] == [
+        "parameters",
+        "user_management",
+        "user_management",
+        "audit_query",
+        "legacy_dbf_import",
     ]
 
 
@@ -141,12 +170,12 @@ def test_sidebar_accordion_keeps_only_one_group_expanded(db):
     user = User.create(username="admin_sidebar_accordion", password_hash="x", profile=profile)
     window = FemagDesktopWindow(user=user, demo_mode=True)
 
-    window._toggle_sidebar_group("Operaciones")
-    assert window._expanded_sidebar_groups == {"Operaciones"}
-    window._toggle_sidebar_group("Maestros")
+    window._toggle_sidebar_group("Informes")
+    assert window._expanded_sidebar_groups == {"Informes"}
+    window._toggle_sidebar_group("Configuración")
     app.processEvents()
 
-    assert window._expanded_sidebar_groups == {"Maestros"}
+    assert window._expanded_sidebar_groups == {"Configuración"}
 
 
 def test_sidebar_spec_exposes_vat_types_crud(db):
@@ -158,8 +187,8 @@ def test_sidebar_spec_exposes_vat_types_crud(db):
     user = AuthService().create_user("admin_vat_types_menu", "clave", "Administrador")
 
     principal = build_sidebar_tree_spec(user).sections[0]
-    masters = next(item for item in principal.items if item.title == "Maestros")
-    vat_types = next(item for item in masters.children if item.title == "Tipos de IVA")
+    maestros = next(item for item in principal.items if item.title == "Maestros")
+    vat_types = next(item for item in maestros.children if item.title == "Tipos de IVA")
 
     assert vat_types.placeholder is False
     assert vat_types.route_key == "vat_types"
@@ -174,8 +203,8 @@ def test_sidebar_spec_exposes_legacy_dbf_import_page(db):
     user = AuthService().create_user("admin_import_menu", "clave", "Administrador")
 
     principal = build_sidebar_tree_spec(user).sections[0]
-    system = next(item for item in principal.items if item.title == "Sistema")
-    import_item = next(item for item in system.children if item.title == "Importación DBF")
+    configuracion = next(item for item in principal.items if item.title == "Configuración")
+    import_item = next(child for child in configuracion.children if child.title == "Importación DBF")
 
     assert import_item.placeholder is False
     assert import_item.route_key == "legacy_dbf_import"
@@ -190,13 +219,13 @@ def test_admin_sidebar_exposes_unified_parameters(db):
     user = AuthService().create_user("admin_parameters_menu", "clave", "Administrador")
 
     principal = build_sidebar_tree_spec(user).sections[0]
-    system = next(item for item in principal.items if item.title == "Sistema")
-    parameters = next(item for item in system.children if item.title == "Parámetros")
+    configuracion = next(item for item in principal.items if item.title == "Configuración")
+    parameters = next(item for item in configuracion.children if item.title == "Parámetros")
 
     assert parameters.placeholder is False
     assert parameters.route_key == "parameters"
-    titles = {item.title for item in system.children}
-    assert not titles & {"Configuración", "WhatsApp", "Servidor web", "Documentos fiscales"}
+    titles = {item.title for item in configuracion.children}
+    assert not titles & {"WhatsApp", "Servidor web", "Documentos fiscales"}
 
 
 def test_sidebar_places_customer_ledger_after_managerial_block(db):
@@ -212,9 +241,9 @@ def test_sidebar_places_customer_ledger_after_managerial_block(db):
     try:
         principal = build_sidebar_tree_spec(user).sections[0]
         titles = [item.title for item in principal.items]
-        managerial = next(item for item in principal.items if item.title == "Dashboard Gerencial")
+        informes = next(item for item in principal.items if item.title == "Informes")
 
-        assert [child.title for child in managerial.children] == [
+        assert [child.title for child in informes.children[:6]] == [
             "Resumen gerencial",
             "Ventas y despachos",
             "Cuenta corriente y deuda vencida",
@@ -222,7 +251,7 @@ def test_sidebar_places_customer_ledger_after_managerial_block(db):
             "Clientes",
             "Rentabilidad por producto",
         ]
-        assert [child.route_key for child in managerial.children] == [
+        assert [child.route_key for child in informes.children[:6]] == [
             "managerial_dashboard",
             "managerial_sales_dispatch",
             "managerial_account_risk",
@@ -230,31 +259,37 @@ def test_sidebar_places_customer_ledger_after_managerial_block(db):
             "managerial_clients",
             "product_profitability",
         ]
-        informes = next(item for item in principal.items if item.title == "Informes")
-        assert [child.title for child in informes.children] == [
+        assert [child.title for child in informes.children[6:]] == [
             "Informe operativo diario",
             "Órdenes pendientes",
             "Trazabilidad por lote",
             "Devoluciones y reclamos",
-            "Vencimientos de cobranzas",
             "Ventas por producto",
             "Seguimiento de recompra",
+            "Centro de avisos",
         ]
-        assert [child.route_key for child in informes.children] == [
+        assert [child.route_key for child in informes.children[6:]] == [
             "daily_operations",
             "pending_orders_aging",
             "lot_traceability",
             "returns_report",
-            "collection_due_report",
             "operational_product_sales",
             "repurchase_followup",
+            "avisos",
         ]
-        pending = next(item for item in informes.children if item.title == "Órdenes pendientes")
+        pending = next(child for child in informes.children if child.title == "Órdenes pendientes")
         assert pending.placeholder is False
         assert pending.route_key == "pending_orders_aging"
-        assert titles.index("Informes") == titles.index("Operaciones") + 1
-        assert titles.index("Cuenta corriente") == titles.index("Maestros") + 1
-        assert titles.index("Sistema") == titles.index("Cuenta corriente") + 1
+        finanzas = next(item for item in principal.items if item.title == "Finanzas")
+        assert "Vencimientos de cobranzas" in [child.title for child in finanzas.children]
+        assert not any(
+            child.route_key == "collection_due_report" for child in informes.children
+        )
+        assert titles.index("Producción") < titles.index("Finanzas")
+        assert titles.index("Finanzas") < titles.index("Informes")
+        assert titles.index("Informes") < titles.index("Maestros")
+        assert titles.index("Maestros") < titles.index("Configuración")
+        assert titles.index("Cuenta corriente") == 5
     finally:
         set_managerial_dashboard_menu_enabled(False)
 

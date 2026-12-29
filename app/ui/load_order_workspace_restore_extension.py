@@ -326,6 +326,9 @@ def _restored_load_order_page(self):
         if not hasattr(service, "list_orders_page"):
             feedback.show_info("Paginación de órdenes no disponible en la capa funcional.")
             return
+        restore_scroll = page_number is None
+        scroll_value = table.verticalScrollBar().value()
+        horizontal_scroll_value = table.horizontalScrollBar().value()
         if page_number is not None:
             page_state["page"] = max(1, int(page_number))
 
@@ -421,6 +424,10 @@ def _restored_load_order_page(self):
         )
         previous_page_button.setEnabled(page_state["page"] > 1)
         next_page_button.setEnabled(page_state["page"] < page_state["pages"])
+        if restore_scroll:
+            # El timer refresca sin mover la grilla que el operador está viendo.
+            table.verticalScrollBar().setValue(scroll_value)
+            table.horizontalScrollBar().setValue(horizontal_scroll_value)
         # Contador de ordenes sin cuenta corriente EN el boton: la senal de
         # que hay plata que no esta registrada (#726).
         refresh_repair_count()
@@ -557,7 +564,7 @@ def _restored_load_order_page(self):
         url = ai_capture_url(order)
         if not url:
             feedback.show_warning(
-                "Configure la URL del servidor web en Sistema > Servidor web "
+                "Configure la URL del servidor web en Configuración > Parámetros > Servidor web "
                 "antes de importar desde foto o PDF.",
                 focus_widget=table,
             )
@@ -869,5 +876,11 @@ def _restored_load_order_page(self):
     budget_button.clicked.connect(print_budget)
     traceability_button.clicked.connect(open_traceability_dialog)
     capture_button.clicked.connect(open_capture)
+    # La multiestación refresca cualquier pantalla visible que exponga
+    # ``refresh()`` (#636). En runtime esta extensión reemplaza a
+    # ``_load_order_page`` después de instalar la multiestación, así que la
+    # página restaurada tiene que exponer su propio refresco: conserva filtros,
+    # página, orden seleccionada (por id), scroll y mensajes.
+    page.refresh = refresh
     refresh()
     return page
