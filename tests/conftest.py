@@ -40,6 +40,39 @@ def _isolate_femag_env(monkeypatch, tmp_path):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _destruir_ventana_principal_al_terminar():
+    """Destruye la ``FemagDesktopWindow`` que haya creado cada test.
+
+    Cada ventana principal tiene miles de widgets y ``app.setStyleSheet``
+    reaplica el estilo a todas las ventanas vivas: si los tests las dejan
+    abiertas, cada ventana nueva se vuelve más lenta que la anterior y la
+    suite completa (y el CI) pasa de minutos a horas. ``close()`` solo las
+    oculta y ``deleteLater`` sin despachar no las borra: hay que despachar el
+    borrado diferido. Las páginas de fixtures ``scope="module"`` no son
+    ventanas principales y no se tocan.
+    """
+    yield
+    from PyQt5 import sip
+    from PyQt5.QtCore import QCoreApplication, QEvent
+    from PyQt5.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None or not app.topLevelWidgets():
+        return
+    from app.ui.desktop_app import FemagDesktopWindow
+
+    pendientes = False
+    for widget in list(app.topLevelWidgets()):
+        if isinstance(widget, FemagDesktopWindow) and not sip.isdeleted(widget):
+            widget.close()
+            widget.deleteLater()
+            pendientes = True
+    if pendientes:
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+
+
 @pytest.fixture()
 def db():
     from app.config.database import bind_database
