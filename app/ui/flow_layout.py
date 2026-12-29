@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import QEvent, QMargins, QPoint, QRect, QSize, Qt
-from PyQt5.QtWidgets import QLayout, QSizePolicy, QSpacerItem, QWidget
+from PyQt5.QtWidgets import QLayout, QSizePolicy, QSpacerItem, QWidget, QWidgetItem
 
 
 class FlowLayout(QLayout):
@@ -46,6 +46,22 @@ class FlowLayout(QLayout):
             return
         layout.setParent(self)
         self.addItem(layout)
+
+    def insertWidget(self, index: int, widget: QWidget) -> None:  # noqa: N802 - API de Qt
+        """Inserta un widget en una posición, como QBoxLayout.
+
+        El topbar usa FlowLayout desde #925 y la extensión de actualización
+        inserta su botón con ``insertWidget``: sin este método la aplicación
+        instalada fallaba al iniciar.
+        """
+        if widget is None:
+            return
+        self.addChildWidget(widget)
+        item = QWidgetItem(widget)
+        position = max(0, min(int(index), len(self._items)))
+        self._items.insert(position, item)
+        widget.installEventFilter(self)
+        self.invalidate()
 
     def addStretch(self, stretch: int = 0) -> None:  # noqa: N802 - API de Qt
         del stretch

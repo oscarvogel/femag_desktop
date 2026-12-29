@@ -191,3 +191,45 @@ def test_about_to_quit_launches_silent_install_without_relaunch(monkeypatch):
         assert "/RELANZAR" not in args
     finally:
         _cleanup(app, window, updater)
+
+
+def test_production_update_extension_agrega_boton_al_topbar_flow(db, monkeypatch):
+    """El build congelado usa APP_ID="femag", que instala la extensión de
+    actualización. Su parche al topbar debe soportar el FlowLayout de #925;
+    si no, la app instalada no inicia (AttributeError: insertWidget)."""
+    app = _app()
+    from PyQt5.QtWidgets import QFrame, QPushButton
+
+    from app.models.security import User, UserProfile
+    from app.services.permission_service import PermissionService
+    from app.ui import update_extension
+    from app.ui.desktop_app import FemagDesktopWindow
+    from app.ui.flow_layout import FlowLayout
+
+    PermissionService().seed_defaults()
+    profile = UserProfile.get(UserProfile.name == "Administrador")
+    user = User.create(
+        username="admin_update_topbar", password_hash="x", profile=profile
+    )
+
+    # El build congelado inyecta APP_ID = "femag"; en fuentes vale "development".
+    monkeypatch.setattr(update_extension, "APP_ID", "femag")
+    monkeypatch.setattr(FemagDesktopWindow, "_topbar", FemagDesktopWindow._topbar)
+    monkeypatch.setattr(FemagDesktopWindow, "__init__", FemagDesktopWindow.__init__)
+    monkeypatch.delattr(
+        FemagDesktopWindow, "_vogel_update_extension_installed", raising=False
+    )
+    update_extension.install_update_extension()
+
+    window = FemagDesktopWindow(user=user, demo_mode=True)
+    app.processEvents()
+    topbar = window.findChild(QFrame, "topbar")
+    button = window.findChild(QPushButton, "updateInstallButton")
+    assert topbar is not None
+    assert isinstance(topbar.layout(), FlowLayout)
+    assert button is not None
+    layout = topbar.layout()
+    assert any(
+        layout.itemAt(index).widget() is button for index in range(layout.count())
+    )
+    window.close()
