@@ -1,6 +1,7 @@
 from app.models.agent import AgentUsage, AgentUsageDaily
 from app.models.commercial_agent import (
     CommercialConversation,
+    CommercialGatewayCheckpoint,
     CommercialMessage,
     CommercialOpportunity,
     CommercialSignal,
@@ -176,4 +177,5 @@ AGENT_MODELS = [
     CommercialConversation,
     CommercialMessage,
     CommercialSignal,
+    CommercialGatewayCheckpoint,
 ]

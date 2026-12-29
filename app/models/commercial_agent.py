@@ -5,9 +5,10 @@ registran en ``AGENT_MODELS`` para que las cree ``ensure_agent_schema`` sin
 bloquear el arranque de puestos con una base anterior.
 
 - Etapa 1 (tramo A): ``commercial_opportunity`` (bandeja de oportunidades).
-- Etapa 2 (tramo B): ``commercial_conversation``, ``commercial_message`` y
-  ``commercial_signal`` (conversación por cliente, mensajes con dedupe e
-  idempotencia, y señales registradas por el agente).
+- Etapa 2 (tramo B): ``commercial_conversation``, ``commercial_message``,
+  ``commercial_signal`` y ``commercial_gateway_checkpoint`` (conversación por
+  cliente, mensajes con dedupe e idempotencia, señales registradas por el
+  agente y checkpoint de lectura del gateway de WhatsApp).
 """
 
 from __future__ import annotations
@@ -271,3 +272,19 @@ class CommercialSignal(BaseModel):
             (("client_id", "kind"), False),
             (("opportunity_id", "kind"), False),
         )
+
+
+class CommercialGatewayCheckpoint(BaseModel):
+    """Último mensaje entrante leído del gateway por instancia (etapa 2, B2).
+
+    El gateway pagina hacia atrás y ``from`` es inclusivo; por eso se guarda el
+    ``createdAt`` máximo procesado y los duplicados se descartan por
+    ``dedupe_key`` (``gw:<id>``), nunca por posición del cursor.
+    """
+
+    instance_id = CharField(max_length=120, unique=True)
+    last_created_at = DateTimeField(null=True)
+    last_message_id = CharField(max_length=180, null=True)
+
+    class Meta:
+        table_name = "commercial_gateway_checkpoint"

@@ -3,13 +3,14 @@
 Segunda etapa del agente comercial proactivo (issue #1125, tramo **B**). Se
 construye en dos tramos con PRs separados:
 
-- **B1 (este tramo, implementado)**: motor conversacional y contexto verificado,
+- **B1 (implementado)**: motor conversacional y contexto verificado,
   sin red saliente. Tablas propias, contrato estricto con la IA, primer
   contacto, respuestas y opt-out. Los mensajes salientes quedan como
   `borrador`: no se envían.
-- **B2 (pendiente)**: cliente del gateway de WhatsApp, polling de inbound,
+- **B2 (implementado)**: cliente del gateway de WhatsApp, polling de inbound,
   envío real controlado (modo `off`/`dry_run`/`pilot`), allowlist, horarios,
-  límites, reintentos con backoff, pausa humana por CLI y métricas.
+  límites, reintentos con backoff, pausa humana por CLI, estado de envíos y
+  métricas. Por defecto el envío queda **apagado**.
 
 Al terminar la etapa 2 sigue el tramo **C** (piloto Dante + servicio Windows),
 con autorización explícita y envío real sólo a números de prueba autorizados.
@@ -56,6 +57,7 @@ Las crea `ensure_agent_schema`; no se exigen en el arranque de puestos viejos.
 | `commercial_conversation` | Conversación por `company_key:instancia:cliente`; estado (`borrador`, `abierta`, `pausada_humano`, `escalada`, `opt_out`, `cerrada`), responsable, `human_taker`, contadores y evidencia. |
 | `commercial_message` | Mensajes entrantes/salientes. `dedupe_key` único (`gw:<id>` para inbound, `out:<conv>:<seq>` para salientes), `external_ref` único, `seq` único por conversación, estado por separado (`borrador`, `pendiente`, `encolado`, `aceptado`, `entregado`, `leido`, `fallido`), intentos, backoff y `payload` con la evidencia (sin secretos). |
 | `commercial_signal` | Señales del cliente: `interes`, `intencion_pedido`, `objecion`, `motivo_no_compra`, `acuerdo_seguimiento`, más `escalamiento`, `opt_out` y `pedido_recuperado`. Sólo intención: nunca crea órdenes, remitos ni cambios comerciales. |
+| `commercial_gateway_checkpoint` | Último `createdAt` procesado del gateway por instancia (`instance_id` único). Se actualiza recién después de procesar; los duplicados se descartan por `dedupe_key` (`gw:<id>`), no por cursor. |
 
 ## Flujo del tramo B1
 
@@ -102,6 +104,89 @@ Las crea `ensure_agent_schema`; no se exigen en el arranque de puestos viejos.
 Se registran en `AuditLog` (`module = "Agente comercial"`) el borrador de
 primer contacto, el escalamiento y el opt-out.
 
+## Flujo del tramo B2
+
+### Modos de envío y seguridad
+
+`FEMAG_COMMERCIAL_AGENT_SEND_MODE` admite tres valores:
+
+- `off` (defecto): no se envía nada ni se consulta el gateway de envío.
+  `FEMAG_COMMERCIAL_AGENT_KILL_SWITCH=1` fuerza `off` aunque el modo sea
+  `pilot` (también frena el polling).
+- `dry_run` (o `send --dry-run`): evalúa la política de envío y devuelve las
+  acciones que se harían, sin escribir en la base ni llamar al gateway.
+- `pilot`: envío real controlado. Exige gateway configurado
+  (`FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL`, `..._GATEWAY_API_KEY` e
+  `FEMAG_COMMERCIAL_AGENT_INSTANCE_ID`), allowlist no vacía y el teléfono del
+  cliente dentro de la allowlist. Sólo opera dentro de los días y el horario
+  de Argentina configurados y respeta los topes diarios global y por
+  conversación.
+
+La allowlist compara dígitos normalizados: `+5493764000001`, `5493764000001`
+y `549 3764-000001` son el mismo número. El teléfono del cliente se resuelve
+con la regla única de #923 (`resolver_contacto`): manda `whatsapp_phone`; si
+está cargado pero no es un celular válido, no se cae a `phone`.
+
+### Outbox (`CommercialMessagingService.dispatch_outbox`)
+
+1. Toma mensajes salientes en `borrador` o `pendiente` cuyo `next_retry_at`
+   esté vencido (o sea nulo), opcionalmente limitado a un `--message-id` y a
+   `dispatch_limit`.
+2. Evalúa la política: modo, estado de la conversación (`borrador`/`abierta`
+   solamente), teléfono, allowlist, horario, tope diario global y por
+   conversación. Los bloqueos se informan en `omitidos` con su motivo; no se
+   cambia el mensaje.
+3. En `pilot`: marca el mensaje `pendiente`, incrementa `attempts` y guarda un
+   `external_ref` estable (`commercial:<dedupe_key>`) antes de la llamada.
+4. Envía por `POST /api/v1/instances/:instanceId/messages` con
+   `externalRef`, `actorId="agente_comercial"` y
+   `actorName="Agente comercial FEMAG"`. El `202` con `messageId` se guarda
+   como `gateway_message_id`; el estado se mapea (`queued` → `encolado`,
+   `accepted`/`sent` → `aceptado`, `delivered` → `entregado`, `read` →
+   `leido`, `failed` → `fallido`). Si la conversación estaba en `borrador`,
+   pasa a `abierta`. Se audita `envío WhatsApp`.
+5. Ante error: 5xx, 429 o sin respuesta HTTP se reintenta con backoff
+   exponencial (`retry_backoff_seconds * 2^(attempts-1)`, tope
+   `max_retry_backoff_seconds`) mientras `attempts < max_send_attempts`; los
+   4xx restantes (o agotar intentos) dejan el mensaje `fallido` con
+   `failed_at`. Cada fallo se audita como `envío fallido`.
+
+`refresh_statuses` (`sync-status`) consulta `GET /api/v1/instances/:instanceId/messages/:messageId`
+por los envíos `encolado`/`aceptado` y actualiza `entregado`, `leido` o
+`fallido` (no vuelve a consultar los terminales).
+
+### Polling entrante (`CommercialMessagingService.poll_inbound`)
+
+1. Lee `GET /api/v1/admin/messages?direction=inbound&instanceId=...&isGroup=false&limit=...&from=<checkpoint>`
+   (scope `logs:read`), paginando hacia atrás con `cursor` sólo si
+   `hasMore`, hasta `gateway_poll_max_pages`.
+2. Ordena por `createdAt` ascendente y procesa: ignora grupos (`isGroup` o
+   `chatJid` terminado en `@g.us`), mensajes sin texto, sin `senderPhone`
+   (nunca deriva el número de `senderJid`/LID), teléfonos desconocidos, sin
+   conversación y conversaciones en `borrador` o bloqueadas.
+3. Deduplica por `gw:<id>` antes de llamar a la IA. Si el mensaje ya se
+   procesó, cuenta como duplicado y no vuelve a llamar al proveedor.
+4. Llama a `reply_to_inbound(save=True, gateway_message_id=<id>)` del motor
+   B1: persiste el entrante, redacta el borrador de respuesta (o escala u
+   opt-out) y guarda señales. El borrador queda a la espera del outbox.
+5. El checkpoint se actualiza recién al final, con el `createdAt` máximo
+   procesado; ante un error inesperado se detiene sin avanzar sobre ese
+   mensaje. `--dry-run` no persiste, no llama a la IA y no mueve el checkpoint.
+
+### Pausa humana
+
+`pause --conversation-id N --by "Dante"` deja la conversación en
+`pausada_humano` (con responsable y fecha) y el outbox la omite. `resume`
+devuelve al agente una conversación `pausada_humano` o `escalada`; nunca
+reactiva `opt_out` ni `cerrada`. Ambas acciones se auditan.
+
+### Métricas y escalaciones
+
+`metrics --days N` informa conversaciones por estado, opt-out, escaladas,
+entrantes y salientes por estado del período, enviados del día (hora de
+Argentina), señales por tipo y escalamientos. `escalations` lista las
+conversaciones escaladas con su motivo para revisión humana.
+
 ## Comandos (tramo B1)
 
 ```bash
@@ -123,6 +208,37 @@ Sin `--save`, `draft` y `reply` no escriben en la base ni llaman a la red
 saliente. Con `--save` sólo crean/actualizan las tablas propias del agente; no
 envían WhatsApp, no crean órdenes ni tocan precios, stock ni cartera.
 
+## Comandos (tramo B2)
+
+```bash
+# Leer entrantes sin escribir ni llamar a la IA
+python -m app.jobs.commercial_agent poll --dry-run
+
+# Leer entrantes y redactar respuestas como borrador
+python -m app.jobs.commercial_agent poll
+
+# Evaluar la política de envío sin escribir ni llamar al gateway
+python -m app.jobs.commercial_agent send --dry-run
+
+# Procesar el outbox (sólo envía si FEMAG_COMMERCIAL_AGENT_SEND_MODE=pilot)
+python -m app.jobs.commercial_agent send
+python -m app.jobs.commercial_agent send --message-id 12
+
+# Actualizar el estado de los envíos contra el gateway
+python -m app.jobs.commercial_agent sync-status
+
+# Un ciclo completo: polling + outbox (para el servicio del servidor)
+python -m app.jobs.commercial_agent run
+
+# Pausa humana y devolución al agente
+python -m app.jobs.commercial_agent pause --conversation-id 3 --by "Dante" --note "hablo yo"
+python -m app.jobs.commercial_agent resume --conversation-id 3 --by "Dante"
+
+# Escalaciones y métricas
+python -m app.jobs.commercial_agent escalations
+python -m app.jobs.commercial_agent metrics --days 30
+```
+
 ## Configuración
 
 | Variable | Defecto | Uso |
@@ -137,6 +253,23 @@ envían WhatsApp, no crean órdenes ni tocan precios, stock ni cartera.
 | `FEMAG_COMMERCIAL_AGENT_AI_MODEL` | `MiniMax-M3.1-Flash` | Modelo |
 | `FEMAG_COMMERCIAL_AGENT_AI_BASE_URL` | `https://api.minimax.io/v1` | Endpoint compatible OpenAI |
 | `FEMAG_COMMERCIAL_AGENT_AI_TIMEOUT_SECONDS` | 30 | Tiempo máximo de la llamada |
+| `FEMAG_COMMERCIAL_AGENT_SEND_MODE` | `off` | `off`, `dry_run` o `pilot`; sólo `pilot` envía |
+| `FEMAG_COMMERCIAL_AGENT_KILL_SWITCH` | `0` | `1` fuerza `off` y frena polling y envíos |
+| `FEMAG_COMMERCIAL_AGENT_ALLOWLIST` | (vacía) | Teléfonos autorizados, separados por coma, punto y coma o espacios; en `pilot` es obligatoria |
+| `FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL` | (vacía) | URL base del gateway de WhatsApp |
+| `FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY` | (vacía) | API key del gateway; scopes `messages:send`, `instances:read`, `logs:read` |
+| `FEMAG_COMMERCIAL_AGENT_GATEWAY_TIMEOUT_SECONDS` | 15 | Tiempo máximo de cada llamada al gateway |
+| `FEMAG_COMMERCIAL_AGENT_GATEWAY_POLL_LIMIT` | 50 | Entrantes por página (máximo 1000) |
+| `FEMAG_COMMERCIAL_AGENT_GATEWAY_POLL_MAX_PAGES` | 3 | Páginas máximas por polling |
+| `FEMAG_COMMERCIAL_AGENT_DISPATCH_LIMIT` | 20 | Mensajes máximos procesados por ciclo de outbox |
+| `FEMAG_COMMERCIAL_AGENT_SCHEDULE_WEEKDAYS` | `1,2,3,4,5` | Días hábiles ISO (1=lunes, 7=domingo) |
+| `FEMAG_COMMERCIAL_AGENT_SCHEDULE_START` | `09:00` | Inicio de la ventana de envío (hora de Argentina) |
+| `FEMAG_COMMERCIAL_AGENT_SCHEDULE_END` | `18:00` | Fin de la ventana de envío (hora de Argentina) |
+| `FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_DAY` | 20 | Tope diario global de envíos (0 = sin tope) |
+| `FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_CONVERSATION_PER_DAY` | 2 | Tope diario por conversación (0 = sin tope) |
+| `FEMAG_COMMERCIAL_AGENT_MAX_SEND_ATTEMPTS` | 3 | Intentos máximos por mensaje |
+| `FEMAG_COMMERCIAL_AGENT_RETRY_BACKOFF_SECONDS` | 300 | Backoff base de reintento (segundos) |
+| `FEMAG_COMMERCIAL_AGENT_MAX_RETRY_BACKOFF_SECONDS` | 3600 | Tope del backoff (segundos) |
 
 Sin API key el proveedor queda `DisabledProvider`: el agente devuelve
 `proveedor_no_disponible` y no escribe nada. Los secretos van fuera de Git
@@ -163,8 +296,33 @@ Sin API key el proveedor queda `DisabledProvider`: el agente devuelve
   persistir, sin conversación y mensaje largo;
 - CLI: `draft` y `reply` con `--save`.
 
-## Fuera de alcance del tramo B1
+## Pruebas del tramo B2
 
-Sin gateway de WhatsApp, sin envío, sin polling de inbound, sin allowlist, sin
-horarios/límites de envío, sin pausa humana por CLI, sin métricas y sin
-servicio Windows. Eso corresponde al tramo B2 y al tramo C.
+`tests/test_issue_1125_etapa2_whatsapp_controlado.py` (34 tests, gateway y
+proveedor simulados):
+
+- configuración segura: `off` por defecto, parseo de modo/allowlist/gateway/
+  horario/topes, modo inválido, kill switch;
+- outbox: `off`, kill switch, gateway sin configurar, allowlist vacía, envío
+  en `pilot` con `external_ref` y apertura de conversación, cliente fuera de
+  allowlist, `dry_run` sin escrituras, horario y día no hábil, topes por
+  conversación y global, envío por `message_id`, idempotencia (no reenvía);
+- reintentos: 503 con backoff creciente, respeto de `next_retry_at`, éxito
+  conservando el `external_ref`, 400 sin reintento, agotar intentos;
+- pausa humana y `resume` (bloquea el envío, `opt_out` no se reactiva,
+  conversación escalada no envía); flujo completo borrador B1 → envío;
+- polling: entrante procesado con respuesta borrador, grupo/sin teléfono/sin
+  texto/desconocido omitidos, `senderJid`/LID nunca deriva teléfono, opt-out
+  sin IA, `dry_run` sin escrituras, conversación en borrador/sin conversación
+  omitidas, paginación con cursor, gateway caído sin mover checkpoint,
+  dedupe por id en el segundo poll;
+- `sync-status` actualiza entregado y fallido; métricas y listado de
+  escalaciones; parser de los comandos CLI nuevos.
+
+## Fuera de alcance de la etapa 2
+
+Sin servicio Windows, sin scheduler productivo y sin envío real a clientes:
+eso corresponde al tramo C (piloto Dante + servicio Windows), que requiere
+credenciales del gateway, número de prueba autorizado y autorización
+explícita. Nada de la etapa 2 contacta clientes reales por sí sola: el envío
+queda apagado por defecto y limitado por allowlist, horario y topes.
