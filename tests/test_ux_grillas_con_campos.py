@@ -33,6 +33,24 @@ def _app():
     return _APP
 
 
+@pytest.fixture(autouse=True)
+def _cerrar_ventanas_de_otros_tests():
+    """Cierra las ventanas que dejaron abiertos los tests anteriores.
+
+    ``app.setStyleSheet`` reaplica el estilo a TODAS las ventanas vivas. La
+    suite acumula decenas de ``FemagDesktopWindow`` sin cerrar y cada cambio
+    de tema se vuelve cada vez más lento: en CI y en el RC local este archivo
+    pasaba de segundos a decenas de minutos. Ningún test de este archivo usa
+    ventanas ajenas, así que se cierran antes de empezar.
+    """
+    app = _app()
+    for widget in list(app.topLevelWidgets()):
+        widget.close()
+        widget.deleteLater()
+    app.processEvents()
+    yield
+
+
 @pytest.fixture()
 def tema_real():
     app = _app()
