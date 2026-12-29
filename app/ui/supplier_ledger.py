@@ -70,6 +70,11 @@ from app.services.supplier_femagfab_sync_service import (
 )
 from app.services.audit_service import AuditService
 from app.services.supplier_document_import_service import LegacyDocumentChange
+from app.services.supplier_import_reset_service import (
+    SupplierImportResetBlocked,
+    SupplierImportResetService,
+    can_reset_supplier_import,
+)
 from app.services.supplier_ledger_service import (
     AUDIT_MODULE,
     AllocationRequest,
@@ -373,11 +378,16 @@ class SupplierLedgerPage(QWidget):
         self.import_button = QPushButton("Importar desde femagfab")
         self.import_button.setObjectName("supplierLedgerImportFemagfab")
         self.import_button.clicked.connect(self.import_from_femagfab)
+        self.reset_import_button = QPushButton("Limpiar importación")
+        self.reset_import_button.setObjectName("supplierLedgerResetImport")
+        self.reset_import_button.clicked.connect(self.reset_import_data)
+        self.reset_import_button.setVisible(False)
         self.promissory_note_button = QPushButton("Emitir pagaré")
         self.promissory_note_button.setObjectName("supplierLedgerEmitPromissoryNote")
         self.promissory_note_button.clicked.connect(self.emit_promissory_note)
         header.addWidget(self.promissory_note_button)
         header.addWidget(self.import_button)
+        header.addWidget(self.reset_import_button)
         header.addWidget(self.export_excel_button)
         header.addWidget(self.export_pdf_button)
         root.addLayout(header)
@@ -665,14 +675,26 @@ class SupplierLedgerPage(QWidget):
         self.suppliers_label.setText(f"Productores: {len(result.rows)}")
         if result.imported_documents == 0:
             self.exclusion_label.setText(
-                "No hay documentos importados de productores. Use «Importar desde "
-                "femagfab» para traer el maestro y los documentos con saldo."
+                "No hay documentos importados de productores. «Importar desde "
+                "femagfab» trae solo el maestro de productores; los tickets y los "
+                "pagarés no se importan."
             )
-        else:
+        elif result.excluded_count > 0:
             self.exclusion_label.setText(
                 f"Excluido de la importación por falta de datos: {result.excluded_count} "
                 f"documentos por $ {format_money(result.excluded_amount)}. "
                 "No forman parte de estos totales."
+            )
+        elif result.legacy_documents > 0:
+            self.exclusion_label.setText(
+                f"Documentos importados de femagfab: {result.legacy_documents}. La "
+                "sincronización ya no importa tickets ni pagarés; un administrador "
+                "puede limpiarlos con «Limpiar importación»."
+            )
+        else:
+            self.exclusion_label.setText(
+                f"Documentos emitidos en FEMAG Desktop: {result.imported_documents}. "
+                "No hay documentos importados de femagfab."
             )
 
     def _render_position(self) -> None:
@@ -963,11 +985,24 @@ class SupplierLedgerPage(QWidget):
         can_import = can_import_from_femagfab(self.user)
         self.import_button.setEnabled(can_import)
         self.import_button.setToolTip(
-            "Trae el maestro de productores y los tickets de materia prima desde el "
-            "01/01/2027, y abre el libro. Se puede repetir: lo ya importado no se "
-            "duplica. Los pagarés no se importan: se cargan manualmente en FEMAG Desktop."
+            "Trae el maestro de productores desde femagfab y abre el libro. No importa "
+            "tickets ni pagarés. Se puede repetir: lo ya existente no se duplica."
             if can_import
             else "Solo un usuario con permiso de importación puede traer datos de femagfab."
+        )
+
+        can_reset = can_reset_supplier_import(self.user)
+        hay_importados = bool(
+            self._result.legacy_documents > 0 or self._result.excluded_count > 0
+        )
+        self.reset_import_button.setVisible(can_reset and hay_importados)
+        self.reset_import_button.setEnabled(can_reset and hay_importados)
+        self.reset_import_button.setToolTip(
+            "Borra los documentos importados de femagfab, sus exclusiones y los "
+            "movimientos del libro de la importación. Conserva el maestro de "
+            "productores. Solo un administrador puede hacerlo."
+            if can_reset
+            else "Solo un administrador puede limpiar la importación de productores."
         )
 
         can_issue = can_issue_promissory_notes(self.user)
@@ -1447,17 +1482,83 @@ class SupplierLedgerPage(QWidget):
         answer = QMessageBox.question(
             self,
             "Importar desde femagfab",
-            "Se van a traer de femagfab el maestro de productores y los tickets "
-            "de materia prima desde el 01/01/2027, y se abrirá el libro con su "
-            "saldo inicial.\n\n"
-            "Los pagarés de femagfab no se importan: se cargan manualmente en "
-            "FEMAG Desktop.\n\n"
-            "femagfab solo se lee. Lo que ya estaba importado no se duplica.\n\n"
+            "Se va a traer de femagfab el maestro de productores y se abrirá el "
+            "libro con su saldo inicial.\n\n"
+            "Los tickets y los pagarés de femagfab no se importan: los pagarés se "
+            "cargan manualmente en FEMAG Desktop.\n\n"
+            "femagfab solo se lee. Lo que ya existe no se duplica.\n\n"
             "¿Continuar?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
         return answer == QMessageBox.Yes
+
+    def _confirm_reset_import(self, report) -> bool:
+        answer = QMessageBox.question(
+            self,
+            "Limpiar importación de productores",
+            "Se van a borrar de la cuenta corriente los documentos importados de "
+            f"femagfab: {report.tickets} tickets y {report.notes} pagarés "
+            f"(a pagar $ {format_money(report.payable)}; a cobrar "
+            f"$ {format_money(report.receivable)}), {report.exclusions} exclusiones "
+            f"por $ {format_money(report.exclusions_amount)} y {report.movements} "
+            "movimientos del libro.\n\n"
+            "Se conserva el maestro de productores y los documentos emitidos en "
+            "FEMAG Desktop no se tocan.\n\n"
+            "Esta acción no se puede deshacer.\n\n"
+            "¿Continuar?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return answer == QMessageBox.Yes
+
+    def reset_import_data(self):
+        """Borra lo importado de femagfab y deja la cuenta corriente en cero."""
+        if not can_reset_supplier_import(self.user):
+            QMessageBox.warning(
+                self,
+                "Limpiar importación",
+                "Solo un administrador puede limpiar la importación de productores.",
+            )
+            return None
+        if self._auto_sync_worker is not None:
+            self.sync_feedback.show_warning(AUTO_SYNC_IN_PROGRESS_MESSAGE)
+            return None
+        service = SupplierImportResetService()
+        report = service.preview()
+        if report.blockers:
+            QMessageBox.warning(
+                self,
+                "No se puede limpiar la importación",
+                "No se borró nada. Primero hay que resolver:\n\n- "
+                + "\n- ".join(report.blockers),
+            )
+            return None
+        if not report.has_data:
+            QMessageBox.information(
+                self,
+                "Limpiar importación",
+                "No hay documentos importados de femagfab para limpiar.",
+            )
+            return None
+        if not self._confirm_reset_import(report):
+            return None
+        try:
+            result = service.reset(user=self.user)
+        except (SupplierImportResetBlocked, PermissionError) as exc:
+            QMessageBox.warning(self, "No se pudo limpiar la importación", str(exc))
+            return None
+        self.refresh()
+        QMessageBox.information(
+            self,
+            "Importación limpiada",
+            f"Se borraron {result.documents} documentos importados "
+            f"({result.tickets} tickets y {result.notes} pagarés), "
+            f"{result.exclusions} exclusiones y {result.movements} movimientos "
+            "del libro. La cuenta corriente quedó en cero y se conserva el maestro "
+            "de productores.",
+        )
+        return result
 
     def import_from_femagfab(self):
         if not can_import_from_femagfab(self.user):

@@ -149,7 +149,7 @@ def _document(code):
 
 
 def _nota_preexistente(supplier, source, code="0616", amount="80000", balance="50000"):
-    """Pagare historico ya en FEMAG (#1068): se crea en base, no via import."""
+    """Pagare historico ya en FEMAG (#1123): se crea en base, no via import."""
     from app.models.suppliers import SupplierDocument
 
     return SupplierDocument.create(
@@ -164,6 +164,45 @@ def _nota_preexistente(supplier, source, code="0616", amount="80000", balance="5
         currency="ARS",
         source_hash=f"preexistente-{code}",
     )
+
+
+def _ticket_preexistente(
+    supplier,
+    source,
+    comp="000000044143",
+    amount="100000",
+    balance="100000",
+    *,
+    balance_corrected=False,
+    issued_at=date(2026, 6, 2),
+):
+    """Ticket historico ya en FEMAG (#1123): se crea en base, no via import."""
+    from app.models.suppliers import SupplierDocument
+
+    return SupplierDocument.create(
+        supplier=supplier,
+        kind=SupplierDocument.KIND_TICKET,
+        source_key=source.document_source_key("movi", comp),
+        source_instance="femagfab",
+        source_code=comp,
+        issued_at=issued_at,
+        amount=Decimal(str(amount)),
+        balance=Decimal(str(balance)),
+        currency="ARS",
+        balance_corrected=balance_corrected,
+        source_hash=f"preexistente-{comp}",
+    )
+
+
+def _proveedor(admin, source):
+    """Corre la sincronizacion base y devuelve el productor del codigo 0656."""
+    from app.models.suppliers import SupplierLegacyCode
+
+    _sync(source, admin)
+    ficha = SupplierLegacyCode.get(
+        SupplierLegacyCode.source_key == source.supplier_source_key("0656")
+    )
+    return ficha.supplier
 
 
 # ------------------------------------------------- detectar y ajustar saldos
@@ -184,8 +223,11 @@ def test_ticket_a_saldo_cero_ajusta_movimiento_libro_posicion_y_auditoria(admin)
     )
 
     source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
-    _sync(source, admin)
-    document = _document("000000044143")
+    proveedor = _proveedor(admin, source)
+    document = _ticket_preexistente(
+        proveedor, source, "000000044143", "100000", "100000"
+    )
+    _sync(source, admin)  # abre el saldo inicial del documento existente
     assert document.balance == Decimal("100000.00")
     antes = SupplierPositionService().position(
         SupplierPositionFilters(only_with_balance=False)
@@ -279,11 +321,14 @@ def test_ticket_y_pagare_parciales_actualizan_saldo_con_signo_correcto(admin):
         tickets=[_ticket(comp="000000044143", kg="1000", price="100000")],
         notes=[_note(code="0616", amount="80000", balance="50000")],
     )
-    _sync(source, admin)
-    ticket = _document("000000044143")
-    # El pagare del legacy ya no se importa (#1068): el historico se crea en
+    proveedor = _proveedor(admin, source)
+    ticket = _ticket_preexistente(
+        proveedor, source, "000000044143", "100000", "100000"
+    )
+    # El pagare del legacy ya no se importa (#1123): el historico se crea en
     # base y la reconciliacion (#1065) lo sigue ajustando igual.
-    nota = _nota_preexistente(ticket.supplier, source)
+    nota = _nota_preexistente(proveedor, source)
+    _sync(source, admin)  # abre el saldo inicial de los documentos existentes
 
     # Baja el ticket y se paga todo el pagare en el legacy.
     _replace_ticket_balance(source, "000000044143", 40000)
@@ -364,8 +409,16 @@ def test_ticket_balance_corrected_no_ajusta_hasta_cambiar_y_luego_es_idempotente
             _ticket(comp="000000044147", kg="1500", price="100000", balance="100000")
         ]
     )
-    _sync(source, admin)
-    document = _document("000000044147")
+    proveedor = _proveedor(admin, source)
+    document = _ticket_preexistente(
+        proveedor,
+        source,
+        "000000044147",
+        "150000",
+        "150000",
+        balance_corrected=True,
+    )
+    _sync(source, admin)  # abre el saldo inicial del documento existente
     assert document.balance == Decimal("150000.00")
     assert document.balance_corrected is True
 
@@ -417,8 +470,11 @@ def test_conflicto_por_pago_activo_en_femag_no_toca_saldo_ni_crea_movimiento(adm
     from app.models.treasury import CashMovement
 
     source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
-    _sync(source, admin)
-    document = _document("000000044143")
+    proveedor = _proveedor(admin, source)
+    document = _ticket_preexistente(
+        proveedor, source, "000000044143", "100000", "100000"
+    )
+    _sync(source, admin)  # abre el saldo inicial del documento existente
     _register_payment(document.supplier, document, "30000", admin.username)
     movimientos_antes = SupplierAccountMovement.select().count()
     caja_antes = CashMovement.select().count()
@@ -448,11 +504,13 @@ def test_conflicto_por_compensacion_activa_no_toca_saldo_ni_crea_movimiento(admi
         tickets=[_ticket(comp="000000044143", kg="1000", price="100000")],
         notes=[_note(code="0616", amount="80000", balance="50000")],
     )
-    _sync(source, admin)
-    ticket = _document("000000044143")
-    # Pagare preexistente en base (#1068), no importado por la sync.
-    nota = _nota_preexistente(ticket.supplier, source)
-    _sync(source, admin)  # abre el saldo inicial del pagare preexistente
+    proveedor = _proveedor(admin, source)
+    ticket = _ticket_preexistente(
+        proveedor, source, "000000044143", "100000", "100000"
+    )
+    # Pagare preexistente en base (#1123), no importado por la sync.
+    nota = _nota_preexistente(proveedor, source)
+    _sync(source, admin)  # abre el saldo inicial de los documentos existentes
     SupplierCompensation.create(
         supplier=ticket.supplier,
         promissory_note=nota,
@@ -478,8 +536,11 @@ def test_conflicto_por_retencion_activa_no_toca_saldo_ni_crea_movimiento(admin):
     from app.models.suppliers import SupplierAccountMovement, SupplierDiscount
 
     source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
-    _sync(source, admin)
-    ticket = _document("000000044143")
+    proveedor = _proveedor(admin, source)
+    ticket = _ticket_preexistente(
+        proveedor, source, "000000044143", "100000", "100000"
+    )
+    _sync(source, admin)  # abre el saldo inicial del documento existente
     SupplierDiscount.create(
         supplier=ticket.supplier,
         ticket=ticket,
@@ -514,10 +575,19 @@ def test_conflicto_por_saldo_fuera_de_rango_no_modifica_nada(admin):
         ],
         notes=[_note(code="0616", amount="80000", balance="50000")],
     )
-    _sync(source, admin)
-    # Pagare preexistente en base (#1068), no importado por la sync.
-    _nota_preexistente(_document("000000044143").supplier, source)
-    _sync(source, admin)  # abre el saldo inicial del pagare preexistente
+    proveedor = _proveedor(admin, source)
+    _ticket_preexistente(proveedor, source, "000000044143", "100000", "100000")
+    _ticket_preexistente(
+        proveedor,
+        source,
+        "000000044147",
+        "150000",
+        "150000",
+        balance_corrected=True,
+    )
+    # Pagare preexistente en base (#1123), no importado por la sync.
+    _nota_preexistente(proveedor, source)
+    _sync(source, admin)  # abre el saldo inicial de los documentos existentes
     movimientos_antes = SupplierAccountMovement.select().count()
 
     _replace_ticket_balance(source, "000000044143", "-5000")
@@ -542,8 +612,7 @@ def test_los_documentos_nativos_nunca_se_ajustan(admin):
     source = _FakeSource(
         tickets=[_ticket(comp="000000044143", kg="1000", price="100000")]
     )
-    _sync(source, admin)
-    proveedor = Supplier.get()
+    proveedor = _proveedor(admin, source)
     nativo = SupplierDocument.create(
         supplier=proveedor,
         kind=SupplierDocument.KIND_PROMISSORY_NOTE,
@@ -571,8 +640,11 @@ def test_segunda_sincronizacion_idempotente_y_cambio_posterior_usa_siguiente_ref
     from app.models.suppliers import SupplierAccountMovement
 
     source = _FakeSource(tickets=[_ticket(comp="000000044143", kg="1000", price="100000")])
-    _sync(source, admin)
-    document = _document("000000044143")
+    proveedor = _proveedor(admin, source)
+    document = _ticket_preexistente(
+        proveedor, source, "000000044143", "100000", "100000"
+    )
+    _sync(source, admin)  # abre el saldo inicial del documento existente
 
     _replace_ticket_balance(source, "000000044143", 0)
     primero = _sync(source, admin)
@@ -612,13 +684,16 @@ def test_segunda_sincronizacion_idempotente_y_cambio_posterior_usa_siguiente_ref
     ]
 
 
-def test_los_documentos_recien_importados_no_generan_ajustes_en_la_misma_corrida(admin):
-    from app.models.suppliers import SupplierAccountMovement
+def test_un_ticket_nuevo_del_legacy_no_se_importa(admin):
+    """#1123: el ticket que no existia en FEMAG no se importa ni se ajusta."""
+    from app.models.suppliers import SupplierDocument
 
     source = _FakeSource(
         tickets=[_ticket(comp="000000044143", kg="1000", price="100000")]
     )
-    _sync(source, admin)
+    proveedor = _proveedor(admin, source)
+    _ticket_preexistente(proveedor, source, "000000044143", "100000", "100000")
+    _sync(source, admin)  # abre el saldo inicial del documento existente
     _replace_ticket_balance(source, "000000044143", 0)
     source.tickets.append(_ticket(comp="000000044144", kg="1000", price="50000"))
 
@@ -627,16 +702,17 @@ def test_los_documentos_recien_importados_no_generan_ajustes_en_la_misma_corrida
     assert [cambio.code for cambio in result.legacy_adjustments] == [
         "000000044143"
     ]
-    nuevo = _document("000000044144")
-    assert nuevo.balance == Decimal("50000.00")
-    assert not SupplierAccountMovement.select().where(
-        SupplierAccountMovement.document == nuevo,
-        SupplierAccountMovement.movement_type
-        == SupplierAccountMovement.TYPE_LEGACY_ADJUSTMENT,
-    ).exists()
-    assert SupplierAccountMovement.select().where(
-        SupplierAccountMovement.document == nuevo
-    ).count() == 1
+    assert result.documents.already_imported == 1
+    assert result.documents.skipped_tickets == 1
+    assert result.documents.skipped_tickets_amount == Decimal("50000")
+    assert (
+        SupplierDocument.get_or_none(
+            SupplierDocument.source_key
+            == source.document_source_key("movi", "000000044144")
+        )
+        is None
+    )
+    assert _document("000000044143").balance == Decimal("0.00")
 
 
 def test_femagfab_solo_se_lee_y_no_se_crea_movimiento_de_tesoreria(admin):
@@ -651,13 +727,15 @@ def test_femagfab_solo_se_lee_y_no_se_crea_movimiento_de_tesoreria(admin):
     source = _SoloLectura(
         tickets=[_ticket(comp="000000044143", kg="1000", price="100000")]
     )
-    _sync(source, admin)
+    proveedor = _proveedor(admin, source)
+    _ticket_preexistente(proveedor, source, "000000044143", "100000", "100000")
+    _sync(source, admin)  # abre el saldo inicial del documento existente
     _replace_ticket_balance(source, "000000044143", 0)
     result = _sync(source, admin)
 
     assert result.legacy_adjustments
-    assert source.fetch_calls.count("tickets") == 2
-    assert source.fetch_calls.count("notes") == 2
+    assert source.fetch_calls.count("tickets") == 3
+    assert source.fetch_calls.count("notes") == 3
     assert CashMovement.select().count() == 0
 
 

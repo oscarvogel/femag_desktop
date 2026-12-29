@@ -96,6 +96,10 @@ class SupplierPositionResult:
     excluded_count: int = 0
     excluded_amount: Decimal = ZERO
     imported_documents: int = 0
+    # Documentos que no son nativos de FEMAG Desktop: los que vinieron del
+    # import de femagfab (#1123). Se usan para el aviso y para ofrecer la
+    # limpieza de la importacion.
+    legacy_documents: int = 0
 
     @property
     def payable(self) -> Decimal:
@@ -225,6 +229,12 @@ class SupplierPositionService:
             excluded_count=excluded_count,
             excluded_amount=excluded_amount,
             imported_documents=SupplierDocument.select().count(),
+            legacy_documents=SupplierDocument.select()
+            .where(
+                SupplierDocument.source_instance
+                != SupplierDocument.SOURCE_INSTANCE_NATIVE
+            )
+            .count(),
         )
 
     @staticmethod

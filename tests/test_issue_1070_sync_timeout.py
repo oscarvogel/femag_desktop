@@ -155,7 +155,7 @@ def _documento_existente(supplier, kind, code, amount, balance):
     )
 
 
-# ------------------------------------------------- Parte B: import de documentos
+# ------------------------------------------------- Parte B: revision de documentos
 def test_import_documents_mismo_informe_en_todos_los_caminos(db):
     from app.models.suppliers import (
         SupplierDocument,
@@ -166,8 +166,8 @@ def test_import_documents_mismo_informe_en_todos_los_caminos(db):
     )
 
     _crear_maestro()
-    # Ya importados antes de esta corrida, incluido uno con saldo legacy 0:
-    # ese caso sigue contando como already_imported y no como already_paid.
+    # Ya existentes antes de esta corrida, incluido uno con saldo legacy 0:
+    # esos casos siguen contando como already_imported y no se tocan.
     existente = _documento_existente(
         _persona(), SupplierDocument.KIND_TICKET, "000000040001", "50000", "50000"
     )
@@ -182,7 +182,7 @@ def test_import_documents_mismo_informe_en_todos_los_caminos(db):
         "30000",
     )
     # Pagare nativo con el mismo numero que uno del legacy (#1004).
-    SupplierDocument.create(
+    nativo = SupplierDocument.create(
         supplier=_persona(),
         kind=SupplierDocument.KIND_PROMISSORY_NOTE,
         source_key="femag_desktop:documentos:0618",
@@ -196,19 +196,16 @@ def test_import_documents_mismo_informe_en_todos_los_caminos(db):
 
     source = _FakeSource(
         tickets=[
-            # Nuevo normal.
+            # Nuevo: no se importa, se cuenta su saldo legacy.
             _ticket(comp="000000044143", kg="1000", price="100000", balance="100000"),
-            # Nuevo con el precio escrito en el saldo: se corrige.
             _ticket(comp="000000044147", kg="1500", price="100000", balance="100000"),
-            # Ya importado con saldo no nulo.
+            # Ya existente con saldo no nulo.
             _ticket(comp="000000040001", kg="500", price="100000", balance="50000"),
-            # Ya importado aunque el legacy ahora diga saldo 0.
+            # Ya existente aunque el legacy ahora diga saldo 0.
             _ticket(comp="000000040002", kg="300", price="100000", balance="0"),
-            # Pagado en el legacy.
+            # Nuevos, cualquiera sea su saldo o proveedor: no se importan.
             _ticket(comp="000000044150", kg="1000", price="100000", balance="0"),
-            # Excluido sin cantidad/precio utilizable.
             _ticket(comp="000000044151", kg="0", price="100000", balance="100000"),
-            # Excluido sin proveedor en el maestro.
             _ticket(
                 comp="000000044152",
                 supplier="9999",
@@ -216,108 +213,51 @@ def test_import_documents_mismo_informe_en_todos_los_caminos(db):
                 price="100000",
                 balance="100000",
             ),
-            # Excluido con saldo fuera de rango.
             _ticket(comp="000000044153", kg="1000", price="100000", balance="50000"),
         ],
         notes=[
-            # Nuevo pagare valido.
+            # Nuevos pagares: todos de carga manual, no se importan.
             _note(code="0616", amount="80000", balance="50000"),
-            # Pagare ya pagado.
             _note(code="0617", amount="80000", balance="0"),
             # Numero ya emitido como nativo en FEMAG.
             _note(code="0618", amount="80000", balance="50000"),
-            # Saldo fuera de rango (mayor al importe).
             _note(code="0619", amount="80000", balance="90000"),
-            # Sin proveedor.
             _note(code="0620", supplier="9999", amount="80000", balance="50000"),
-            # Ya importado antes de esta corrida.
+            # Ya existente antes de esta corrida.
             _note(code="0621", amount="70000", balance="30000"),
         ],
     )
     report = SupplierDocumentImportService(source=source).import_documents()
 
-    assert report.imported_tickets == 2
-    # #1068: ningun pagare se importa; los no ya importados son carga manual.
-    assert report.imported_notes == 0
-    assert report.skipped_notes_manual_load == 5
-    assert report.skipped_notes_manual_load_amount == Decimal("240000.00")
-    assert report.skipped_tickets_by_cut == 0
-    assert report.corrected_balances == 1
-    assert report.inferred_dates == 0
+    # #1123: ningun documento se importa; los que ya existen no se tocan.
     assert report.already_imported == 3
-    # Solo el ticket pagado desde 2027: el pagare pagado va a carga manual.
-    assert report.already_paid == 1
-    assert report.excluded_count == 3
-    assert report.imported_amount == Decimal("250000.00")
-    assert report.imported_balance == Decimal("250000.00")
-    assert report.excluded_amount == Decimal("250000.00")
-    assert report.imported == 2
+    assert report.skipped_tickets == 6
+    assert report.skipped_tickets_amount == Decimal("450000")
+    assert report.skipped_notes_manual_load == 5
+    assert report.skipped_notes_manual_load_amount == Decimal("240000")
+    assert SupplierDocumentExclusion.select().count() == 0
 
-    nuevo = SupplierDocument.get(
-        SupplierDocument.source_key == "femagfab:femagfab:movi:000000044143"
-    )
-    assert nuevo.amount == Decimal("100000.00")
-    assert nuevo.balance == Decimal("100000.00")
-    assert nuevo.balance_corrected is False
-
-    corregido = SupplierDocument.get(
-        SupplierDocument.source_key == "femagfab:femagfab:movi:000000044147"
-    )
-    assert corregido.amount == Decimal("150000.00")
-    assert corregido.balance == Decimal("150000.00")
-    assert corregido.balance_corrected is True
-
-    # El pagare valido tampoco se importa (#1068): queda de carga manual.
-    assert (
-        SupplierDocument.get_or_none(
-            SupplierDocument.source_key == "femagfab:femagfab:documentos:0616"
-        )
-        is None
-    )
-
-    # Los ya importados conservan su saldo en FEMAG.
+    # Los ya existentes conservan su saldo en FEMAG.
     assert SupplierDocument.get_by_id(existente.id).balance == Decimal("50000.00")
     assert SupplierDocument.get_by_id(existente_cero.id).balance == Decimal("0.00")
     assert SupplierDocument.get_by_id(existente_nota.id).balance == Decimal("30000.00")
-    # Los pagados y excluidos no crean documento.
+    assert SupplierDocument.get_by_id(nativo.id).balance == Decimal("80000.00")
+    # No se crea ningun documento ni exclusion nuevos.
     for key in (
+        "femagfab:femagfab:movi:000000044143",
+        "femagfab:femagfab:movi:000000044147",
         "femagfab:femagfab:movi:000000044150",
         "femagfab:femagfab:movi:000000044151",
         "femagfab:femagfab:movi:000000044152",
         "femagfab:femagfab:movi:000000044153",
-        "femagfab:femagfab:documentos:0617",
-        "femagfab:femagfab:documentos:0618",
-        "femagfab:femagfab:documentos:0619",
-        "femagfab:femagfab:documentos:0620",
-    ):
-        assert SupplierDocument.get_or_none(SupplierDocument.source_key == key) is None
-
-    razones = {
-        exclusion.source_key: (exclusion.reason, exclusion.amount)
-        for exclusion in SupplierDocumentExclusion.select()
-    }
-    assert razones["femagfab:femagfab:movi:000000044151"] == (
-        SupplierDocumentExclusion.REASON_NO_QUANTITY,
-        Decimal("100000.00"),
-    )
-    assert razones["femagfab:femagfab:movi:000000044152"] == (
-        SupplierDocumentExclusion.REASON_WITHOUT_SUPPLIER,
-        Decimal("100000.00"),
-    )
-    assert razones["femagfab:femagfab:movi:000000044153"] == (
-        SupplierDocumentExclusion.REASON_BALANCE_OUT_OF_RANGE,
-        Decimal("50000.00"),
-    )
-    # #1068: los pagares no importados tampoco se excluyen, ni el de numero
-    # nativo, el fuera de rango o el sin proveedor.
-    for key in (
         "femagfab:femagfab:documentos:0616",
         "femagfab:femagfab:documentos:0617",
         "femagfab:femagfab:documentos:0618",
         "femagfab:femagfab:documentos:0619",
         "femagfab:femagfab:documentos:0620",
     ):
-        assert key not in razones
+        assert SupplierDocument.get_or_none(SupplierDocument.source_key == key) is None
+    assert SupplierDocument.select().count() == 4
 
 
 def _persona():
@@ -326,7 +266,7 @@ def _persona():
     return Supplier.get(Supplier.name == "COOP NUEVA ARGENTINA")
 
 
-def test_comp_repetido_en_el_legacy_se_importa_una_vez_y_luego_es_ya_importado(db):
+def test_comp_repetido_en_el_legacy_no_se_importa(db):
     from app.models.suppliers import SupplierDocument
     from app.services.supplier_document_import_service import (
         SupplierDocumentImportService,
@@ -341,9 +281,10 @@ def test_comp_repetido_en_el_legacy_se_importa_una_vez_y_luego_es_ya_importado(d
     )
     report = SupplierDocumentImportService(source=source).import_documents()
 
-    assert report.imported_tickets == 1
-    assert report.already_imported == 1
-    assert SupplierDocument.select().count() == 1
+    # #1123: ningun ticket se importa; el repetido se cuenta dos veces.
+    assert report.skipped_tickets == 2
+    assert report.already_imported == 0
+    assert SupplierDocument.select().count() == 0
 
 
 def test_import_documents_no_crece_en_consultas_con_tickets_ya_importados(db, monkeypatch):
@@ -393,7 +334,7 @@ def test_import_documents_no_crece_en_consultas_con_tickets_ya_importados(db, mo
         finally:
             monkeypatch.setattr(db, "execute_sql", original)
         assert report.already_imported == len(codigos)
-        assert report.imported_tickets == 0
+        assert report.skipped_tickets == 0
         return len(calls)
 
     cinco = preparar(5)
