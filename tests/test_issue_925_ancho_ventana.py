@@ -256,7 +256,8 @@ expected_texts = {
         "remittanceCalibrationButton": "Hoja de calibración",
     },
     "load_orders": {
-        "newLoadOrderButton": "Nuevo",
+        "newLoadOrderButton": "Nueva orden",
+        "createRemittanceLoadOrderButton": "Crear remito",
         "editLoadOrderButton": "Editar",
         "detailLoadOrderButton": "Ver detalle",
         "historyLoadOrderButton": "Historial",
@@ -304,7 +305,9 @@ for width, height in ((1366, 768), (1638, 969)):
         window._navigate_to_route(route)
         app.processEvents()
         page = window.stack.currentWidget()
-        assert collect_flows(page), route
+        # Órdenes usa una barra fija de acciones, sin FlowLayout.
+        if route != "load_orders":
+            assert collect_flows(page), route
         for object_name, expected_text in expected_texts[route].items():
             widget = page.findChild(QPushButton, object_name)
             assert widget is not None, (route, object_name)
@@ -315,17 +318,12 @@ for width, height in ((1366, 768), (1638, 969)):
             assert repair is not None
             assert repair.text().startswith("Reparar cta. corriente")
             assert not repair.isHidden()
-            actions_flow = None
-            for flow in collect_flows(page):
-                if any(
-                    flow.itemAt(i) is not None
-                    and flow.itemAt(i).widget() is repair
-                    for i in range(flow.count())
-                ):
-                    actions_flow = flow
-                    break
-            assert actions_flow is not None
-            assert actions_flow.itemAt(0).widget() is repair
+            bar = page.findChild(QFrame, "loadOrderSelectedBar")
+            assert bar is not None
+            bar_buttons = [b for b in bar.findChildren(QPushButton) if b.isVisible()]
+            assert len(bar_buttons) == 8, [b.text() for b in bar_buttons]
+            for b in bar_buttons:
+                assert b.width() >= b.fontMetrics().horizontalAdvance(b.text()) + 8, b.text()
         if route == "customer_ledger":
             more = page.findChild(QToolButton, "customerLedgerMoreActionsButton")
             assert more is not None and more.text() == "Acciones  ▾"

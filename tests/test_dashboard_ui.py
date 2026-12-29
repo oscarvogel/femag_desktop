@@ -74,13 +74,16 @@ def test_dashboard_new_load_order_navigates_and_opens_dialog(db):
     assert len(dialog_opened) == 1
 
 
-def test_dashboard_search_load_order_navigates_and_focuses_search(db):
+def test_dashboard_search_load_order_navigates_and_focuses_search(db, monkeypatch):
     from PyQt5.QtWidgets import QApplication, QLineEdit, QPushButton
 
     from app.models.security import User, UserProfile
     from app.services.permission_service import PermissionService
     from app.ui.desktop_app import FemagDesktopWindow
 
+    from app.ui.load_order_workspace_restore_extension import _restored_load_order_page
+
+    monkeypatch.setattr(FemagDesktopWindow, "_load_order_page", _restored_load_order_page)
     app = QApplication.instance() or QApplication([])
     PermissionService().seed_defaults()
     profile = UserProfile.get(UserProfile.name == "Administrador")
@@ -94,7 +97,7 @@ def test_dashboard_search_load_order_navigates_and_focuses_search(db):
     app.processEvents()
 
     assert window._current_route == "load_orders"
-    search_input = window.findChild(QLineEdit, "loadOrderSearchInput")
+    search_input = window.findChild(QLineEdit, "loadOrderQuickSearchInput")
     assert search_input is not None
 
 
