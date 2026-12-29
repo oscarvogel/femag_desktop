@@ -53,6 +53,12 @@ def _destruir_ventana_principal_al_terminar():
     ventanas principales y no se tocan.
     """
     yield
+    import sys
+
+    if "PyQt5" not in sys.modules:
+        # Procesos que corren sin PyQt5 (p. ej. el job del servidor webapp del
+        # CI): no hay ventanas que destruir y este import fallaría.
+        return
     from PyQt5 import sip
     from PyQt5.QtCore import QCoreApplication, QEvent
     from PyQt5.QtWidgets import QApplication
