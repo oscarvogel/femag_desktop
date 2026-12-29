@@ -21,6 +21,7 @@ from app.services.stock_service import (
     is_countable_in_bags,
 )
 from app.ui.form_feedback import FormFeedback
+from app.ui.grid_row_height import fit_row_heights
 
 HEADERS = ("Producto", "Bolsas contadas", "Equivale a (kg)", "Stock en el libro (kg)")
 
@@ -232,6 +233,7 @@ class StockInitialInventoryPage(QWidget):
             item = QTableWidgetItem(_kg(saldo))
             item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.entradas.setItem(indice, 3, item)
+        fit_row_heights(self.entradas)
         self._actualizar_equivalencia()
 
     def _bolsas_a_mostrar(self, producto_id: int, conteos: dict, bloqueado: bool) -> int:

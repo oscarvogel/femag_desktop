@@ -30,6 +30,7 @@ from app.services.client_payment_service import (
 )
 from app.ui.combo_autocomplete import enable_combo_autocomplete
 from app.ui.date_limits import limit_to_today
+from app.ui.grid_row_height import fit_row_heights
 from app.ui.money import configure_money_input
 
 
@@ -168,6 +169,7 @@ class ClientPaymentDialog(QDialog):
         self.details_table.setCellWidget(row, 1, reference)
         self.details_table.setCellWidget(row, 2, amount)
         self.details_table.setItem(row, 0, QTableWidgetItem())
+        fit_row_heights(self.details_table)
         self._refresh_total()
 
     def remove_selected_row(self) -> None:
@@ -178,6 +180,7 @@ class ClientPaymentDialog(QDialog):
         if row < 0:
             row = self.details_table.rowCount() - 1
         self.details_table.removeRow(row)
+        fit_row_heights(self.details_table)
         self._refresh_total()
 
     def _details(self) -> list[dict]:

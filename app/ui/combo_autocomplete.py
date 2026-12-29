@@ -174,6 +174,8 @@ class SearchableComboBox(QComboBox):
         enable_combo_autocomplete(self, placeholder=placeholder, hint=hint)
         line_edit = self.lineEdit()
         if line_edit is not None:
+            line_edit.setClearButtonEnabled(False)
+        if line_edit is not None:
             try:
                 line_edit.editingFinished.disconnect()
             except (TypeError, RuntimeError):
@@ -297,7 +299,7 @@ def enable_combo_autocomplete(
 
     line_edit = combo.lineEdit()
     if line_edit is not None:
-        line_edit.setClearButtonEnabled(True)
+        line_edit.setClearButtonEnabled(False)
         line_edit.setPlaceholderText(placeholder)
         if hint:
             line_edit.setToolTip(hint)

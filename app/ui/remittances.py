@@ -7,6 +7,7 @@ from peewee import prefetch
 from PyQt5.QtCore import QDate, QUrl, Qt
 from PyQt5.QtGui import QDesktopServices, QDoubleValidator
 from PyQt5.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDateEdit,
@@ -55,6 +56,7 @@ from app.ui.combo_autocomplete import (
     combo_current_data,
     commit_combo_text,
 )
+from app.ui.grid_row_height import fit_row_heights
 from app.ui.remittance_history_dialog import RemittanceHistoryDialog
 
 
@@ -73,6 +75,7 @@ class RemittanceDialog(QDialog):
         self.current_user = current_user
         self.remittance = remittance
         self._loaded_version: tuple | None = None
+        self._item_row_counter = 0
         self.setWindowTitle("Remito")
         self.resize(1080, 720)
         self.setMinimumSize(920, 650)
@@ -167,17 +170,15 @@ class RemittanceDialog(QDialog):
         detail_label.setObjectName("remittanceDetailTitle")
         root.addWidget(detail_label)
 
-        self.items = QTableWidget(0, 5)
+        self.items = QTableWidget(0, 6)
         self.items.setObjectName("remittanceItemsTable")
         self.items.setMinimumHeight(280)
         self.items.setHorizontalHeaderLabels(
-            ["Producto", "Cantidad", "Precio unit.", "Descripción impresa", "Subtotal"]
+            ["Producto", "Cantidad", "Precio unit.", "Descripción impresa", "Subtotal", "Quitar"]
         )
-        self.items.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.items.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.items.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.items.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.items.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        detail_header = self.items.horizontalHeader()
+        detail_header.setSectionResizeMode(0, QHeaderView.Stretch)
+        detail_header.setSectionResizeMode(3, QHeaderView.Stretch)
         root.addWidget(self.items, 1)
 
         add_row = QPushButton("+ Agregar producto")
@@ -252,6 +253,18 @@ class RemittanceDialog(QDialog):
             self._add_item_row()
         self._refresh_number_availability()
         self._refresh_total()
+        width, height = 1080, 720
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = min(width, max(self.minimumWidth(), available.width() - 40))
+            height = min(height, max(650, available.height() - 60))
+        self.resize(width, height)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fit_detail_columns()
+        fit_row_heights(self.items)
 
     @staticmethod
     def _add_search_item(combo: SearchableComboBox, label: str, value, columns: tuple) -> None:
@@ -479,11 +492,13 @@ class RemittanceDialog(QDialog):
     def _add_item_row(self, product_id=None, quantity="", description="", unit_price=None) -> None:
         row = self.items.rowCount()
         self.items.insertRow(row)
+        row_key = self._item_row_counter
+        self._item_row_counter += 1
         combo = SearchableComboBox(
             placeholder="Buscar producto...",
             search_headers=("Código", "Producto"),
         )
-        combo.setObjectName(f"remittanceItemProductInput{row}")
+        combo.setObjectName(f"remittanceItemProductInput{row_key}")
         for product in Product.select().where(Product.active == True).order_by(Product.name):  # noqa: E712
             self._add_search_item(
                 combo,
@@ -498,34 +513,124 @@ class RemittanceDialog(QDialog):
             if index >= 0:
                 combo.setCurrentIndex(index)
         quantity_input = QLineEdit(str(quantity))
-        quantity_input.setObjectName(f"remittanceItemQuantityInput{row}")
+        quantity_input.setObjectName(f"remittanceItemQuantityInput{row_key}")
         quantity_input.setPlaceholderText("0,000")
         quantity_input.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         quantity_input.setValidator(QDoubleValidator(0.001, 99999999999.999, 3, quantity_input))
         # El precio se autocompleta con la lista del cliente y queda editable:
         # el operador negocia y el valor corregido es el que se congela al emitir.
         price_input = QLineEdit("" if unit_price is None else f"{unit_price:.2f}")
-        price_input.setObjectName(f"remittanceItemPriceInput{row}")
+        price_input.setObjectName(f"remittanceItemPriceInput{row_key}")
         price_input.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         price_input.setValidator(QDoubleValidator(0, 99999999999.99, 2, price_input))
         price_input.editingFinished.connect(
-            lambda r=row, w=price_input: self._autofill_price(r, w)
+            lambda w=price_input: self._autofill_price(w)
         )
         description_input = QLineEdit(description)
-        description_input.setObjectName(f"remittanceItemDescriptionInput{row}")
+        description_input.setObjectName(f"remittanceItemDescriptionInput{row_key}")
         description_input.setPlaceholderText("Descripción que se imprimirá")
+        description_input.setCursorPosition(0)
+        description_input.setToolTip(description)
+        description_input.textChanged.connect(
+            lambda text, w=description_input: self._sync_description(w, text)
+        )
         subtotal_item = QTableWidgetItem("$ 0.00")
         subtotal_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         subtotal_item.setFlags(subtotal_item.flags() & ~Qt.ItemIsEditable)
         quantity_input.textChanged.connect(lambda _text: self._refresh_total())
         price_input.textChanged.connect(lambda _text: self._refresh_total())
+        remove_button = QPushButton("Quitar")
+        remove_button.setObjectName(f"remittanceItemRemoveButton{row_key}")
+        remove_button.setToolTip("Quitar este producto del remito")
+        remove_button.clicked.connect(
+            lambda _checked=False, button=remove_button: self._remove_item_row(button)
+        )
         self.items.setCellWidget(row, 0, combo)
         self.items.setCellWidget(row, 1, quantity_input)
         self.items.setCellWidget(row, 2, price_input)
         self.items.setCellWidget(row, 3, description_input)
         self.items.setItem(row, 4, subtotal_item)
+        self.items.setCellWidget(row, 5, remove_button)
+        fit_row_heights(self.items)
         if unit_price is None:
-            self._autofill_price(row, price_input)
+            self._autofill_price(price_input)
+        self._refresh_total()
+
+    @staticmethod
+    def _sync_description(field: QLineEdit, text: str) -> None:
+        """Tooltip con el texto completo; si no se edita, se muestra desde el inicio."""
+        field.setToolTip(text)
+        if not field.hasFocus():
+            field.setCursorPosition(0)
+
+    def _fit_detail_columns(self) -> None:
+        """Columnas fijas al contenido; Producto y Descripcion se reparten el resto."""
+        header = self.items.horizontalHeader()
+        required = {
+            column: header.sectionSizeHint(column) for column in (1, 2, 4, 5)
+        }
+        for row in range(self.items.rowCount()):
+            for column in (1, 2):
+                field = self.items.cellWidget(row, column)
+                if field is not None:
+                    text = field.text() or field.placeholderText()
+                    required[column] = max(
+                        required[column],
+                        field.fontMetrics().horizontalAdvance(text) + 16,
+                    )
+            subtotal = self.items.item(row, 4)
+            if subtotal is not None:
+                required[4] = max(
+                    required[4],
+                    self.items.fontMetrics().horizontalAdvance(subtotal.text()) + 16,
+                )
+            button = self.items.cellWidget(row, 5)
+            if button is not None:
+                required[5] = max(required[5], button.sizeHint().width() + 4)
+        for column, width in required.items():
+            self.items.setColumnWidth(column, width)
+        # El minimo del dialogo sale solo de los encabezados y los campos
+        # incrustados: el texto de Producto y Descripcion puede recortarse en
+        # el campo (se ve en el tooltip) sin agrandar la ventana.
+        stretch_min = max(header.sectionSizeHint(0), header.sectionSizeHint(3))
+        if self.isVisible():
+            overhead = self.width() - self.items.viewport().width()
+        else:
+            margins = self.layout().contentsMargins()
+            overhead = (
+                self.items.verticalScrollBar().sizeHint().width()
+                + 2 * self.items.frameWidth()
+                + margins.left()
+                + margins.right()
+            )
+        required_dialog = min(
+            1326,
+            sum(required.values()) + 2 * stretch_min + overhead,
+        )
+        if required_dialog > self.minimumWidth():
+            self.setMinimumWidth(required_dialog)
+        if self.width() < required_dialog:
+            self.resize(required_dialog, self.height())
+
+    def _item_row_for_widget(self, widget: QWidget) -> int:
+        """Fila actual del widget: los indices no sobreviven a quitar filas."""
+        for row in range(self.items.rowCount()):
+            for column in range(self.items.columnCount()):
+                if self.items.cellWidget(row, column) is widget:
+                    return row
+        return -1
+
+    def _remove_item_row(self, button: QPushButton) -> None:
+        """Quita la fila del boton; si era la ultima deja una fila vacia."""
+        row = self._item_row_for_widget(button)
+        if row < 0:
+            return
+        if self.items.rowCount() <= 1:
+            self.items.removeRow(row)
+            self._add_item_row()
+            return
+        self.items.removeRow(row)
+        fit_row_heights(self.items)
         self._refresh_total()
 
     @staticmethod
@@ -577,10 +682,14 @@ class RemittanceDialog(QDialog):
             self.total_hint_label.clear()
             self.total_hint_label.hide()
             self.total_value_label.setToolTip("")
+        self._fit_detail_columns()
 
-    def _autofill_price(self, row: int, price_input: QLineEdit) -> None:
+    def _autofill_price(self, price_input: QLineEdit) -> None:
         """Sugiere el precio de la lista del cliente si el campo esta vacio."""
         if price_input.text().strip():
+            return
+        row = self._item_row_for_widget(price_input)
+        if row < 0:
             return
         product_widget = self.items.cellWidget(row, 0)
         product_id = combo_current_data(product_widget) if product_widget is not None else None

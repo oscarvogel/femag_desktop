@@ -37,6 +37,7 @@ from app.models.treasury import CashAccount
 from app.services.supplier_cancellation_service import AccountAmount, NoteApplication
 from app.services.treasury_service import TreasuryError, TreasuryService
 from app.ui.money import configure_money_input
+from app.ui.grid_row_height import fit_row_heights
 from app.ui.supplier_payment_dialog import format_money
 
 ZERO = Decimal("0.00")
@@ -172,6 +173,7 @@ class SupplierCancellationDialog(QDialog):
             spin.valueChanged.connect(self._refresh_totals)
             self.notes_table.setCellWidget(row_index, 3, spin)
             self._note_spins.append(spin)
+        fit_row_heights(self.notes_table)
         for column, width in enumerate((90, 140, 120)):
             self.notes_table.setColumnWidth(column, width)
         root.addWidget(self.notes_table, 1)
@@ -344,6 +346,7 @@ class SupplierCancellationDialog(QDialog):
             )
             self.accounts_table.setCellWidget(row, 4, button)
             self._account_buttons.append(button)
+        fit_row_heights(self.accounts_table)
         for column, width in enumerate((220, 90, 140, 150)):
             self.accounts_table.setColumnWidth(column, width)
         self._update_account_notice()

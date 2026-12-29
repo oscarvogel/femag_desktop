@@ -34,6 +34,7 @@ from app.services.whatsapp_configuration_service import (
     WhatsAppCentralConfiguration,
     WhatsAppCentralConfigurationService,
 )
+from app.ui.grid_row_height import fit_row_heights
 
 
 class WhatsAppConfigurationDialog(QDialog):
@@ -485,6 +486,7 @@ class WhatsAppConfigurationPage(QWidget):
                 combo.addItem(label, instance_id)
             combo.setCurrentIndex(max(0, combo.findData(current or None)))
             self.users_table.setCellWidget(row, 2, combo)
+        fit_row_heights(self.users_table)
 
     def _save_user_assignments(self) -> None:
         if not self._allowed():
