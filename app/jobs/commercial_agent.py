@@ -1,19 +1,27 @@
-"""Agente comercial — etapa 1: simulación y bandeja de oportunidades (#1125).
+"""Agente comercial — detección, bandeja y conversación (#1125).
 
-Comandos:
+Comandos de la etapa 1 (detección y bandeja, sin envíos):
 
     python -m app.jobs.commercial_agent simulate --client-id 123 --as-of 2026-12-29
     python -m app.jobs.commercial_agent snapshot --as-of 2026-12-29
     python -m app.jobs.commercial_agent inbox --status nueva
 
-``simulate`` es una simulación manual y reproducible: sólo lee datos, no
-escribe en la base ni envía mensajes. ``snapshot`` actualiza la bandeja
-persistente (tabla propia ``commercial_opportunity``) y respeta el seguimiento
-humano ya cargado. ``inbox`` lista la bandeja sin modificar nada.
+Comandos del tramo B1 (motor conversacional, sin red saliente):
+
+    python -m app.jobs.commercial_agent draft --opportunity-id 7
+    python -m app.jobs.commercial_agent reply --client-id 123 --message "..."
+    python -m app.jobs.commercial_agent reply --conversation-id 3 --message "..."
+
+``simulate``, ``draft`` y ``reply`` sin ``--save`` son simulaciones manuales y
+reproducibles: sólo leen datos, no escriben en la base ni envían mensajes.
+``snapshot`` actualiza la bandeja persistente (tabla propia
+``commercial_opportunity``) y respeta el seguimiento humano ya cargado.
+``draft --save`` y ``reply --save`` guardan la conversación y los mensajes
+como borrador en las tablas propias del agente; nunca envían a WhatsApp.
 
 La configuración de umbrales se lee de variables de entorno
 (``FEMAG_COMMERCIAL_AGENT_*`` y las de recompra gerencial) y se puede pisar
-por línea de comando.
+por línea de comando. La de la IA usa ``FEMAG_COMMERCIAL_AGENT_AI_*``.
 """
 
 from __future__ import annotations
@@ -80,6 +88,33 @@ def build_parser() -> argparse.ArgumentParser:
     inbox.add_argument("--client-id", type=int, default=None)
     inbox.add_argument("--include-closed", action="store_true")
     inbox.add_argument("--due-on", type=_parse_date, default=None)
+
+    draft = subparsers.add_parser(
+        "draft",
+        help="Redacta el primer contacto de una oportunidad (sin enviar).",
+    )
+    draft.add_argument("--opportunity-id", type=int, required=True)
+    draft.add_argument("--as-of", type=_parse_date, default=None)
+    draft.add_argument(
+        "--save",
+        action="store_true",
+        help="Guarda la conversación y el borrador en las tablas del agente.",
+    )
+
+    reply = subparsers.add_parser(
+        "reply",
+        help="Procesa un mensaje entrante y redacta la respuesta (sin enviar).",
+    )
+    reply.add_argument("--conversation-id", type=int, default=None)
+    reply.add_argument("--client-id", type=int, default=None)
+    reply.add_argument("--opportunity-id", type=int, default=None)
+    reply.add_argument("--message", required=True)
+    reply.add_argument("--gateway-message-id", default=None)
+    reply.add_argument(
+        "--save",
+        action="store_true",
+        help="Guarda el entrante, el borrador de respuesta y las señales.",
+    )
 
     return parser
 
@@ -173,6 +208,56 @@ def run_inbox(
         database.close()
 
 
+def run_draft(
+    *,
+    opportunity_id: int,
+    save: bool = False,
+    as_of: date | None = None,
+) -> dict:
+    """Primer contacto de una oportunidad; sin ``save`` no escribe nada."""
+
+    from app.services.commercial_conversation_service import (
+        CommercialConversationService,
+    )
+
+    database = _connect(write=save)
+    try:
+        return CommercialConversationService().draft_first_contact(
+            opportunity_id=opportunity_id, save=save, as_of=as_of
+        )
+    finally:
+        database.close()
+
+
+def run_reply(
+    *,
+    text: str,
+    client_id: int | None = None,
+    conversation_id: int | None = None,
+    opportunity_id: int | None = None,
+    gateway_message_id: str | None = None,
+    save: bool = False,
+) -> dict:
+    """Respuesta a un entrante; sin ``save`` no escribe nada."""
+
+    from app.services.commercial_conversation_service import (
+        CommercialConversationService,
+    )
+
+    database = _connect(write=save)
+    try:
+        return CommercialConversationService().reply_to_inbound(
+            text=text,
+            client_id=client_id,
+            conversation_id=conversation_id,
+            opportunity_id=opportunity_id,
+            save=save,
+            gateway_message_id=gateway_message_id,
+        )
+    finally:
+        database.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "simulate":
@@ -185,6 +270,29 @@ def main(argv: list[str] | None = None) -> int:
         payload = run_snapshot(
             as_of=args.as_of, settings=_settings_from_args(args)
         )
+    elif args.command == "draft":
+        try:
+            payload = run_draft(
+                opportunity_id=args.opportunity_id,
+                save=args.save,
+                as_of=args.as_of,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
+    elif args.command == "reply":
+        try:
+            payload = run_reply(
+                text=args.message,
+                client_id=args.client_id,
+                conversation_id=args.conversation_id,
+                opportunity_id=args.opportunity_id,
+                gateway_message_id=args.gateway_message_id,
+                save=args.save,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
     else:
         payload = run_inbox(
             status=args.status,

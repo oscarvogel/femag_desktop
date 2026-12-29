@@ -1,5 +1,10 @@
 from app.models.agent import AgentUsage, AgentUsageDaily
-from app.models.commercial_agent import CommercialOpportunity
+from app.models.commercial_agent import (
+    CommercialConversation,
+    CommercialMessage,
+    CommercialOpportunity,
+    CommercialSignal,
+)
 from app.models.audit import AuditLog
 from app.models.client_agenda import ClientAgendaEntry
 from app.models.payments import ClientPayment, ClientPaymentDetail, PaymentMethod
@@ -168,4 +173,7 @@ AGENT_MODELS = [
     AgentUsage,
     AgentUsageDaily,
     CommercialOpportunity,
+    CommercialConversation,
+    CommercialMessage,
+    CommercialSignal,
 ]
