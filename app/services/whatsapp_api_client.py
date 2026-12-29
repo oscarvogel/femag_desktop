@@ -17,7 +17,11 @@ TERMINAL_STATUSES = {"delivered", "read", "failed"}
 
 
 class WhatsAppApiError(RuntimeError):
-    pass
+    """Error del gateway. ``status_code`` es None si no hubo respuesta HTTP."""
+
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -121,7 +125,10 @@ class WhatsAppApiClient:
             message = payload.get("error") or payload.get("message")
         except Exception:
             message = None
-        return WhatsAppApiError(message or f"El gateway respondió HTTP {exc.code}.")
+        return WhatsAppApiError(
+            message or f"El gateway respondió HTTP {exc.code}.",
+            status_code=exc.code,
+        )
 
     def _get(self, path: str):
         request = Request(

@@ -13,6 +13,7 @@ igual que lo hace el circuito de órdenes/presupuestos.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -25,18 +26,25 @@ from app.services.pricing import price_for_client_list
 from app.services.stock_service import StockService
 
 ARGENTINA_TZ = timezone(timedelta(hours=-3))
+SEND_MODES = ("off", "dry_run", "pilot")
 
 
-def argentina_today(now: datetime | None = None) -> date:
+def argentina_now(now: datetime | None = None) -> datetime:
+    """Mismo instante en hora de Argentina (los valores ingenuos son UTC)."""
+
     moment = now or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(ARGENTINA_TZ).date()
+    return moment.astimezone(ARGENTINA_TZ)
+
+
+def argentina_today(now: datetime | None = None) -> date:
+    return argentina_now(now).date()
 
 
 @dataclass(frozen=True)
 class CommercialAgentSettings:
-    """Parámetros del motor conversacional (etapa 2, tramo B1)."""
+    """Parámetros del motor conversacional (etapa 2, tramos B1 y B2)."""
 
     company_key: str = "femag"
     instance_id: str | None = None
@@ -49,6 +57,25 @@ class CommercialAgentSettings:
     ai_base_url: str = "https://api.minimax.io/v1"
     ai_api_key: str = ""
     ai_enabled: bool = False
+
+    # Envío controlado por WhatsApp (tramo B2). Por defecto apagado.
+    send_mode: str = "off"
+    allowlist: tuple[str, ...] = ()
+    gateway_base_url: str = ""
+    gateway_api_key: str = ""
+    gateway_timeout_seconds: float = 15.0
+    gateway_poll_limit: int = 50
+    gateway_poll_max_pages: int = 3
+    dispatch_limit: int = 20
+    schedule_weekdays: tuple[int, ...] = (1, 2, 3, 4, 5)
+    schedule_start: str = "09:00"
+    schedule_end: str = "18:00"
+    max_outbound_per_day: int = 20
+    max_outbound_per_conversation_per_day: int = 2
+    max_send_attempts: int = 3
+    retry_backoff_seconds: int = 300
+    max_retry_backoff_seconds: int = 3600
+    kill_switch: bool = False
 
     @classmethod
     def from_env(cls, env=None) -> "CommercialAgentSettings":
@@ -70,10 +97,44 @@ class CommercialAgentSettings:
             except ValueError:
                 return default
 
+        def boolean(name: str, default: bool = False) -> bool:
+            fallback = "1" if default else "0"
+            return text(name, fallback).lower() in {"1", "true", "yes", "si", "sí", "on"}
+
+        def items(name: str) -> tuple[str, ...]:
+            raw = text(name, "")
+            if not raw:
+                return ()
+            return tuple(
+                part for part in re.split(r"[,;\s]+", raw) if part
+            )
+
+        def weekdays(name: str, default: tuple[int, ...]) -> tuple[int, ...]:
+            parsed: list[int] = []
+            for part in items(name):
+                try:
+                    value = int(part)
+                except ValueError:
+                    continue
+                if 1 <= value <= 7 and value not in parsed:
+                    parsed.append(value)
+            return tuple(sorted(parsed)) if parsed else default
+
         provider = text("FEMAG_COMMERCIAL_AGENT_AI_PROVIDER", "minimax").lower()
         api_key = text("FEMAG_COMMERCIAL_AGENT_AI_API_KEY", "")
         enabled = provider not in {"", "disabled", "none", "off"} and bool(api_key)
         instance_id = text("FEMAG_COMMERCIAL_AGENT_INSTANCE_ID", "") or None
+        kill_switch = boolean("FEMAG_COMMERCIAL_AGENT_KILL_SWITCH")
+        raw_mode = text("FEMAG_COMMERCIAL_AGENT_SEND_MODE", "off").lower()
+        send_mode = raw_mode if raw_mode in SEND_MODES else "off"
+        if kill_switch:
+            send_mode = "off"
+        max_retry = max(
+            1, integer("FEMAG_COMMERCIAL_AGENT_MAX_RETRY_BACKOFF_SECONDS", 3600)
+        )
+        retry_base = max(
+            0, integer("FEMAG_COMMERCIAL_AGENT_RETRY_BACKOFF_SECONDS", 300)
+        )
         return cls(
             company_key=text("FEMAG_COMMERCIAL_AGENT_COMPANY_KEY", "femag"),
             instance_id=instance_id,
@@ -94,11 +155,58 @@ class CommercialAgentSettings:
             ).rstrip("/"),
             ai_api_key=api_key,
             ai_enabled=enabled,
+            send_mode=send_mode,
+            allowlist=items("FEMAG_COMMERCIAL_AGENT_ALLOWLIST"),
+            gateway_base_url=text(
+                "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL", ""
+            ).rstrip("/"),
+            gateway_api_key=text("FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY", ""),
+            gateway_timeout_seconds=max(
+                1.0, number("FEMAG_COMMERCIAL_AGENT_GATEWAY_TIMEOUT_SECONDS", 15.0)
+            ),
+            gateway_poll_limit=max(
+                1, min(1000, integer("FEMAG_COMMERCIAL_AGENT_GATEWAY_POLL_LIMIT", 50))
+            ),
+            gateway_poll_max_pages=max(
+                1, integer("FEMAG_COMMERCIAL_AGENT_GATEWAY_POLL_MAX_PAGES", 3)
+            ),
+            dispatch_limit=max(
+                1, integer("FEMAG_COMMERCIAL_AGENT_DISPATCH_LIMIT", 20)
+            ),
+            schedule_weekdays=weekdays(
+                "FEMAG_COMMERCIAL_AGENT_SCHEDULE_WEEKDAYS", (1, 2, 3, 4, 5)
+            ),
+            schedule_start=text("FEMAG_COMMERCIAL_AGENT_SCHEDULE_START", "09:00"),
+            schedule_end=text("FEMAG_COMMERCIAL_AGENT_SCHEDULE_END", "18:00"),
+            max_outbound_per_day=max(
+                0, integer("FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_DAY", 20)
+            ),
+            max_outbound_per_conversation_per_day=max(
+                0,
+                integer(
+                    "FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_CONVERSATION_PER_DAY", 2
+                ),
+            ),
+            max_send_attempts=max(
+                1, integer("FEMAG_COMMERCIAL_AGENT_MAX_SEND_ATTEMPTS", 3)
+            ),
+            retry_backoff_seconds=retry_base,
+            max_retry_backoff_seconds=max_retry,
+            kill_switch=kill_switch,
         )
 
     @property
     def conversation_instance(self) -> str:
         return self.instance_id or "simulacion"
+
+    @property
+    def gateway_enabled(self) -> bool:
+        return bool(
+            self.gateway_base_url
+            and self.gateway_api_key
+            and self.instance_id
+            and not self.kill_switch
+        )
 
 
 def build_ai_provider(settings: CommercialAgentSettings):

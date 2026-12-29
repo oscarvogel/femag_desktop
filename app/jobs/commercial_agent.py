@@ -12,16 +12,33 @@ Comandos del tramo B1 (motor conversacional, sin red saliente):
     python -m app.jobs.commercial_agent reply --client-id 123 --message "..."
     python -m app.jobs.commercial_agent reply --conversation-id 3 --message "..."
 
+Comandos del tramo B2 (WhatsApp controlado; el envío real sólo con
+``FEMAG_COMMERCIAL_AGENT_SEND_MODE=pilot``, allowlist y gateway configurado):
+
+    python -m app.jobs.commercial_agent poll --dry-run
+    python -m app.jobs.commercial_agent poll
+    python -m app.jobs.commercial_agent send --dry-run
+    python -m app.jobs.commercial_agent send
+    python -m app.jobs.commercial_agent sync-status
+    python -m app.jobs.commercial_agent run
+    python -m app.jobs.commercial_agent pause --conversation-id 3 --by "Dante"
+    python -m app.jobs.commercial_agent resume --conversation-id 3 --by "Dante"
+    python -m app.jobs.commercial_agent escalations
+    python -m app.jobs.commercial_agent metrics --days 30
+
 ``simulate``, ``draft`` y ``reply`` sin ``--save`` son simulaciones manuales y
 reproducibles: sólo leen datos, no escriben en la base ni envían mensajes.
 ``snapshot`` actualiza la bandeja persistente (tabla propia
 ``commercial_opportunity``) y respeta el seguimiento humano ya cargado.
 ``draft --save`` y ``reply --save`` guardan la conversación y los mensajes
 como borrador en las tablas propias del agente; nunca envían a WhatsApp.
+``poll --dry-run`` y ``send --dry-run`` no escriben ni llaman a la red de
+envío; ``send`` en modo ``off`` (el defecto) tampoco envía nada.
 
 La configuración de umbrales se lee de variables de entorno
 (``FEMAG_COMMERCIAL_AGENT_*`` y las de recompra gerencial) y se puede pisar
-por línea de comando. La de la IA usa ``FEMAG_COMMERCIAL_AGENT_AI_*``.
+por línea de comando. La de la IA usa ``FEMAG_COMMERCIAL_AGENT_AI_*``; la del
+gateway de WhatsApp, ``FEMAG_COMMERCIAL_AGENT_GATEWAY_*``.
 """
 
 from __future__ import annotations
@@ -115,6 +132,70 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Guarda el entrante, el borrador de respuesta y las señales.",
     )
+
+    poll = subparsers.add_parser(
+        "poll",
+        help="Lee mensajes entrantes del gateway y redacta respuestas (sin enviar).",
+    )
+    poll.add_argument("--limit", type=int, default=None)
+    poll.add_argument("--max-pages", type=int, default=None)
+    poll.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Sólo informa qué se procesaría; no escribe ni llama a la IA.",
+    )
+
+    send = subparsers.add_parser(
+        "send",
+        help="Procesa el outbox según el modo configurado (off/dry_run/pilot).",
+    )
+    send.add_argument("--message-id", type=int, default=None)
+    send.add_argument("--limit", type=int, default=None)
+    send.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Evalúa la política de envío sin escribir ni llamar al gateway.",
+    )
+
+    sync_status = subparsers.add_parser(
+        "sync-status",
+        help="Consulta el gateway y actualiza el estado de los envíos no terminales.",
+    )
+    sync_status.add_argument("--limit", type=int, default=50)
+
+    run = subparsers.add_parser(
+        "run",
+        help="Un ciclo completo: polling entrante y luego outbox.",
+    )
+    run.add_argument("--limit", type=int, default=None)
+    run.add_argument("--dry-run", action="store_true")
+
+    pause = subparsers.add_parser(
+        "pause",
+        help="Pausa humana: la conversación deja de enviar automáticamente.",
+    )
+    pause.add_argument("--conversation-id", type=int, required=True)
+    pause.add_argument("--by", default="humano")
+    pause.add_argument("--note", default=None)
+
+    resume = subparsers.add_parser(
+        "resume",
+        help="Devuelve al agente una conversación pausada o escalada.",
+    )
+    resume.add_argument("--conversation-id", type=int, required=True)
+    resume.add_argument("--by", default="humano")
+
+    escalations = subparsers.add_parser(
+        "escalations",
+        help="Lista las conversaciones escaladas para revisión humana.",
+    )
+    escalations.add_argument("--limit", type=int, default=50)
+
+    metrics = subparsers.add_parser(
+        "metrics",
+        help="Resumen de conversaciones, mensajes, señales y escalamientos.",
+    )
+    metrics.add_argument("--days", type=int, default=30)
 
     return parser
 
@@ -258,6 +339,115 @@ def run_reply(
         database.close()
 
 
+def _messaging(settings=None):
+    from app.services.commercial_agent_context import CommercialAgentSettings
+    from app.services.commercial_agent_messaging import CommercialMessagingService
+
+    return CommercialMessagingService(
+        settings or CommercialAgentSettings.from_env()
+    )
+
+
+def run_poll(
+    *,
+    limit: int | None = None,
+    max_pages: int | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Lee entrantes del gateway; con ``dry_run`` no escribe."""
+
+    database = _connect(write=not dry_run)
+    try:
+        return _messaging().poll_inbound(
+            limit=limit, dry_run=dry_run, max_pages=max_pages
+        )
+    finally:
+        database.close()
+
+
+def run_send(
+    *,
+    message_id: int | None = None,
+    limit: int | None = None,
+    dry_run: bool = False,
+    settings=None,
+) -> dict:
+    """Procesa el outbox; fuera de ``pilot`` no llama al gateway de envío."""
+
+    from app.services.commercial_agent_context import CommercialAgentSettings
+
+    effective = settings or CommercialAgentSettings.from_env()
+    mode = "dry_run" if dry_run else effective.send_mode
+    write = bool(mode == "pilot" and not effective.kill_switch)
+    database = _connect(write=write)
+    try:
+        return _messaging(effective).dispatch_outbox(
+            message_id=message_id, limit=limit, dry_run=dry_run
+        )
+    finally:
+        database.close()
+
+
+def run_sync_status(*, limit: int = 50) -> dict:
+    database = _connect(write=True)
+    try:
+        return _messaging().refresh_statuses(limit=limit)
+    finally:
+        database.close()
+
+
+def run_cycle(*, limit: int | None = None, dry_run: bool = False) -> dict:
+    """Un ciclo de servicio: polling entrante y luego outbox."""
+
+    database = _connect(write=not dry_run)
+    try:
+        service = _messaging()
+        polled = service.poll_inbound(limit=limit, dry_run=dry_run)
+        sent = service.dispatch_outbox(limit=limit, dry_run=dry_run)
+        return {"poll": polled, "send": sent}
+    finally:
+        database.close()
+
+
+def run_pause(
+    *, conversation_id: int, by: str = "humano", note: str | None = None
+) -> dict:
+    database = _connect(write=True)
+    try:
+        return _messaging().pause_conversation(
+            conversation_id=conversation_id, by=by, note=note
+        )
+    finally:
+        database.close()
+
+
+def run_resume(*, conversation_id: int, by: str = "humano") -> dict:
+    database = _connect(write=True)
+    try:
+        return _messaging().resume_conversation(
+            conversation_id=conversation_id, by=by
+        )
+    finally:
+        database.close()
+
+
+def run_escalations(*, limit: int = 50) -> dict:
+    database = _connect(write=False)
+    try:
+        rows = _messaging().list_escalations(limit=limit)
+        return {"count": len(rows), "escalations": rows}
+    finally:
+        database.close()
+
+
+def run_metrics(*, days: int = 30) -> dict:
+    database = _connect(write=False)
+    try:
+        return _messaging().metrics(days=days)
+    finally:
+        database.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "simulate":
@@ -293,6 +483,44 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(json.dumps({"error": str(exc)}, ensure_ascii=False))
             return 1
+    elif args.command == "poll":
+        payload = run_poll(
+            limit=args.limit,
+            max_pages=args.max_pages,
+            dry_run=args.dry_run,
+        )
+    elif args.command == "send":
+        payload = run_send(
+            message_id=args.message_id,
+            limit=args.limit,
+            dry_run=args.dry_run,
+        )
+    elif args.command == "sync-status":
+        payload = run_sync_status(limit=args.limit)
+    elif args.command == "run":
+        payload = run_cycle(limit=args.limit, dry_run=args.dry_run)
+    elif args.command == "pause":
+        try:
+            payload = run_pause(
+                conversation_id=args.conversation_id,
+                by=args.by,
+                note=args.note,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
+    elif args.command == "resume":
+        try:
+            payload = run_resume(
+                conversation_id=args.conversation_id, by=args.by
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
+    elif args.command == "escalations":
+        payload = run_escalations(limit=args.limit)
+    elif args.command == "metrics":
+        payload = run_metrics(days=args.days)
     else:
         payload = run_inbox(
             status=args.status,
