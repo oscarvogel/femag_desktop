@@ -259,6 +259,11 @@ def test_prompt_v3_apunta_a_vender_cotiza_la_lista_del_cliente_y_no_habla_de_sto
     assert "proponé retomar lo que venía comprando" in system
     assert "No calcules totales, subtotales ni importes por cantidad" in system
     assert "No inventes nombres de personas, áreas, empresas" in system
+    assert "No inventes ni derives nombres de personas" in system
+    assert "Escribí siempre en español argentino" in system
+    assert "tono cercano y natural" in system
+    assert "no vuelvas a saludar" in system
+    assert "no repitas el precio si ya lo cotizaste" in system
     assert "No termines con preguntas genéricas" in system
     assert '"objetivo": "respuesta"' in user
     assert '"mensaje_cliente": "hola, ¿qué querés?"' in user

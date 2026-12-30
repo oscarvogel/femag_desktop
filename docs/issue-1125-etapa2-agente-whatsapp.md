@@ -59,7 +59,9 @@ Nada de esta etapa contacta clientes reales.
   hechos o por el texto del cliente. **No hay datos de stock en los hechos** y
   el prompt prohíbe afirmar falta de stock o indisponibilidad; si el cliente
   pregunta por stock o plazos, el agente responde que un vendedor de FEMAG lo
-  confirma.
+  confirma. El tono es cercano y natural (español argentino): no repite saludo
+  ni presentación si ya lo hizo, no repite el precio ya cotizado y evita
+  fórmulas de formulario; prohíbe palabras o caracteres de otros idiomas.
 - Reutiliza `AIProvider` + `complete_logged` y registra cada llamada en
   `agent_usage` (`feature = comercial_whatsapp`, sin contenido ni secretos),
   con `user_id = None` porque el proceso es headless.
