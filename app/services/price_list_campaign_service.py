@@ -56,7 +56,7 @@ VARIABLE_LISTA = "{lista}"
 VARIABLE_EMPRESA = "{empresa}"
 
 MENSAJE_POR_DEFECTO = (
-    "Hola {cliente}, adjuntamos la lista de precios {lista} de {empresa}. "
+    "Hola {cliente}, adjuntamos la lista de precios de {empresa}. "
     "Quedamos a disposición."
 )
 
