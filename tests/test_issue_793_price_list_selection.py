@@ -575,3 +575,76 @@ def test_el_intervalo_configurado_se_mantiene(db, tmp_path, intervalo):
     # El motor espera después de cada envío; lo que importa es que nunca sea menos del intervalo.
     assert len(reloj.esperas) >= 2
     assert all(espera >= intervalo for espera in reloj.esperas)
+
+
+def test_reabrir_campana_conserva_seleccion_y_no_repite_intentos(db, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from app.ui import price_list_send_page as ui
+    from app.services.price_list_resume import ColaLista
+    from app.models.whatsapp import WhatsAppEnvio
+
+    _clientes(6)
+    app, pagina = _preparar(db, 6, tmp_path)
+    pagina._deseleccionar_todos()
+    _marcar(pagina, [0, 2, 3, 5], app=app)
+    pagina.confirmacion_check.setChecked(True)
+    pagina.lote_spin.setValue(2)
+    pagina._envios = gateway = _EnviosFalsos()
+    workers = []
+    pool = SimpleNamespace(start=workers.append)
+    monkeypatch.setattr(ui.QThreadPool, "globalInstance", staticmethod(lambda: pool))
+    pagina._pedir_confirmacion_envio = lambda *a, **kw: True
+    pagina._iniciar_envio()
+    runner = workers.pop().runner
+    runner.dormir = lambda _: None
+    cola = ColaLista.cargar(pagina.operador)
+    assert cola and ColaLista.cargar("otro") is None
+    assert runner.run().detenido_por == "lote_inicial"
+    WhatsAppEnvio.update(estado="processing").execute()
+    # Corte después de reservar el tercero y antes de conocer la respuesta.
+    runner._crear_envio(runner.pendientes[2])
+    pagina.close()
+
+    app, nueva = _pagina()
+    nueva._envios = gateway
+    nueva.resize(1100, 540)
+    nueva.setAttribute(ui.Qt.WA_DontShowOnScreen)
+    nueva.show()
+    app.processEvents()
+    barra = nueva.scroll.verticalScrollBar()
+    assert barra.maximum() > 0
+    for posicion in (0, barra.maximum()):
+        barra.setValue(posicion)
+        app.processEvents()
+        assert nueva.continuar.isEnabled() and nueva.continuar.isVisible()
+        assert nueva.rect().contains(nueva.continuar.geometry())
+    nueva.grab().save(str(tmp_path / "continuar.png"))
+    assert ui.intentos_previos(cola.config, None, cola.instancia) == {
+        d.client_id for d in runner.pendientes[:3]
+    }
+    assert not ui.intentos_previos(cola.config, None, "otra")
+    from pathlib import Path
+    pdf = Path(cola.config.pdf_path)
+    original = pdf.read_bytes()
+    pdf.write_bytes(original + b"modificado")
+    with pytest.raises(ValueError, match="PDF"):
+        cola.recuperar(cola.instancia)
+    pdf.write_bytes(original)
+    with pytest.raises(ValueError, match="línea"):
+        cola.recuperar("otra")
+    nueva._pedir_confirmacion_envio = lambda *a, **kw: False
+    nueva.continuar.click()
+    assert not workers
+    nueva._pedir_confirmacion_envio = lambda *a, **kw: True
+    nueva.continuar.click()
+    otra = workers.pop().runner
+    assert otra.clave == runner.clave
+    assert otra.pendientes == runner.pendientes[3:]
+    otra.dormir = lambda _: None
+    resultado = otra.run()
+    nueva._al_terminar(resultado)
+    assert gateway.llamadas == 3
+    assert ColaLista.cargar(nueva.operador) is None
+    assert not nueva.continuar.isEnabled()
+    nueva.close()
