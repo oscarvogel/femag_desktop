@@ -382,3 +382,20 @@ def test_error_de_consulta_con_id_no_repite_la_subida(tmp_path, db):
     runner, _, gateway = _runner(tmp_path, [_pendiente()], envios=Gateway())
     runner.run()
     assert gateway.llamadas == 1
+
+
+def test_el_motor_lee_el_tope_central_al_retomar(db, tmp_path):
+    from app.models.system import AppParameter
+    from app.services.price_list_daily_limit import CLAVE
+
+    fila = AppParameter.create(key=CLAVE, value="1")
+    pendientes = [_pendiente(i, f"549115308867{i}") for i in range(3)]
+    runner, _, gateway = _runner(tmp_path, pendientes)
+    resultado = runner.run()
+    assert resultado.enviados == 1
+    assert "Continuar envío" in resultado.motivo
+    fila.value = "2"
+    fila.save()
+    otro, _, _ = _runner(tmp_path, pendientes[1:], envios=gateway)
+    assert otro.run().enviados == 1
+    assert gateway.llamadas == 2
