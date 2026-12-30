@@ -432,6 +432,10 @@ Nota sobre S02 y S15: la clasificación R4 aplica cuando la importación o sincr
 
 El servicio `price_list_daily_limit.guardar_limite` revalida permisos y valor previo, y audita en la misma transacción. El cambio de este parámetro tiene deuda de cobertura `SECURITY_BLOCKED` (R4). La interfaz agéntica queda pendiente del doble control y las pruebas de paridad de #1074. La excepción de credenciales de X02 se mantiene separada.
 
+**Envío diurno de listas · #705**. Operación masiva R4 con deuda de cobertura `SECURITY_BLOCKED` pendiente del doble control y la paridad de #1074. La confirmación se realiza en el escritorio. El motor agrupa por teléfono normalizado y usa «equipo» para el marcador de cliente de un número compartido. El modo diurno admite solo celulares seleccionados y descuenta los intentos previos del mismo usuario, línea, lista y nombre de archivo, incluso sin entrega confirmada. Revisar el total antes de enviar.
+
+Al confirmar en horario argentino, el envío diurno opera de 08 a 20 ese día y de 08 a 12 el siguiente, cada 120 a 132 segundos sin pausa de lote inicial. Si llega al cupo o al cierre del primer día, espera hasta las 08 con FEMAG abierto y el equipo encendido. Revalida usuario, línea, cola, teléfonos y PDF al despertar. Tras cerrar el escritorio hay que retomar manualmente. Al vencer la segunda ventana se conservan los pendientes sin extender las fechas. El horario regula el inicio de las solicitudes, no la entrega del proveedor.
+
 ---
 
 ## 7. Hallazgos de seguridad, auditoría y consistencia

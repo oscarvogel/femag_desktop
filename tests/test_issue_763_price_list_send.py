@@ -399,3 +399,63 @@ def test_el_motor_lee_el_tope_central_al_retomar(db, tmp_path):
     otro, _, _ = _runner(tmp_path, pendientes[1:], envios=gateway)
     assert otro.run().enviados == 1
     assert gateway.llamadas == 2
+
+
+def test_motor_agrupa_81_fichas_del_mismo_vendedor_antes_del_lote(db, tmp_path):
+    pendientes = [_pendiente(i) for i in range(1, 82)]
+    runner, _, gateway = _runner(tmp_path, pendientes, lote_inicial=1)
+    resultado = runner.run()
+    assert resultado.terminada
+    assert resultado.enviados == gateway.llamadas == 1
+
+
+@pytest.mark.parametrize("hora, minuto, dia, espera", [
+    (7, 59, 0, 60), (8, 0, 0, 0), (19, 59, 0, 0),
+    (20, 0, 0, 43200), (7, 59, 1, 60), (8, 0, 1, 0),
+    (11, 59, 1, 0), (12, 0, 1, None), (9, 0, 2, None),
+])
+def test_ventanas_locales_no_se_repiten(hora, minuto, dia, espera):
+    from app.services.price_list_send_service import HorarioDiurno, ZONA
+
+    base = datetime(2026, 12, 30, hora, minuto, tzinfo=ZONA)
+    ahora = base + timedelta(days=dia)
+    proximo = HorarioDiurno(base.date()).proximo(ahora)
+    if espera is None:
+        assert proximo is None
+    else:
+        assert (proximo - ahora).total_seconds() == espera
+
+
+@pytest.mark.parametrize("hora,tope", [(19, 100), (16, 1)])
+def test_diurno_espera_hasta_las_ocho_por_corte_o_por_cupo(db, tmp_path, hora, tope):
+    from app.services.price_list_send_service import HorarioDiurno, ZONA
+
+    inicio = datetime(2026, 12, 30, hora, 59, tzinfo=ZONA)
+    reloj = _RelojFalso()
+    ahora = lambda: inicio + timedelta(seconds=reloj())
+    validaciones = []
+    runner, _, gateway = _runner(
+        tmp_path, [_pendiente(1), _pendiente(2, "5491153088680")],
+        horario=HorarioDiurno(inicio.date()), ahora=ahora, intervalo=120,
+        validar_reanudacion=lambda: validaciones.append(ahora()), tope_diario=tope,
+    )
+    runner._cancelado.wait = reloj.dormir
+    resultado = runner.run()
+    assert resultado.enviados == gateway.llamadas == 2
+    assert validaciones == [datetime(2026, 12, 31, 8, tzinfo=ZONA)]
+    assert ahora() == validaciones[0]
+
+
+def test_diurno_no_manda_despues_del_mediodia_y_puede_cancelarse(db, tmp_path):
+    from app.services.price_list_send_service import HorarioDiurno, ZONA
+
+    inicio = datetime(2026, 12, 30, 20, tzinfo=ZONA)
+    runner, _, gateway = _runner(tmp_path, [_pendiente()], horario=HorarioDiurno(inicio.date()),
+                                  ahora=lambda: inicio)
+    runner._cancelado.wait = lambda _: runner.cancelar()
+    assert runner.run().detenido_por == "cancelado"
+    assert gateway.llamadas == 0
+    otro, _, gateway = _runner(tmp_path, [_pendiente()], horario=HorarioDiurno(inicio.date()),
+                                 ahora=lambda: inicio + timedelta(hours=16))
+    assert otro.run().detenido_por == "fin_horario"
+    assert gateway.llamadas == 0

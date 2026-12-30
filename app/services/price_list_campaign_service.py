@@ -122,6 +122,11 @@ class Destinatario:
     origen: str = ORIGEN_NINGUNO
     con_movimiento: bool = False
     saldo: float = 0.0
+    compartido: bool = False
+
+    @property
+    def nombre_para_mensaje(self) -> str:
+        return "equipo" if self.compartido else self.nombre
 
     @property
     def es_celular(self) -> bool:

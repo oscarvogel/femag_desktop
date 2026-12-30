@@ -292,15 +292,10 @@ def test_el_texto_de_confirmacion_usa_las_cantidades_reales():
 
     texto = texto_confirmacion_envio(3, 125)
 
-    assert (
-        "Estás por enviar la lista de precios a 3 clientes seleccionados de 125 disponibles."
-        in texto
-    )
-    assert "¿Confirmás el envío únicamente a estos 3 clientes?" in texto
-
-    singular = texto_confirmacion_envio(1, 125)
-    assert "a 1 cliente seleccionado de 125 disponibles" in singular
-    assert "únicamente a este cliente" in singular
+    assert "3 números distintos" in texto
+    assert "125 fichas disponibles" in texto
+    assert "una vez por número" in texto
+    assert "a 1 número de WhatsApp" in texto_confirmacion_envio(1, 125)
 
 
 def test_cancelar_la_confirmacion_no_encola_ni_envia(db, tmp_path):
@@ -620,10 +615,12 @@ def test_reabrir_campana_conserva_seleccion_y_no_repite_intentos(db, tmp_path, m
         assert nueva.continuar.isEnabled() and nueva.continuar.isVisible()
         assert nueva.rect().contains(nueva.continuar.geometry())
     nueva.grab().save(str(tmp_path / "continuar.png"))
-    assert ui.intentos_previos(cola.config, None, cola.instancia) == {
-        d.client_id for d in runner.pendientes[:3]
-    }
-    assert not ui.intentos_previos(cola.config, None, "otra")
+    assert ui.sin_intentos_previos(
+        cola.config, None, cola.instancia, pagina.pendientes
+    ) == pagina.pendientes[3:]
+    assert ui.sin_intentos_previos(
+        cola.config, None, "otra", pagina.pendientes
+    ) == pagina.pendientes
     from pathlib import Path
     pdf = Path(cola.config.pdf_path)
     original = pdf.read_bytes()
@@ -648,3 +645,83 @@ def test_reabrir_campana_conserva_seleccion_y_no_repite_intentos(db, tmp_path, m
     assert ColaLista.cargar(nueva.operador) is None
     assert not nueva.continuar.isEnabled()
     nueva.close()
+
+def test_un_mensaje_por_whatsapp_compartido_y_reinicio(db, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.ui import price_list_send_page as ui
+    from app.services.price_list_resume import ColaLista
+    from app.models.whatsapp import WhatsAppEnvio
+
+    _cliente("Cliente uno", "30100000001", phone="011 15 53088679")
+    _cliente("Cliente dos", "30100000002", whatsapp_phone="5491153088679")
+    _cliente("Cliente tres", "30100000003", whatsapp_phone="5491153088680")
+    app, pagina = _preparar(db, 3, tmp_path)
+    pagina._seleccionar_todos()
+    pagina.mensaje_input.setPlainText("Hola {cliente}")
+    pagina.confirmacion_check.setChecked(True)
+    pagina.lote_spin.setValue(1)
+    pagina._envios = gateway = _EnviosFalsos()
+    workers = []
+    pool = SimpleNamespace(start=workers.append)
+    monkeypatch.setattr(ui.QThreadPool, "globalInstance", staticmethod(lambda: pool))
+    vistas = []
+    pagina._pedir_confirmacion_envio = lambda n, total, **kw: vistas.append((n, kw)) or True
+    assert "2 mensajes para 3 fichas" in pagina.aviso_texto.text()
+    pagina._iniciar_envio()
+    assert vistas[0][0] == 2
+    assert "Hola equipo" in vistas[0][1]["vista_previa"]
+    runner = workers.pop().runner
+    assert [p.caption for p in runner.pendientes] == ["Hola equipo", "Hola Cliente tres"]
+    cola = ColaLista.cargar(pagina.operador)
+    assert len(cola.seleccion) == 2
+    assert cola.recuperar(cola.instancia)[0].nombre_para_mensaje == "equipo"
+    runner.dormir = lambda _: None
+    assert runner.run().detenido_por == "lote_inicial"
+    assert gateway.llamadas == 1
+    WhatsAppEnvio.update(estado="processing").execute()
+    # Una ficha distinta con el mismo WhatsApp también queda excluida.
+    otra = pagina.destinatarios[1]
+    assert not ui.sin_intentos_previos(cola.config, None, cola.instancia, [otra])
+    cola.seleccion.append([otra.client_id, otra.telefono_normalizado])
+    assert [d.nombre for d in cola.recuperar(cola.instancia)] == ["Cliente tres"]
+    pagina.close()
+
+
+def test_diurno_guarda_horario_y_excluye_posibles_e_intentos(db, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.ui import price_list_send_page as ui
+    from app.services.price_list_resume import ColaLista
+    from app.models.whatsapp import WhatsAppEnvio
+
+    _cliente("Vendedor A", "30100000001", whatsapp_phone="5491153088679")
+    _cliente("Vendedor B", "30100000002", whatsapp_phone="5491153088679")
+    _cliente("Posible", "30100000003", phone="011 3511 1221")
+    _cliente("Pendiente", "30100000004", whatsapp_phone="5491153088680")
+    app, pagina = _preparar(db, 4, tmp_path)
+    pagina._seleccionar_todos()
+    pagina.diurno.setChecked(True)
+    pagina.confirmacion_check.setChecked(True)
+    pagina._envios = _EnviosFalsos()
+    workers = []
+    monkeypatch.setattr(ui.QThreadPool, "globalInstance",
+                        staticmethod(lambda: SimpleNamespace(start=workers.append)))
+    WhatsAppEnvio.create(tipo_documento="lista_precios", documento_id="lista1-anterior",
+                         nombre_archivo="lista1.pdf", external_ref="anterior:999",
+                         instance_id="instancia-prueba", destinatario="5491153088679",
+                         estado="processing")
+    vistas = []
+    pagina._pedir_confirmacion_envio = lambda n, total, **kw: vistas.append((n, kw)) or True
+    pagina.setAttribute(ui.Qt.WA_DontShowOnScreen)
+    pagina.resize(1100, 670)
+    pagina.show()
+    app.processEvents()
+    pagina.grab().save(str(tmp_path / "diurno.png"))
+    pagina._iniciar_envio()
+    assert vistas[0][0] == 1
+    assert "08:00 a 12:00" in vistas[0][1]["vista_previa"]
+    runner = workers.pop().runner
+    assert runner.horario == ColaLista.cargar(pagina.operador).horario
+    assert runner.intervalo == 120 and runner.lote_inicial == 0
+    assert [p.telefono for p in runner.pendientes] == ["5491153088680"]
+    pagina._soltar_worker()
+    pagina.close()
