@@ -22,6 +22,7 @@ from app.reports.collection_due_report import (
     CollectionDueFilters,
     CollectionDueReportService,
 )
+from app.services.collection_exposure_service import CollectionExposureService
 
 
 def _money(value: float) -> str:
@@ -39,9 +40,16 @@ class CollectionDueReportDialog(QDialog):
         "Estado",
     )
 
-    def __init__(self, parent=None, *, service: CollectionDueReportService | None = None):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        service: CollectionDueReportService | None = None,
+        exposure_service: CollectionExposureService | None = None,
+    ):
         super().__init__(parent)
         self.service = service or CollectionDueReportService()
+        self.exposure_service = exposure_service or CollectionExposureService()
         self.setWindowTitle("Vencimientos de cobranzas")
         self.resize(1180, 760)
         self._build_ui()
@@ -56,8 +64,10 @@ class CollectionDueReportDialog(QDialog):
         root.addWidget(title)
         root.addWidget(
             QLabel(
-                "Importes a cobrar según la fecha de vencimiento registrada en cuenta corriente. "
-                "No imputa pagos generales a presupuestos específicos."
+                "Las tarjetas de vencimiento muestran la exposición neta por cliente "
+                "(documentos menos pagos y créditos, igual que el dashboard; el filtro de cliente "
+                "las acota a ese cliente). El listado y su total muestran el importe bruto de cada "
+                "documento: no imputa pagos generales a presupuestos específicos."
             )
         )
 
@@ -102,11 +112,21 @@ class CollectionDueReportDialog(QDialog):
 
         summary = QHBoxLayout()
         self.summary_labels = [QLabel() for _ in range(5)]
-        for label in self.summary_labels:
+        summary_tips = (
+            "Exposición neta por cliente: documentos vencidos menos pagos y créditos. "
+            "No supera el saldo real del cliente.",
+            "Exposición neta por cliente de lo que vence hoy, descontando lo vencido.",
+            "Exposición neta por cliente de los próximos 7 días, descontando lo vencido.",
+            "Exposición neta por cliente de los próximos 30 días (incluye los 7).",
+            "Suma bruta de los documentos que cumplen los filtros del listado. "
+            "No descuenta pagos generales.",
+        )
+        for label, tip in zip(self.summary_labels, summary_tips):
             label.setStyleSheet(
                 "font-weight:700;background:#f8fafc;border:1px solid #e2e8f0;"
                 "border-radius:8px;padding:8px 12px;"
             )
+            label.setToolTip(tip)
             summary.addWidget(label)
         root.addLayout(summary)
 
@@ -155,19 +175,27 @@ class CollectionDueReportDialog(QDialog):
         )
 
     def refresh(self) -> None:
+        filters = self.current_filters()
+        today = date.today()
         try:
-            result = self.service.report(self.current_filters())
+            result = self.service.report(filters, today=today)
+            # La exposicion es del cliente, no del listado filtrado: fechas y
+            # estado acotan la tabla, pero no el neteo contra el saldo.
+            exposure = self.exposure_service.snapshot(
+                today=today,
+                client_id=filters.client_id,
+            )
         except Exception as exc:
             QMessageBox.critical(self, "Vencimientos de cobranzas", f"No se pudo generar el informe:\n{exc}")
             return
 
         totals = result.totals
         values = (
-            f"Vencido: {_money(totals.overdue)}",
-            f"Vence hoy: {_money(totals.due_today)}",
-            f"Próx. 7 días: {_money(totals.next_7_days)}",
-            f"Próx. 30 días: {_money(totals.next_30_days)}",
-            f"Total filtrado: {_money(totals.filtered_total)}",
+            f"Vencido: {_money(exposure.overdue_amount)}",
+            f"Vence hoy: {_money(exposure.due_today_amount)}",
+            f"Próx. 7 días: {_money(exposure.next_7_amount)}",
+            f"Próx. 30 días: {_money(exposure.next_30_amount)}",
+            f"Total listado (bruto): {_money(totals.filtered_total)}",
         )
         for label, value in zip(self.summary_labels, values):
             label.setText(value)
