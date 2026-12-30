@@ -44,6 +44,15 @@ Nada de esta etapa contacta clientes reales.
     `respuesta_no_valida` y los problemas quedan en la evidencia.
 - La IA se identifica como **asistente comercial de FEMAG**; el prompt prohíbe
   decir que es una persona o Gabriela.
+- **Prompt v2 (comercial, venta)**: su objetivo es retomar el contacto y avanzar
+  hacia una venta proponiendo el producto de los hechos con su precio
+  verificado, pidiendo cantidad/presentación/fecha y cerrando con una pregunta
+  concreta (prohibido terminar con preguntas genéricas). El precio de
+  `hechos.productos` ya viene calculado por `price_for_client_list` con la
+  **lista de precios del cliente** y su descuento registrado (IVA aparte); el
+  prompt indica cotizarlo tal cual, sin otra lista ni descuentos adicionales.
+  Cada número del mensaje debe estar respaldado por los hechos o por el texto
+  del cliente.
 - Reutiliza `AIProvider` + `complete_logged` y registra cada llamada en
   `agent_usage` (`feature = comercial_whatsapp`, sin contenido ni secretos),
   con `user_id = None` porque el proceso es headless.

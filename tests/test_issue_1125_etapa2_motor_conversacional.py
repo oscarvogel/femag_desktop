@@ -46,6 +46,7 @@ def _mkclient(
 
 
 def _mkproduct(name="Bolsas de fécula nativa", *, lista1=15000.0, base=14000.0,
+               lista2=0.0, lista3=0.0, lista4=0.0,
                costo=Decimal("9999.9999"), unit="bolsa"):
     from app.models.masters import Product, TipoIVA
 
@@ -55,6 +56,9 @@ def _mkproduct(name="Bolsas de fécula nativa", *, lista1=15000.0, base=14000.0,
         unit=unit,
         codigo="P-001",
         precio_lista_1=lista1,
+        precio_lista_2=lista2,
+        precio_lista_3=lista3,
+        precio_lista_4=lista4,
         precio_neto_base=base,
         costo_unitario=costo,
         tipo_iva=iva,
@@ -193,6 +197,83 @@ def test_contexto_incluye_precio_lista_iva_stock_y_no_costos(db, stock_ok):
     assert "9999" not in dumped
     assert "costo" not in dumped.casefold()
     assert "Otro Cliente Secreto" not in dumped
+
+
+@pytest.mark.parametrize(
+    ("lista", "precio_lista", "esperado_neto", "esperado_con_iva"),
+    [
+        (2, 18000.0, "16200.00", "19602.00"),
+        (3, 16000.0, "14400.00", "17424.00"),
+        (4, 14000.0, "12600.00", "15246.00"),
+    ],
+)
+def test_contexto_usa_la_lista_de_precios_del_cliente(
+    db, stock_ok, lista, precio_lista, esperado_neto, esperado_con_iva
+):
+    from app.services.commercial_agent_context import CommercialContextService
+
+    client = _mkclient(
+        name=f"Cliente Lista {lista}",
+        cuit=f"3070000310{lista}",
+        lista_precios=lista,
+        descuento=10.0,
+    )
+    product = _mkproduct(
+        lista1=15000.0,
+        lista2=18000.0,
+        lista3=16000.0,
+        lista4=14000.0,
+        base=14000.0,
+    )
+    opp = _mkop(client, product)
+
+    facts = CommercialContextService(_settings()).build(
+        client_id=client.id,
+        opportunity_id=opp.id,
+        as_of=date(2026, 11, 30),
+    )
+
+    item = facts["productos"][0]
+    # La lista del cliente manda: con 10% de descuento y 21% de IVA.
+    assert item["precio_unitario_neto"] == esperado_neto
+    assert item["iva_porcentaje"] == 21.0
+    assert item["precio_unitario_con_iva"] == esperado_con_iva
+    assert "13500.00" not in json.dumps(facts, ensure_ascii=False, default=str)
+
+
+def test_prompt_v2_apunta_a_vender_y_cotiza_la_lista_del_cliente():
+    from app.services.commercial_agent_contract import (
+        PROMPT_VERSION,
+        build_agent_messages,
+    )
+
+    facts, _ = _facts_and_products()
+    messages = build_agent_messages(
+        objective="respuesta",
+        facts=facts,
+        history=[
+            {
+                "rol": "asistente",
+                "direccion": "outbound",
+                "texto": "Hola, soy el asistente comercial de FEMAG.",
+            }
+        ],
+        client_message="hola, ¿qué querés?",
+    )
+
+    system = messages[0]["content"]
+    user = messages[1]["content"]
+    assert PROMPT_VERSION == 2
+    assert "Versión de prompt: 2" in system
+    assert "retomar el contacto y avanzar hacia una venta" in system
+    assert "No esperes que el cliente te diga qué evaluar" in system
+    assert "lista de precios asignada al cliente" in system
+    assert '"stock_disponible" es false' in system
+    assert "No calcules totales, subtotales ni importes por cantidad" in system
+    assert "No inventes nombres de personas, áreas, empresas" in system
+    assert "No termines con preguntas genéricas" in system
+    assert '"objetivo": "respuesta"' in user
+    assert '"mensaje_cliente": "hola, ¿qué querés?"' in user
 
 
 def test_contexto_rechaza_cliente_inactivo_y_oportunidad_ajena(db, stock_ok):
