@@ -37,14 +37,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.models.whatsapp import WhatsAppEnvio
+from app.services.price_list_daily_limit import limite_diario
 from app.services.price_list_campaign_service import Destinatario
 from app.services.whatsapp_envio_service import WhatsAppEnvioService
 
 #: ``tipo_documento`` de la campaña en la auditoría de envíos.
 TIPO_DOCUMENTO = "lista_precios"
-
-#: Tope diario por instancia (spec §4.3).
-TOPE_DIARIO = 100
 
 #: Reintentos extra, solo para errores transitorios.
 MAX_REINTENTOS = 2
@@ -228,7 +226,7 @@ class PriceListCampaignRunner:
         instance_id: str = "",
         intervalo: float = 180.0,
         lote_inicial: int = 20,
-        tope_diario: int = TOPE_DIARIO,
+        tope_diario: int | None = None,
         max_reintentos: int = MAX_REINTENTOS,
         solo_nuevos: bool = False,
         jitter: float = 0.1,
@@ -247,7 +245,7 @@ class PriceListCampaignRunner:
         self.instance_id = instance_id
         self.intervalo = float(intervalo)
         self.lote_inicial = int(lote_inicial)
-        self.tope_diario = int(tope_diario)
+        self.tope_diario = limite_diario() if tope_diario is None else int(tope_diario)
         self.max_reintentos = int(max_reintentos)
         self.jitter = float(jitter)
         self.dormir = dormir
@@ -304,7 +302,8 @@ class PriceListCampaignRunner:
             if enviados_hoy + resultado.enviados >= self.tope_diario:
                 resultado.detenido_por = "tope_diario"
                 resultado.motivo = (
-                    f"Límite diario alcanzado ({self.tope_diario} mensajes). Mañana continúa."
+                    f"Límite diario alcanzado ({self.tope_diario} mensajes por línea). "
+                    "Mañana tocá «Continuar envío» para retomar."
                 )
                 self._emitir("tope", detalle=resultado.motivo)
                 break

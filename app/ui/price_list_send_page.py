@@ -53,6 +53,7 @@ from app.services.price_list_campaign_service import (
     MENSAJE_POR_DEFECTO,
     PriceListCampaignService,
 )
+from app.services.price_list_daily_limit import limite_diario
 from app.services.price_list_resume import ColaLista, intentos_previos
 from app.services.price_list_send_service import (
     INTERVALO_MAXIMO,
@@ -902,7 +903,7 @@ class PriceListSendPage(QWidget):
         caja.setWindowTitle("Confirmar el envío")
         caja.setIcon(QMessageBox.Warning)
         caja.setTextFormat(Qt.PlainText)
-        caja.setInformativeText(vista_previa)
+        caja.setInformativeText(f"Límite diario por línea: {limite_diario()} mensajes.\n{vista_previa}")
         caja.setText(texto_confirmacion_envio(seleccionados, disponibles))
         boton_cancelar = caja.addButton("Cancelar", QMessageBox.RejectRole)
         boton_confirmar = caja.addButton("Confirmar envío", QMessageBox.AcceptRole)

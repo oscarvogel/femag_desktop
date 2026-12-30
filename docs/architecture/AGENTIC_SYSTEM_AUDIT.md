@@ -428,6 +428,10 @@ Nota sobre S02 y S15: la clasificación R4 aplica cuando la importación o sincr
 | X12 | Enviar correo SMTP (extractos/presupuestos) | Cuenta corriente / presupuestos | `AccountStatementMailService` | E externo | UI | N | — | R3 | REQUIRES_ADAPTER | Efecto externo; config por env |
 | X13 | Actualizar/importar cotizaciones | Job/cotizaciones | `ExchangeRateService`, `ExchangeRateUpdateService`, `ExchangeRateHistoryImportService` | E | — | S | TX + FOR UPDATE + IDEM | R3 | REQUIRES_ADAPTER | Proveedor BNA/externo; auditar; no inicial |
 
+**Actualización de X02 · #705**. En Parámetros → WhatsApp, un administrador activo con permiso de configuración puede guardar el límite diario de listas por línea. El valor central inicial es 100. Cada inicio o reanudación lee el valor vigente y conserva el consumo de la línea durante el día argentino. Cambiar el límite no reinicia la cuenta. Al alcanzar el tope, el operador puede retomar con «Continuar envío» al día siguiente o al ampliarse el cupo.
+
+El servicio `price_list_daily_limit.guardar_limite` revalida permisos y valor previo, y audita en la misma transacción. El cambio de este parámetro tiene deuda de cobertura `SECURITY_BLOCKED` (R4). La interfaz agéntica queda pendiente del doble control y las pruebas de paridad de #1074. La excepción de credenciales de X02 se mantiene separada.
+
 ---
 
 ## 7. Hallazgos de seguridad, auditoría y consistencia

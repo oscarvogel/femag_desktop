@@ -27,6 +27,9 @@ from app.config.secure_credentials import (
 from app.models.security import User
 from app.services.audit_service import AuditService
 from app.services.permission_service import PermissionService
+from app.services.price_list_daily_limit import (
+    MAXIMO, guardar_limite, limite_diario, puede_configurar_limite,
+)
 from app.services.whatsapp_api_client import WhatsAppApiClient, WhatsAppApiConfig, WhatsAppApiError
 from app.services.whatsapp_envio_service import normalize_phone
 from app.services.whatsapp_configuration_service import (
@@ -231,6 +234,18 @@ class WhatsAppConfigurationPage(QWidget):
         buttons.addWidget(self.test_message_button)
         buttons.addStretch(1)
         card_layout.addLayout(buttons)
+        limites = QHBoxLayout()
+        limites.addWidget(QLabel("Listas de precios · Límite diario por línea"))
+        self.limite_listas = QSpinBox()
+        self.limite_listas.setObjectName("priceListDailyLimit")
+        self.limite_listas.setRange(1, MAXIMO)
+        self.limite_listas.setSuffix(" mensajes")
+        limites.addWidget(self.limite_listas)
+        self.guardar_limite = QPushButton("Guardar límite")
+        self.guardar_limite.clicked.connect(self._guardar_limite)
+        limites.addWidget(self.guardar_limite)
+        limites.addStretch()
+        card_layout.addLayout(limites)
 
         users_title = QLabel("Instancia por usuario")
         users_title.setObjectName("whatsappUsersTitle")
@@ -270,7 +285,35 @@ class WhatsAppConfigurationPage(QWidget):
     def _current_configuration(self) -> WhatsAppCentralConfiguration | None:
         return WhatsAppCentralConfigurationService.load()
 
+    def _cargar_limite(self):
+        self._limite_anterior = limite_diario()
+        self.limite_listas.setValue(self._limite_anterior)
+        editable = puede_configurar_limite(self.user)
+        self.limite_listas.setEnabled(editable)
+        self.guardar_limite.setEnabled(editable)
+
+    def _guardar_limite(self):
+        valor = self.limite_listas.value()
+        if valor == self._limite_anterior:
+            return
+        if QMessageBox.question(
+            self, "Límite diario de listas",
+            f"¿Cambiar de {self._limite_anterior} a {valor} mensajes diarios por línea? "
+            "Se aplica a todos los puestos al iniciar o retomar un envío. "
+            "Los intentos de hoy siguen contando.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        try:
+            guardar_limite(self.user, valor, esperado=self._limite_anterior)
+        except (ValueError, PermissionError) as exc:
+            QMessageBox.warning(self, "Límite diario", str(exc))
+        else:
+            QMessageBox.information(self, "Límite diario", "Límite guardado.")
+        self._cargar_limite()
+
     def refresh(self) -> None:
+        self._cargar_limite()
         allowed = self._allowed()
         for button in (
             self.configure_button,
