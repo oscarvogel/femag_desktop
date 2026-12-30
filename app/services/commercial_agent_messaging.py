@@ -539,6 +539,101 @@ class CommercialMessagingService:
             "reintentar_en": _iso(message.next_retry_at),
         }
 
+    # -- agenda de seguimientos -----------------------------------------
+
+    def process_agenda(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int | None = None,
+        dry_run: bool = False,
+    ) -> dict:
+        """Redacta el recontacto de los seguimientos agendados que vencieron."""
+
+        from app.services.commercial_agenda_service import CommercialAgendaService
+
+        now = _utc_now(now)
+        result = {
+            "modo": "simulacion" if dry_run else "guardado",
+            "estado": "ok",
+            "vencidos": 0,
+            "redactados": 0,
+            "escalados": 0,
+            "omitidos": [],
+            "procesaria": [],
+            "errores": [],
+        }
+        rows = CommercialAgendaService(self.settings).due_conversations(
+            now=now, limit=limit
+        )
+        for conversation in rows:
+            result["vencidos"] += 1
+            if conversation.status != CommercialConversation.STATUS_OPEN:
+                result["omitidos"].append(
+                    {
+                        "conversacion_id": conversation.id,
+                        "motivo": f"conversacion_{conversation.status}",
+                    }
+                )
+                continue
+            if dry_run:
+                result["procesaria"].append(
+                    {
+                        "conversacion_id": conversation.id,
+                        "cliente_id": conversation.client_id,
+                        "cliente_nombre": conversation.client_name,
+                    }
+                )
+                continue
+            try:
+                followup = self.conversations.draft_scheduled_followup(
+                    conversation_id=conversation.id,
+                    save=True,
+                    provider=self.ai_provider,
+                    now=now,
+                )
+            except Exception as exc:  # noqa: BLE001 - no frena el resto
+                logger.warning(
+                    "commercial_agent_agenda_error conversacion=%s tipo=%s",
+                    conversation.id,
+                    type(exc).__name__,
+                )
+                result["errores"].append(
+                    {
+                        "conversacion_id": conversation.id,
+                        "error": type(exc).__name__,
+                    }
+                )
+                continue
+            estado = followup.get("estado")
+            if estado == "ok":
+                result["redactados"] += 1
+            elif estado == "omitida":
+                result["omitidos"].append(
+                    {
+                        "conversacion_id": conversation.id,
+                        "motivo": followup.get("motivo"),
+                    }
+                )
+            elif estado in {"escalar", "invalida"}:
+                result["escalados"] += 1
+            elif estado == "proveedor_no_disponible":
+                result["errores"].append(
+                    {
+                        "conversacion_id": conversation.id,
+                        "error": "proveedor_no_disponible",
+                        "problemas": followup.get("problemas", []),
+                    }
+                )
+            else:
+                result["omitidos"].append(
+                    {
+                        "conversacion_id": conversation.id,
+                        "motivo": estado,
+                    }
+                )
+        return result
+
     # -- estado de los envíos -------------------------------------------
 
     def refresh_statuses(self, *, limit: int = 50, now: datetime | None = None) -> dict:

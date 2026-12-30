@@ -45,6 +45,35 @@ def argentina_today(now: datetime | None = None) -> date:
     return argentina_now(now).date()
 
 
+def _parse_hour_minute(value: str, default: tuple[int, int] = (9, 0)) -> tuple[int, int]:
+    try:
+        parts = str(value or "").split(":")
+        hour = int(parts[0])
+        minute = int(parts[1]) if len(parts) > 1 else 0
+    except (TypeError, ValueError):
+        return default
+    if 0 <= hour <= 23 and 0 <= minute <= 59:
+        return hour, minute
+    return default
+
+
+def agenda_contact_moment(
+    followup_date: date, agenda_hour: str = "09:00"
+) -> datetime:
+    """Instante UTC en que corresponde retomar un contacto agendado."""
+
+    hour, minute = _parse_hour_minute(agenda_hour)
+    local = datetime(
+        followup_date.year,
+        followup_date.month,
+        followup_date.day,
+        hour,
+        minute,
+        tzinfo=ARGENTINA_TZ,
+    )
+    return local.astimezone(timezone.utc)
+
+
 @dataclass(frozen=True)
 class CommercialAgentSettings:
     """Parámetros del motor conversacional (etapa 2, tramos B1 y B2)."""
@@ -73,6 +102,7 @@ class CommercialAgentSettings:
     schedule_weekdays: tuple[int, ...] = (1, 2, 3, 4, 5)
     schedule_start: str = "09:00"
     schedule_end: str = "18:00"
+    agenda_hour: str = "09:00"
     max_outbound_per_day: int = 20
     max_outbound_per_conversation_per_day: int = 2
     max_send_attempts: int = 3
@@ -181,6 +211,7 @@ class CommercialAgentSettings:
             ),
             schedule_start=text("FEMAG_COMMERCIAL_AGENT_SCHEDULE_START", "09:00"),
             schedule_end=text("FEMAG_COMMERCIAL_AGENT_SCHEDULE_END", "18:00"),
+            agenda_hour=text("FEMAG_COMMERCIAL_AGENT_AGENDA_HOUR", "09:00"),
             max_outbound_per_day=max(
                 0, integer("FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_DAY", 20)
             ),

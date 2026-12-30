@@ -225,7 +225,7 @@ def test_contexto_usa_la_lista_de_precios_del_cliente(
     assert "13500.00" not in json.dumps(facts, ensure_ascii=False, default=str)
 
 
-def test_prompt_v3_apunta_a_vender_cotiza_la_lista_del_cliente_y_no_habla_de_stock():
+def test_prompt_v4_apunta_a_vender_cotiza_la_lista_del_cliente_y_no_habla_de_stock():
     from app.services.commercial_agent_contract import (
         PROMPT_VERSION,
         build_agent_messages,
@@ -247,8 +247,8 @@ def test_prompt_v3_apunta_a_vender_cotiza_la_lista_del_cliente_y_no_habla_de_sto
 
     system = messages[0]["content"]
     user = messages[1]["content"]
-    assert PROMPT_VERSION == 3
-    assert "Versión de prompt: 3" in system
+    assert PROMPT_VERSION == 4
+    assert "Versión de prompt: 4" in system
     assert "retomar el contacto y avanzar hacia una venta" in system
     assert "No esperes que el cliente te diga qué evaluar" in system
     assert "lista de precios asignada al cliente" in system
@@ -560,11 +560,13 @@ def test_contrato_acepta_json_entre_markdown_y_senales_validas():
                     "tipo": "intencion_pedido",
                     "producto": "Bolsas de fécula nativa",
                     "detalle": "Quiere 10 bolsas",
+                    "fecha": None,
                 },
                 {
                     "tipo": "motivo_no_compra",
                     "producto": "Producto inexistente",
                     "detalle": "Dijo que no lo consigue",
+                    "fecha": None,
                 },
             ]
         ),
@@ -586,7 +588,12 @@ def test_contrato_rechaza_senal_con_tipo_desconocido():
         json.dumps(
             _reply(
                 senales=[
-                    {"tipo": "inventado", "producto": None, "detalle": "algo"}
+                    {
+                        "tipo": "inventado",
+                        "producto": None,
+                        "detalle": "algo",
+                        "fecha": None,
+                    }
                 ]
             )
         )
@@ -787,6 +794,7 @@ def _reply_with_price(**overrides):
                 "tipo": "intencion_pedido",
                 "producto": "Bolsas de fécula nativa",
                 "detalle": "Consultó precio para un pedido",
+                "fecha": None,
             }
         ],
     )

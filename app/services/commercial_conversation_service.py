@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.models.commercial_agent import (
     CommercialConversation,
@@ -32,6 +32,8 @@ from app.services.audit_service import AuditService
 from app.services.commercial_agent_context import (
     CommercialAgentSettings,
     CommercialContextService,
+    agenda_contact_moment,
+    argentina_now,
     argentina_today,
     build_ai_provider,
 )
@@ -116,7 +118,32 @@ def _serialize_ai_signal(signal) -> dict:
         "producto": signal.product_name,
         "detalle": signal.detail,
         "producto_en_contexto": signal.producto_en_contexto,
+        "fecha": (
+            signal.followup_date.isoformat()
+            if getattr(signal, "followup_date", None) is not None
+            else None
+        ),
     }
+
+
+def _as_utc(value: datetime | str | None) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            value = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 class CommercialConversationService:
@@ -247,7 +274,16 @@ class CommercialConversationService:
         message: CommercialMessage | None,
     ) -> list[CommercialSignal]:
         saved: list[CommercialSignal] = []
+        scheduled_date = None
         for signal in reply.signals:
+            detail = {"detalle": signal.detail}
+            followup_date = getattr(signal, "followup_date", None)
+            if (
+                signal.kind == CommercialSignal.KIND_FOLLOWUP_AGREEMENT
+                and followup_date is not None
+            ):
+                detail["fecha_seguimiento"] = followup_date.isoformat()
+                scheduled_date = followup_date
             row = CommercialSignal.create(
                 conversation=conversation,
                 client_id=client_id,
@@ -255,12 +291,51 @@ class CommercialConversationService:
                 kind=signal.kind,
                 product_id=signal.product_id,
                 product_name=signal.product_name,
-                detail={"detalle": signal.detail},
+                detail=detail,
                 source=CommercialSignal.SOURCE_AGENT,
                 message=message,
             )
             saved.append(row)
+        if scheduled_date is not None:
+            self._schedule_followup(
+                conversation=conversation,
+                opportunity_id=opportunity_id,
+                followup_date=scheduled_date,
+            )
         return saved
+
+    def _schedule_followup(
+        self,
+        *,
+        conversation: CommercialConversation,
+        opportunity_id: int | None,
+        followup_date,
+    ) -> None:
+        """Anota en la agenda la fecha acordada con el cliente."""
+
+        moment = agenda_contact_moment(followup_date, self.settings.agenda_hour)
+        conversation.next_contact_at = moment
+        conversation.save()
+        effective_opportunity_id = opportunity_id or conversation.opportunity_id
+        opportunity = (
+            CommercialOpportunity.get_or_none(
+                CommercialOpportunity.id == effective_opportunity_id
+            )
+            if effective_opportunity_id
+            else None
+        )
+        if opportunity is not None:
+            opportunity.next_contact_date = followup_date
+            opportunity.save()
+        self._audit(
+            "agendar seguimiento",
+            conversation.conversation_key,
+            new_value={
+                "fecha": followup_date.isoformat(),
+                "contacto_en": moment.isoformat(),
+                "oportunidad_id": effective_opportunity_id,
+            },
+        )
 
     def _persist_escalation(
         self,
@@ -554,6 +629,196 @@ class CommercialConversationService:
             "conversacion_id": conversation.id,
             "mensaje_id": message.id,
         }
+
+    # -- recontacto de un seguimiento agendado --------------------------
+
+    def draft_scheduled_followup(
+        self,
+        *,
+        conversation_id: int,
+        save: bool = True,
+        provider=None,
+        now: datetime | None = None,
+    ) -> dict:
+        """Redacta el recontacto de un seguimiento agendado que venció."""
+
+        conversation = CommercialConversation.get_or_none(
+            CommercialConversation.id == conversation_id
+        )
+        if conversation is None:
+            raise ValueError(f"Conversación inexistente: {conversation_id}")
+        base = {
+            "modo": "guardado" if save else "simulacion",
+            "objetivo": "seguimiento_agendado",
+            "cliente_id": conversation.client_id,
+            "cliente_nombre": conversation.client_name,
+            "oportunidad_id": conversation.opportunity_id,
+            "conversacion_id": conversation.id,
+        }
+        if conversation.status != CommercialConversation.STATUS_OPEN:
+            return {
+                **base,
+                "estado": "omitida",
+                "motivo": f"conversacion_{conversation.status}",
+            }
+        client = Client.get_or_none(Client.id == conversation.client_id)
+        if client is None:
+            return {**base, "estado": "omitida", "motivo": "cliente_inexistente"}
+        if not client.active:
+            return {**base, "estado": "omitida", "motivo": "cliente_inactivo"}
+        pending = (
+            CommercialMessage.select()
+            .where(
+                (CommercialMessage.conversation == conversation)
+                & (
+                    CommercialMessage.direction
+                    == CommercialMessage.DIRECTION_OUTBOUND
+                )
+                & (
+                    CommercialMessage.status.in_(
+                        (
+                            CommercialMessage.STATUS_DRAFT,
+                            CommercialMessage.STATUS_PENDING,
+                        )
+                    )
+                )
+            )
+            .order_by(CommercialMessage.seq.desc())
+            .first()
+        )
+        if pending is not None:
+            if save:
+                conversation.next_contact_at = None
+                conversation.save()
+            return {
+                **base,
+                "estado": "omitida",
+                "motivo": "borrador_existente",
+                "mensaje_id": pending.id,
+            }
+
+        scheduled_at = _as_utc(conversation.next_contact_at)
+        as_of = argentina_today(now)
+        try:
+            facts = self.context.build(
+                client_id=client.id,
+                opportunity_id=conversation.opportunity_id,
+                product_id=conversation.product_id,
+                as_of=as_of,
+            )
+        except ValueError:
+            facts = self.context.build(client_id=client.id, as_of=as_of)
+        if scheduled_at is not None:
+            facts["seguimiento_agendado"] = {
+                "fecha": argentina_now(scheduled_at).date().isoformat()
+            }
+        history = self._recent_history(conversation)
+        messages = build_agent_messages(
+            objective="seguimiento_agendado",
+            facts=facts,
+            history=history,
+            client_message=None,
+            prompt_version=PROMPT_VERSION,
+        )
+        ai = self._complete(
+            provider or build_ai_provider(self.settings),
+            messages=messages,
+            client_text="",
+            facts=facts,
+            history_texts=[item["texto"] for item in history],
+        )
+        if ai["estado"] == "proveedor_no_disponible":
+            return {
+                **base,
+                "estado": "proveedor_no_disponible",
+                "problemas": ai["problemas"],
+                "accion": None,
+                "mensaje": "",
+            }
+        reply: AgentReply = ai["reply"]
+        result = {
+            **base,
+            "estado": ai["estado"],
+            "accion": reply.action,
+            "mensaje": reply.message,
+            "motivo_escalamiento": reply.escalation_reason,
+            "detalle_escalamiento": reply.escalation_detail,
+            "senales": [_serialize_ai_signal(s) for s in reply.signals],
+            "hechos_usados": list(reply.facts_used),
+            "problemas": list(reply.issues),
+            "proveedor": ai.get("proveedor"),
+            "modelo": ai.get("modelo"),
+        }
+        if not save:
+            return result
+        with _atomic():
+            if reply.status == "ok":
+                seq = self._next_seq(conversation)
+                outbound = CommercialMessage.create(
+                    conversation=conversation,
+                    direction=CommercialMessage.DIRECTION_OUTBOUND,
+                    role=CommercialMessage.ROLE_ASSISTANT,
+                    body=reply.message,
+                    seq=seq,
+                    status=CommercialMessage.STATUS_DRAFT,
+                    dedupe_key=f"out:{conversation.conversation_key}:{seq}",
+                    payload={
+                        "objetivo": "seguimiento_agendado",
+                        "accion": reply.action,
+                        "hechos_usados": list(reply.facts_used),
+                        "problemas": list(reply.issues),
+                        "proveedor": ai.get("proveedor"),
+                        "modelo": ai.get("modelo"),
+                    },
+                )
+                conversation.next_contact_at = None
+                signals = self._persist_signals(
+                    conversation=conversation,
+                    client_id=client.id,
+                    opportunity_id=conversation.opportunity_id,
+                    reply=reply,
+                    message=outbound,
+                )
+                conversation.save()
+                self._audit(
+                    "seguimiento agendado",
+                    conversation.conversation_key,
+                    new_value={
+                        "mensaje_id": outbound.id,
+                        "fecha_acordada": (
+                            facts.get("seguimiento_agendado", {}).get("fecha")
+                        ),
+                    },
+                )
+                result["respuesta_id"] = outbound.id
+                result["senales_guardadas"] = [
+                    _serialize_signal(s) for s in signals
+                ]
+            else:
+                conversation.status = CommercialConversation.STATUS_ESCALATED
+                conversation.escalation_reason = reply.escalation_reason
+                conversation.next_contact_at = None
+                conversation.save()
+                escalation = self._persist_escalation(
+                    conversation=conversation,
+                    client_id=client.id,
+                    opportunity_id=conversation.opportunity_id,
+                    reason=reply.escalation_reason,
+                    detail=reply.escalation_detail,
+                    issues=reply.issues,
+                    message=None,
+                )
+                self._audit(
+                    "escalar seguimiento agendado",
+                    conversation.conversation_key,
+                    new_value={
+                        "motivo": reply.escalation_reason,
+                        "problemas": list(reply.issues),
+                    },
+                )
+                result["escalamiento_id"] = escalation.id
+                result["senales_guardadas"] = []
+        return result
 
     # -- respuesta a un entrante ----------------------------------------
 

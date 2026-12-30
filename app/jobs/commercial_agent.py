@@ -165,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = subparsers.add_parser(
         "run",
-        help="Un ciclo completo: polling entrante y luego outbox.",
+        help="Un ciclo completo: polling entrante, agenda de seguimientos y outbox.",
     )
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--dry-run", action="store_true")
@@ -196,6 +196,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Resumen de conversaciones, mensajes, señales y escalamientos.",
     )
     metrics.add_argument("--days", type=int, default=30)
+
+    agenda = subparsers.add_parser(
+        "agenda",
+        help="Agenda de contactos comprometidos con clientes.",
+    )
+    agenda.add_argument("--due-on", type=_parse_date, default=None)
+    agenda.add_argument("--days", type=int, default=None)
+    agenda.add_argument("--only-open", action="store_true")
+    agenda.add_argument("--limit", type=int, default=200)
 
     return parser
 
@@ -397,14 +406,39 @@ def run_sync_status(*, limit: int = 50) -> dict:
 
 
 def run_cycle(*, limit: int | None = None, dry_run: bool = False) -> dict:
-    """Un ciclo de servicio: polling entrante y luego outbox."""
+    """Un ciclo de servicio: polling entrante, agenda de seguimientos y outbox."""
 
     database = _connect(write=not dry_run)
     try:
         service = _messaging()
         polled = service.poll_inbound(limit=limit, dry_run=dry_run)
+        agenda = service.process_agenda(limit=limit, dry_run=dry_run)
         sent = service.dispatch_outbox(limit=limit, dry_run=dry_run)
-        return {"poll": polled, "send": sent}
+        return {"poll": polled, "agenda": agenda, "send": sent}
+    finally:
+        database.close()
+
+
+def run_agenda(
+    *,
+    due_on: date | None = None,
+    days: int | None = None,
+    only_open: bool = False,
+    limit: int = 200,
+) -> dict:
+    """Lista la agenda de contactos comprometidos (sólo lectura)."""
+
+    from app.services.commercial_agenda_service import CommercialAgendaService
+
+    database = _connect(write=False)
+    try:
+        items = CommercialAgendaService().list_items(
+            due_on=due_on,
+            within_days=days,
+            only_open=only_open,
+            limit=limit,
+        )
+        return {"count": len(items), "items": items}
     finally:
         database.close()
 
@@ -521,6 +555,13 @@ def main(argv: list[str] | None = None) -> int:
         payload = run_escalations(limit=args.limit)
     elif args.command == "metrics":
         payload = run_metrics(days=args.days)
+    elif args.command == "agenda":
+        payload = run_agenda(
+            due_on=args.due_on,
+            days=args.days,
+            only_open=args.only_open,
+            limit=args.limit,
+        )
     else:
         payload = run_inbox(
             status=args.status,
