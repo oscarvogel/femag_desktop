@@ -212,24 +212,6 @@ def _messaging(settings, *, gateway=None, ai_provider=None):
     )
 
 
-@pytest.fixture
-def stock_ok(monkeypatch):
-    from decimal import Decimal
-
-    from app.services.stock_service import StockBalance, StockService
-
-    def fake_balance(cls, product, *, until=None):
-        return StockBalance(
-            product=product,
-            inbound_kg=Decimal("1500.000"),
-            outbound_kg=Decimal("250.000"),
-            balance_kg=Decimal("1250.000"),
-            movements=3,
-        )
-
-    monkeypatch.setattr(StockService, "balance_for", classmethod(fake_balance))
-
-
 # ---------------------------------------------------------------------------
 # Configuración
 # ---------------------------------------------------------------------------
@@ -677,7 +659,7 @@ def test_conversacion_escalada_no_envia(db):
     assert gateway.sent == []
 
 
-def test_flujo_completo_borrador_b1_se_envia_en_pilot(db, stock_ok):
+def test_flujo_completo_borrador_b1_se_envia_en_pilot(db):
     from app.models.commercial_agent import CommercialConversation
     from app.services.commercial_conversation_service import (
         CommercialConversationService,

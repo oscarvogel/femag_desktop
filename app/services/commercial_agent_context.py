@@ -1,9 +1,13 @@
 """Contexto verificado para el agente comercial conversacional (#1125, etapa 2).
 
 Arma los hechos que recibe el proveedor de IA: cliente, vendedor asignado,
-productos relevantes con precio de la lista del cliente, IVA, unidad y stock
-real, y la evidencia de la oportunidad. No incluye costos internos ni datos de
-otros clientes. El modelo no consulta la base: sólo recibe este JSON.
+productos relevantes con precio de la lista del cliente, IVA, unidad y la
+evidencia de la oportunidad. No incluye costos internos ni datos de otros
+clientes. El modelo no consulta la base: sólo recibe este JSON.
+
+No expone stock: el sistema de stock todavía no está implementado y su saldo
+no es confiable; el agente comercial ofrece lo que el cliente venía comprando
+y nunca afirma falta de stock (ver prompt v3).
 
 Reglas de precio: se reutiliza ``price_for_client_list`` y la rutina única de
 importes (``compute_line_amounts``) con el descuento registrado del cliente,
@@ -21,9 +25,8 @@ from decimal import Decimal
 from app.models.commercial_agent import CommercialOpportunity
 from app.models.load_orders import LoadOrder, LoadOrderDestination, LoadOrderProduct
 from app.models.masters import Client, Product, TipoIVA
-from app.services.money import compute_line_amounts, quantize_money, quantize_quantity
+from app.services.money import compute_line_amounts, quantize_money
 from app.services.pricing import price_for_client_list
-from app.services.stock_service import StockService
 
 ARGENTINA_TZ = timezone(timedelta(hours=-3))
 SEND_MODES = ("off", "dry_run", "pilot")
@@ -295,9 +298,7 @@ class CommercialContextService:
             discount_percentage=client.descuento_porcentaje or 0.0,
             vat_percentage=iva_porcentaje,
         )
-        balance = StockService.balance_for(product)
-        stock_kg = Decimal(balance.balance_kg or 0)
-        facts = {
+        return {
             "id": product.id,
             "nombre": product.name,
             "unidad": product.unit,
@@ -305,10 +306,7 @@ class CommercialContextService:
             "precio_unitario_neto": str(quantize_money(amounts.net_taxable)),
             "iva_porcentaje": iva_porcentaje,
             "precio_unitario_con_iva": str(quantize_money(amounts.total)),
-            "stock_kg": str(quantize_quantity(stock_kg)),
-            "stock_disponible": stock_kg > 0,
         }
-        return facts
 
     def build(
         self,

@@ -24,11 +24,13 @@ Nada de esta etapa contacta clientes reales.
 - La IA **no consulta la base ni herramientas libres**: recibe un JSON de hechos
   armado por el servicio (`CommercialContextService`) y devuelve un único JSON
   con claves fijas.
-- **Precio y stock verificados**: se reutiliza `price_for_client_list` y
-  `compute_line_amounts` (precio neto de la lista del cliente con el descuento
-  registrado aplicado; IVA por separado; moneda ARS; unidad) y
-  `StockService.balance_for` para el saldo real. Nunca se exponen costos
-  internos ni datos de otros clientes.
+- **Precio verificado, sin datos de stock**: se reutiliza `price_for_client_list`
+  y `compute_line_amounts` (precio neto de la lista del cliente con el descuento
+  registrado aplicado; IVA por separado; moneda ARS; unidad). Los hechos **no
+  exponen stock**: el sistema de stock todavía no está implementado y su saldo
+  no es confiable; el agente ofrece lo que el cliente venía comprando y no
+  afirma falta de stock. Nunca se exponen costos internos ni datos de otros
+  clientes.
 - **Validación programática** (`commercial_agent_contract.py`):
   - claves exactas, `schema_version = 1`, sin claves duplicadas ni constantes
     `NaN`;
@@ -44,15 +46,20 @@ Nada de esta etapa contacta clientes reales.
     `respuesta_no_valida` y los problemas quedan en la evidencia.
 - La IA se identifica como **asistente comercial de FEMAG**; el prompt prohíbe
   decir que es una persona o Gabriela.
-- **Prompt v2 (comercial, venta)**: su objetivo es retomar el contacto y avanzar
-  hacia una venta proponiendo el producto de los hechos con su precio
-  verificado, pidiendo cantidad/presentación/fecha y cerrando con una pregunta
-  concreta (prohibido terminar con preguntas genéricas). El precio de
-  `hechos.productos` ya viene calculado por `price_for_client_list` con la
-  **lista de precios del cliente** y su descuento registrado (IVA aparte); el
-  prompt indica cotizarlo tal cual, sin otra lista ni descuentos adicionales.
-  Cada número del mensaje debe estar respaldado por los hechos o por el texto
-  del cliente.
+- **Prompt v3 (comercial, venta, sin stock)**: su objetivo es retomar el
+  contacto y avanzar hacia una venta proponiendo el producto de los hechos con
+  su precio verificado, pidiendo cantidad/presentación/fecha y cerrando con una
+  pregunta concreta (prohibido terminar con preguntas genéricas). Si la
+  oportunidad muestra que el cliente venía comprando o que bajó su compra
+  (`caida_volumen`, `recompra_vencida`), el prompt pide proponer retomar lo que
+  venía comprando. El precio de `hechos.productos` ya viene calculado por
+  `price_for_client_list` con la **lista de precios del cliente** y su descuento
+  registrado (IVA aparte); el prompt indica cotizarlo tal cual, sin otra lista ni
+  descuentos adicionales. Cada número del mensaje debe estar respaldado por los
+  hechos o por el texto del cliente. **No hay datos de stock en los hechos** y
+  el prompt prohíbe afirmar falta de stock o indisponibilidad; si el cliente
+  pregunta por stock o plazos, el agente responde que un vendedor de FEMAG lo
+  confirma.
 - Reutiliza `AIProvider` + `complete_logged` y registra cada llamada en
   `agent_usage` (`feature = comercial_whatsapp`, sin contenido ni secretos),
   con `user_id = None` porque el proceso es headless.
@@ -80,8 +87,8 @@ Las crea `ensure_agent_schema`; no se exigen en el arranque de puestos viejos.
    (idempotente; no duplica conversaciones ni mensajes).
 2. Arma los hechos: cliente y vendedor asignado, evidencia de la oportunidad,
    producto de la oportunidad y hasta `max_context_products` productos
-   recientes del cliente (últimos `history_days`), con precio, IVA, unidad,
-   stock y disponibilidad.
+   recientes del cliente (últimos `history_days`), con precio, IVA y unidad
+   (sin datos de stock).
 3. Pide a la IA el JSON de primer contacto. Si responde `responder` o
    `aclarar`, guarda (con `save=True`) la conversación en `borrador` y un
    mensaje saliente en `borrador`. Si pide `escalar` o la respuesta no valida,
@@ -286,10 +293,11 @@ Sin API key el proveedor queda `DisabledProvider`: el agente devuelve
 
 ## Pruebas
 
-`tests/test_issue_1125_etapa2_motor_conversacional.py` (47 tests):
+`tests/test_issue_1125_etapa2_motor_conversacional.py` (51 tests):
 
-- contexto verificado: precio de lista + descuento + IVA + stock, sin costos ni
-  otros clientes; cliente inactivo; oportunidad de otro cliente; productos
+- contexto verificado: precio de lista + descuento + IVA, sin stock, sin costos
+  ni otros clientes; lista de precios del cliente (2/3/4) y prompt v3 sin
+  menciones de stock; cliente inactivo; oportunidad de otro cliente; productos
   recientes del cliente sin duplicar;
 - opt-out detectado y falsos positivos evitados;
 - contrato: números respaldados (formatos AR/internacionales), número
