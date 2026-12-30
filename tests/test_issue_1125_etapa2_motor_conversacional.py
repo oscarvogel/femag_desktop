@@ -114,7 +114,7 @@ def _reply(**overrides):
     payload = {
         "schema_version": 1,
         "accion": "responder",
-        "mensaje": "Hola, soy el asistente comercial de FEMAG. ¿Le paso el precio vigente?",
+        "mensaje": "Hola, soy la asistente comercial de Gabriela en FEMAG. ¿Le paso el precio vigente?",
         "motivo_escalamiento": None,
         "detalle_escalamiento": None,
         "senales": [],
@@ -130,30 +130,12 @@ def _provider(*responses):
     return FakeProvider(list(responses))
 
 
-@pytest.fixture
-def stock_ok(monkeypatch):
-    """Stock real simulado: 1250 kg disponibles."""
-
-    from app.services.stock_service import StockBalance, StockService
-
-    def fake_balance(cls, product, *, until=None):
-        return StockBalance(
-            product=product,
-            inbound_kg=Decimal("1500.000"),
-            outbound_kg=Decimal("250.000"),
-            balance_kg=Decimal("1250.000"),
-            movements=3,
-        )
-
-    monkeypatch.setattr(StockService, "balance_for", classmethod(fake_balance))
-
-
 # ---------------------------------------------------------------------------
 # Contexto verificado
 # ---------------------------------------------------------------------------
 
 
-def test_contexto_incluye_precio_lista_iva_stock_y_no_costos(db, stock_ok):
+def test_contexto_incluye_precio_lista_e_iva_sin_stock_y_no_costos(db):
     from app.models.masters import Salesperson
     from app.services.commercial_agent_context import CommercialContextService
 
@@ -189,13 +171,15 @@ def test_contexto_incluye_precio_lista_iva_stock_y_no_costos(db, stock_ok):
     assert item["precio_unitario_neto"] == "13500.00"
     assert item["iva_porcentaje"] == 21.0
     assert item["precio_unitario_con_iva"] == "16335.00"
-    assert item["stock_kg"] == "1250.000"
-    assert item["stock_disponible"] is True
+    # El módulo de stock no está implementado: los hechos no exponen stock.
+    assert "stock_kg" not in item
+    assert "stock_disponible" not in item
 
     dumped = json.dumps(facts, ensure_ascii=False, default=str)
-    # Nunca se exponen costos internos ni datos de otros clientes.
+    # Nunca se exponen costos internos, stock ni datos de otros clientes.
     assert "9999" not in dumped
     assert "costo" not in dumped.casefold()
+    assert "stock" not in dumped.casefold()
     assert "Otro Cliente Secreto" not in dumped
 
 
@@ -208,7 +192,7 @@ def test_contexto_incluye_precio_lista_iva_stock_y_no_costos(db, stock_ok):
     ],
 )
 def test_contexto_usa_la_lista_de_precios_del_cliente(
-    db, stock_ok, lista, precio_lista, esperado_neto, esperado_con_iva
+    db, lista, precio_lista, esperado_neto, esperado_con_iva
 ):
     from app.services.commercial_agent_context import CommercialContextService
 
@@ -241,7 +225,7 @@ def test_contexto_usa_la_lista_de_precios_del_cliente(
     assert "13500.00" not in json.dumps(facts, ensure_ascii=False, default=str)
 
 
-def test_prompt_v2_apunta_a_vender_y_cotiza_la_lista_del_cliente():
+def test_prompt_v3_apunta_a_vender_cotiza_la_lista_del_cliente_y_no_habla_de_stock():
     from app.services.commercial_agent_contract import (
         PROMPT_VERSION,
         build_agent_messages,
@@ -255,7 +239,7 @@ def test_prompt_v2_apunta_a_vender_y_cotiza_la_lista_del_cliente():
             {
                 "rol": "asistente",
                 "direccion": "outbound",
-                "texto": "Hola, soy el asistente comercial de FEMAG.",
+                "texto": "Hola, soy la asistente comercial de Gabriela en FEMAG.",
             }
         ],
         client_message="hola, ¿qué querés?",
@@ -263,20 +247,36 @@ def test_prompt_v2_apunta_a_vender_y_cotiza_la_lista_del_cliente():
 
     system = messages[0]["content"]
     user = messages[1]["content"]
-    assert PROMPT_VERSION == 2
-    assert "Versión de prompt: 2" in system
+    assert PROMPT_VERSION == 3
+    assert "Versión de prompt: 3" in system
     assert "retomar el contacto y avanzar hacia una venta" in system
     assert "No esperes que el cliente te diga qué evaluar" in system
     assert "lista de precios asignada al cliente" in system
-    assert '"stock_disponible" es false' in system
+    # El stock no está implementado: el prompt nunca afirma falta de stock.
+    assert '"stock_disponible" es false' not in system
+    assert "No hay datos de stock" in system
+    assert "no afirmes que falta stock" in system
+    assert "proponé retomar lo que venía comprando" in system
     assert "No calcules totales, subtotales ni importes por cantidad" in system
     assert "No inventes nombres de personas, áreas, empresas" in system
+    assert "No inventes ni derives nombres de personas" in system
+    assert "Escribí siempre en español argentino" in system
+    assert "tono cercano y natural" in system
+    assert "no vuelvas a saludar" in system
+    assert "no repitas el precio si ya lo cotizaste" in system
     assert "No termines con preguntas genéricas" in system
+    # Identidad: asistente de Gabriela en FEMAG, sin derivar a un vendedor.
+    assert "Sos la asistente comercial de Gabriela en FEMAG" in system
+    assert "Nunca digas ser Gabriela, una persona ni un vendedor" in system
+    assert "No ofrezcas pasar la consulta a un vendedor ni digas que ya la derivaste" in system
+    assert "decí que se lo confirmamos" in system
+    assert "ofrecé que FEMAG confirme el total" in system
+    assert "un vendedor de FEMAG" not in system
     assert '"objetivo": "respuesta"' in user
     assert '"mensaje_cliente": "hola, ¿qué querés?"' in user
 
 
-def test_contexto_rechaza_cliente_inactivo_y_oportunidad_ajena(db, stock_ok):
+def test_contexto_rechaza_cliente_inactivo_y_oportunidad_ajena(db):
     from app.services.commercial_agent_context import CommercialContextService
 
     inactive = _mkclient(name="Inactivo", cuit="30700003003", active=False)
@@ -294,7 +294,7 @@ def test_contexto_rechaza_cliente_inactivo_y_oportunidad_ajena(db, stock_ok):
         )
 
 
-def test_contexto_agrega_productos_recientes_del_cliente_sin_duplicar(db, stock_ok):
+def test_contexto_agrega_productos_recientes_del_cliente_sin_duplicar(db):
     from app.models.load_orders import (
         LoadOrder,
         LoadOrderDestination,
@@ -413,8 +413,6 @@ def _facts_and_products():
                 "precio_unitario_neto": "13500.00",
                 "iva_porcentaje": 21.0,
                 "precio_unitario_con_iva": "16335.00",
-                "stock_kg": "1250.000",
-                "stock_disponible": True,
             }
         ],
     }
@@ -440,7 +438,7 @@ def test_contrato_acepta_respuesta_con_numeros_respaldados():
             _reply(
                 mensaje=(
                     "El precio es $ 13.500 neto por bolsa, más IVA 21% "
-                    "($ 16.335 con IVA). Hay 1.250 kg disponibles."
+                    "($ 16.335 con IVA). ¿Qué cantidad necesita?"
                 )
             ),
             ensure_ascii=False,
@@ -601,7 +599,7 @@ def test_contrato_rechaza_senal_con_tipo_desconocido():
 # ---------------------------------------------------------------------------
 
 
-def test_primer_contacto_simulacion_no_escribe_y_pide_contrato(db, stock_ok):
+def test_primer_contacto_simulacion_no_escribe_y_pide_contrato(db):
     from app.models.commercial_agent import (
         CommercialConversation,
         CommercialMessage,
@@ -620,7 +618,7 @@ def test_primer_contacto_simulacion_no_escribe_y_pide_contrato(db, stock_ok):
     assert result["modo"] == "simulacion"
     assert result["estado"] == "ok"
     assert result["accion"] == "responder"
-    assert "asistente comercial de FEMAG" in result["mensaje"]
+    assert "asistente comercial de Gabriela en FEMAG" in result["mensaje"]
     assert provider.calls == 1
     assert CommercialConversation.select().count() == 0
     assert CommercialMessage.select().count() == 0
@@ -629,15 +627,15 @@ def test_primer_contacto_simulacion_no_escribe_y_pide_contrato(db, stock_ok):
     request = provider.requests[0]
     system = request.messages[0]["content"]
     user = request.messages[1]["content"]
-    assert "asistente comercial de FEMAG" in system
-    assert "Nunca digas ser una persona, Gabriela" in system
+    assert "asistente comercial de Gabriela en FEMAG" in system
+    assert "Nunca digas ser Gabriela, una persona ni un vendedor" in system
     assert '"objetivo": "primer_contacto"' in user
     assert "Bolsas de fécula nativa" in user
     assert "15000.00" in user
     assert request.json_marker == '"schema_version"'
 
 
-def test_primer_contacto_guardado_e_idempotente(db, stock_ok):
+def test_primer_contacto_guardado_e_idempotente(db):
     from app.models.agent import AgentUsage
     from app.models.commercial_agent import (
         CommercialConversation,
@@ -685,7 +683,7 @@ def test_primer_contacto_guardado_e_idempotente(db, stock_ok):
     assert CommercialMessage.select().count() == 1
 
 
-def test_primer_contacto_invalido_escala_y_no_manda_nada(db, stock_ok):
+def test_primer_contacto_invalido_escala_y_no_manda_nada(db):
     from app.models.commercial_agent import (
         CommercialConversation,
         CommercialMessage,
@@ -714,7 +712,7 @@ def test_primer_contacto_invalido_escala_y_no_manda_nada(db, stock_ok):
     assert escalation.detail["problemas"] == ["numero_sin_respaldo"]
 
 
-def test_primer_contacto_ia_apagada_no_escribe(db, stock_ok):
+def test_primer_contacto_ia_apagada_no_escribe(db):
     from app.models.commercial_agent import CommercialConversation
     from app.services.ai_provider import DisabledProvider
 
@@ -731,7 +729,7 @@ def test_primer_contacto_ia_apagada_no_escribe(db, stock_ok):
     assert CommercialConversation.select().count() == 0
 
 
-def test_primer_contacto_respeta_conversacion_bloqueada(db, stock_ok):
+def test_primer_contacto_respeta_conversacion_bloqueada(db):
     from app.models.commercial_agent import CommercialConversation
 
     client = _mkclient()
@@ -757,7 +755,7 @@ def test_primer_contacto_respeta_conversacion_bloqueada(db, stock_ok):
 # ---------------------------------------------------------------------------
 
 
-def _open_conversation(db, stock_ok, *, client=None, product=None):
+def _open_conversation(db, *, client=None, product=None):
     """Crea cliente/producto/oportunidad y una conversación ya abierta."""
 
     from app.models.commercial_agent import CommercialConversation
@@ -796,14 +794,14 @@ def _reply_with_price(**overrides):
     return base
 
 
-def test_respuesta_guarda_entrante_borrador_y_senales(db, stock_ok):
+def test_respuesta_guarda_entrante_borrador_y_senales(db):
     from app.models.commercial_agent import (
         CommercialConversation,
         CommercialMessage,
         CommercialSignal,
     )
 
-    client, product, _opp, conversation = _open_conversation(db, stock_ok)
+    client, product, _opp, conversation = _open_conversation(db)
     provider = _provider(json.dumps(_reply_with_price(), ensure_ascii=False))
 
     result = _service().reply_to_inbound(
@@ -843,10 +841,10 @@ def test_respuesta_guarda_entrante_borrador_y_senales(db, stock_ok):
     assert conversation.last_inbound_at is not None
 
 
-def test_respuesta_deduplica_por_id_de_gateway(db, stock_ok):
+def test_respuesta_deduplica_por_id_de_gateway(db):
     from app.models.commercial_agent import CommercialMessage
 
-    client, _product, _opp, _conversation = _open_conversation(db, stock_ok)
+    client, _product, _opp, _conversation = _open_conversation(db)
     provider = _provider(json.dumps(_reply_with_price(), ensure_ascii=False))
     service = _service()
     first = service.reply_to_inbound(
@@ -870,14 +868,14 @@ def test_respuesta_deduplica_por_id_de_gateway(db, stock_ok):
     assert CommercialMessage.select().count() == 2
 
 
-def test_respuesta_opt_out_frena_sin_llamar_ia(db, stock_ok):
+def test_respuesta_opt_out_frena_sin_llamar_ia(db):
     from app.models.commercial_agent import (
         CommercialConversation,
         CommercialMessage,
         CommercialSignal,
     )
 
-    client, _product, _opp, conversation = _open_conversation(db, stock_ok)
+    client, _product, _opp, conversation = _open_conversation(db)
 
     result = _service().reply_to_inbound(
         text="No me escribas más, por favor.",
@@ -906,14 +904,14 @@ def test_respuesta_opt_out_frena_sin_llamar_ia(db, stock_ok):
     assert again["motivo"] == "conversacion_opt_out"
 
 
-def test_respuesta_escala_por_reclamo_y_pausa_la_conversacion(db, stock_ok):
+def test_respuesta_escala_por_reclamo_y_pausa_la_conversacion(db):
     from app.models.commercial_agent import (
         CommercialConversation,
         CommercialMessage,
         CommercialSignal,
     )
 
-    client, _product, _opp, conversation = _open_conversation(db, stock_ok)
+    client, _product, _opp, conversation = _open_conversation(db)
     provider = _provider(
         json.dumps(
             _reply(
@@ -946,14 +944,14 @@ def test_respuesta_escala_por_reclamo_y_pausa_la_conversacion(db, stock_ok):
     assert escalation.detail["motivo"] == "reclamo"
 
 
-def test_respuesta_invalida_escala_sin_enviar(db, stock_ok):
+def test_respuesta_invalida_escala_sin_enviar(db):
     from app.models.commercial_agent import (
         CommercialConversation,
         CommercialMessage,
         CommercialSignal,
     )
 
-    client, _product, _opp, conversation = _open_conversation(db, stock_ok)
+    client, _product, _opp, conversation = _open_conversation(db)
     provider = _provider("esto no es json")
 
     result = _service().reply_to_inbound(
@@ -973,10 +971,10 @@ def test_respuesta_invalida_escala_sin_enviar(db, stock_ok):
     assert "json_invalido" in escalation.detail["problemas"]
 
 
-def test_respuesta_conversacion_pausada_por_humano_no_responde(db, stock_ok):
+def test_respuesta_conversacion_pausada_por_humano_no_responde(db):
     from app.models.commercial_agent import CommercialConversation, CommercialMessage
 
-    client, _product, _opp, conversation = _open_conversation(db, stock_ok)
+    client, _product, _opp, conversation = _open_conversation(db)
     conversation.status = CommercialConversation.STATUS_PAUSED_HUMAN
     conversation.save()
 
@@ -992,11 +990,11 @@ def test_respuesta_conversacion_pausada_por_humano_no_responde(db, stock_ok):
     assert CommercialMessage.select().count() == 0
 
 
-def test_respuesta_guarda_entrante_si_la_ia_no_esta_disponible(db, stock_ok):
+def test_respuesta_guarda_entrante_si_la_ia_no_esta_disponible(db):
     from app.models.commercial_agent import CommercialConversation, CommercialMessage
     from app.services.ai_provider import DisabledProvider
 
-    client, _product, _opp, conversation = _open_conversation(db, stock_ok)
+    client, _product, _opp, conversation = _open_conversation(db)
 
     result = _service().reply_to_inbound(
         text="¿Me pasás el precio?",
@@ -1012,7 +1010,7 @@ def test_respuesta_guarda_entrante_si_la_ia_no_esta_disponible(db, stock_ok):
     assert conversation.status == CommercialConversation.STATUS_OPEN
 
 
-def test_respuesta_simulacion_sin_persistir(db, stock_ok):
+def test_respuesta_simulacion_sin_persistir(db):
     from app.models.commercial_agent import CommercialMessage
 
     client = _mkclient()
@@ -1023,7 +1021,7 @@ def test_respuesta_simulacion_sin_persistir(db, stock_ok):
         provider=_provider(
             json.dumps(
                 _reply(
-                    mensaje="Hola, soy el asistente comercial de FEMAG. ¿En qué puedo ayudarlo?"
+                    mensaje="Hola, soy la asistente comercial de Gabriela en FEMAG. ¿En qué puedo ayudarlo?"
                 ),
                 ensure_ascii=False,
             )
@@ -1034,7 +1032,7 @@ def test_respuesta_simulacion_sin_persistir(db, stock_ok):
     assert CommercialMessage.select().count() == 0
 
 
-def test_respuesta_sin_conversacion_no_guarda_y_mensaje_largo_se_omite(db, stock_ok):
+def test_respuesta_sin_conversacion_no_guarda_y_mensaje_largo_se_omite(db):
     client = _mkclient()
 
     missing = _service().reply_to_inbound(
