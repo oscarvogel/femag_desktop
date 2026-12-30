@@ -133,7 +133,7 @@ def _preparar_para_enviar(pagina, *, confirmacion=True):
         )
         pagina.worker = _TrabajadorFalso()
 
-    def fake_confirmacion(seleccionados, disponibles):
+    def fake_confirmacion(seleccionados, disponibles, *, vista_previa):
         llamadas["confirmacion"].append((seleccionados, disponibles))
         return confirmacion
 
@@ -409,9 +409,28 @@ def test_la_cola_real_envia_solo_a_los_seleccionados(db, tmp_path, monkeypatch):
         page_module.QThreadPool, "globalInstance", staticmethod(lambda: _PoolFalso())
     )
 
-    pagina._iniciar_worker(seleccionados, lote_inicial=0)
+    pagina.confirmacion_check.setChecked(True)
+    pagina.servicio.guardar(1, mensaje="Texto anterior {lista}")
+    pagina.mensaje_input.setPlainText("Hola {cliente}\nNueva lista de {empresa}")
+    vista = []
+
+    def confirmar(caja):
+        vista.append(caja.informativeText())
+
+    monkeypatch.setattr(page_module.QMessageBox, "exec_", confirmar)
+    monkeypatch.setattr(
+        page_module.QMessageBox, "clickedButton",
+        lambda caja: next(b for b in caja.buttons() if caja.buttonRole(b) == caja.AcceptRole),
+    )
+    pagina._iniciar_envio()
 
     runner = creados["worker"].runner
+    assert [p.caption for p in runner.pendientes] == [
+        f"Hola {d.nombre}\nNueva lista de FEMAG" for d in seleccionados
+    ]
+    assert "lista1.pdf" in vista[0]
+    assert vista[0].endswith(runner.pendientes[0].caption)
+    assert pagina.servicio.config(1).mensaje == "Texto anterior {lista}"
     assert [p.client_id for p in runner.pendientes] == [
         d.client_id for d in seleccionados
     ]

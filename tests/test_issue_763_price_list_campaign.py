@@ -149,7 +149,8 @@ def test_sin_mensaje_propio_se_usa_el_default(db):
 
     assert "{cliente}" not in mensaje
     assert "GIMENEZ ROMINA JAQUELINE" in mensaje
-    assert "lista de precios 2" in mensaje
+    assert "lista de precios de FEMAG" in mensaje
+    assert "2" not in mensaje
 
 
 def test_la_empresa_se_puede_cambiar(db):

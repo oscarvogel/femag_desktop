@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import csv
 import re
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +50,7 @@ from PyQt5.QtWidgets import (
 
 from app.services.price_list_campaign_service import (
     LISTAS_VALIDAS,
+    MENSAJE_POR_DEFECTO,
     PriceListCampaignService,
 )
 from app.services.price_list_send_service import (
@@ -131,6 +133,7 @@ class PriceListSendPage(QWidget):
         self.user = user
         self.current_user = current_user
         self.servicio = PriceListCampaignService
+        self._config_confirmada = None
         self._envios = None
         self._envios_error = ""
         self.worker: PriceListSendWorker | None = None
@@ -204,9 +207,7 @@ class PriceListSendPage(QWidget):
         self.mensaje_input = QTextEdit()
         self.mensaje_input.setObjectName("priceListSendMessageInput")
         self.mensaje_input.setMaximumHeight(90)
-        self.mensaje_input.setPlaceholderText(
-            "Hola {cliente}, adjuntamos la lista de precios {lista} de {empresa}. Quedamos a disposición."
-        )
+        self.mensaje_input.setPlaceholderText(MENSAJE_POR_DEFECTO)
         form.addRow("Mensaje", self.mensaje_input)
 
         self.intervalo_spin = QSpinBox()
@@ -866,12 +867,21 @@ class PriceListSendPage(QWidget):
         self.resumen_label.setText("Sin envíos.")
         self._pintar_seguimiento()
 
-    def _pedir_confirmacion_envio(self, seleccionados: int, disponibles: int) -> bool:
+    def _config_en_pantalla(self):
+        return replace(
+            self.servicio.config(self.lista_combo.currentData()),
+            pdf_path=self.pdf_input.text().strip(),
+            mensaje=self.mensaje_input.toPlainText().strip(),
+        )
+
+    def _pedir_confirmacion_envio(self, seleccionados: int, disponibles: int, *, vista_previa: str) -> bool:
         """Modal obligatorio con las cantidades reales (#793)."""
         caja = QMessageBox(self)
         caja.setObjectName("priceListSendConfirmationDialog")
         caja.setWindowTitle("Confirmar el envío")
         caja.setIcon(QMessageBox.Warning)
+        caja.setTextFormat(Qt.PlainText)
+        caja.setInformativeText(vista_previa)
         caja.setText(texto_confirmacion_envio(seleccionados, disponibles))
         boton_cancelar = caja.addButton("Cancelar", QMessageBox.RejectRole)
         boton_confirmar = caja.addButton("Confirmar envío", QMessageBox.AcceptRole)
@@ -917,10 +927,19 @@ class PriceListSendPage(QWidget):
             if validados is None:
                 return
 
-            if not self._pedir_confirmacion_envio(len(validados), disponibles):
+            config = self._config_en_pantalla()
+            vista_previa = (
+                f"PDF: {Path(config.pdf_path).name}\n\n"
+                "Vista previa para el primer cliente seleccionado\n"
+                f"{config.mensaje_para(validados[0].nombre)}"
+            )
+            if not self._pedir_confirmacion_envio(
+                len(validados), disponibles, vista_previa=vista_previa
+            ):
                 # Cancelar no crea tareas ni modifica la campaña.
                 return
 
+            self._config_confirmada = config
             self.pendientes = validados
             self._reiniciar_seguimiento()
             self._iniciar_worker(validados, lote_inicial=self.lote_spin.value())
@@ -944,8 +963,9 @@ class PriceListSendPage(QWidget):
             return ""
 
     def _iniciar_worker(self, pendientes, *, lote_inicial: int, excluir_enviados: bool = True) -> None:
-        config = self.servicio.config(self.lista_combo.currentData())
-        clave = clave_campana(config.lista, self.pdf_input.text().strip())
+        # Los lotes y reintentos conservan el PDF y el texto que se confirmaron.
+        config = self._config_confirmada or self._config_en_pantalla()
+        clave = clave_campana(config.lista, config.pdf_path)
         self.clave_campana_actual = clave
         if excluir_enviados:
             # Reanudar no vuelve a mandar a quien ya tiene un envio terminal en la campaña.
@@ -976,7 +996,7 @@ class PriceListSendPage(QWidget):
 
         runner = PriceListCampaignRunner(
             clave=clave,
-            pdf_path=self.pdf_input.text().strip(),
+            pdf_path=config.pdf_path,
             pendientes=a_enviar,
             usuario=self.user,
             envios=self.envios,

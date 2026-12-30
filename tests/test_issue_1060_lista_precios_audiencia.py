@@ -156,7 +156,7 @@ def _preparar_para_enviar(pagina, *, confirmacion=True):
         llamadas["worker"].append(list(pendientes))
         pagina.worker = _TrabajadorFalso()
 
-    def fake_confirmacion(seleccionados, disponibles):
+    def fake_confirmacion(seleccionados, disponibles, *, vista_previa):
         llamadas["confirmacion"].append((seleccionados, disponibles))
         return confirmacion
 
