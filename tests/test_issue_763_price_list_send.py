@@ -346,3 +346,39 @@ def test_reintentar_un_fallido_reusa_la_fila_y_no_duplica_el_external_ref(tmp_pa
 
     assert WhatsAppEnvio.select().count() == 1
     assert envios2.llamadas == 1
+
+
+def test_tope_no_cuenta_dos_veces_los_envios_del_lote(tmp_path, db):
+    pendientes = [_pendiente(i, f"549115308867{i}") for i in range(4)]
+    runner, _, gateway = _runner(tmp_path, pendientes, tope_diario=3)
+    assert runner.run().detenido_por == "tope_diario"
+    assert gateway.llamadas == 3
+
+
+def test_segundo_puesto_no_reutiliza_un_intento_incierto(tmp_path, db):
+    import pytest
+    from app.services.price_list_send_service import CampaignError
+
+    pendiente = _pendiente()
+    primero, _, _ = _runner(tmp_path, [pendiente])
+    intento = primero._crear_envio(pendiente)
+    segundo, _, gateway = _runner(tmp_path, [pendiente], solo_nuevos=True)
+    for estado in ("preparing", "processing", "accepted", "failed"):
+        intento.estado = estado
+        intento.save()
+        with pytest.raises(CampaignError, match="intento"):
+            segundo.run()
+    assert gateway.llamadas == 0
+
+
+def test_error_de_consulta_con_id_no_repite_la_subida(tmp_path, db):
+    from app.services.whatsapp_api_client import WhatsAppApiError
+
+    class Gateway(_EnviosFalsos):
+        def send_pdf(self, **kwargs):
+            super().send_pdf(**kwargs)
+            raise WhatsAppApiError("HTTP 503")
+
+    runner, _, gateway = _runner(tmp_path, [_pendiente()], envios=Gateway())
+    runner.run()
+    assert gateway.llamadas == 1

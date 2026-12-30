@@ -53,12 +53,12 @@ from app.services.price_list_campaign_service import (
     MENSAJE_POR_DEFECTO,
     PriceListCampaignService,
 )
+from app.services.price_list_resume import ColaLista, intentos_previos
 from app.services.price_list_send_service import (
     INTERVALO_MAXIMO,
     INTERVALO_MINIMO,
     Pendiente,
     PriceListCampaignRunner,
-    clave_campana,
     destinatarios_pendientes,
 )
 from app.services.whatsapp_api_client import WhatsAppApiError
@@ -152,7 +152,18 @@ class PriceListSendPage(QWidget):
         self._pdf_anterior = ""
         self._audiencia_calculada = False
 
-        root = QVBoxLayout(self)
+        from app.ui.desktop_app import _scrollable_page
+
+        self.operador = getattr(user, "id", None) or current_user
+        self.cola = None
+        self.seguimiento_por_id = {}
+        marco = QVBoxLayout(self)
+        contenido = QWidget()
+        root = QVBoxLayout(contenido)
+        self.scroll = _scrollable_page(contenido, "priceListSendScrollArea")
+        marco.addWidget(self.scroll, 1)
+        self.acciones = QHBoxLayout()
+        marco.addLayout(self.acciones)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(14)
 
@@ -173,6 +184,7 @@ class PriceListSendPage(QWidget):
         root.addWidget(self._bloque_seguimiento())
 
         self._cargar_configuracion()
+        self._leer_cola()
 
     # ------------------------------------------------------------- construccion
 
@@ -379,7 +391,14 @@ class PriceListSendPage(QWidget):
         self.resumen_label.setObjectName("priceListSendSummaryLabel")
         layout.addWidget(self.resumen_label)
 
-        acciones = QHBoxLayout()
+        acciones = self.acciones
+        self.continuar = QPushButton("Continuar envío")
+        self.continuar.setObjectName("priceListSendContinueButton")
+        self.continuar.clicked.connect(self._continuar)
+        acciones.addWidget(self.continuar)
+        self.descartar = QPushButton("Descartar pendientes")
+        self.descartar.clicked.connect(self._descartar)
+        acciones.addWidget(self.descartar)
         self.pausar_button = QPushButton("Pausar")
         self.pausar_button.setObjectName("priceListSendPauseButton")
         self.pausar_button.setEnabled(False)
@@ -404,7 +423,6 @@ class PriceListSendPage(QWidget):
         ):
             acciones.addWidget(boton)
         acciones.addStretch(1)
-        layout.addLayout(acciones)
         return grupo
 
     # ------------------------------------------------------------ configuracion
@@ -766,10 +784,12 @@ class PriceListSendPage(QWidget):
         if self.worker is not None:
             pausado = bool(getattr(self.worker.runner, "pausado", False))
             self.enviar_button.setText("Reanudar envío" if pausado else "Iniciar envío")
+            self.continuar.setText("Continuar envío")
+            self.continuar.setEnabled(pausado)
             self.enviar_button.setEnabled(pausado)
             return
         puede = (
-            self.confirmacion_check.isChecked()
+            not self.cola and self.confirmacion_check.isChecked()
             and bool(self.seleccionados)
             and self.pdf_input.text().strip()
             and not self._iniciando
@@ -860,6 +880,7 @@ class PriceListSendPage(QWidget):
     def _reiniciar_seguimiento(self) -> None:
         """Una campaña nueva no debe mezclar el seguimiento de una anterior."""
         self.estado_filas = {}
+        self.seguimiento_por_id = {}
         self.fallidos = []
         self.pendientes_restantes = []
         self.reintentar_button.setText("Reintentar fallidos")
@@ -889,6 +910,80 @@ class PriceListSendPage(QWidget):
         caja.exec_()
         return caja.clickedButton() is boton_confirmar
 
+    def _leer_cola(self):
+        try:
+            self.cola = ColaLista.cargar(self.operador)
+            cantidad = len(self.cola.restantes()) if self.cola else 0
+            if self.cola and not cantidad:
+                self.cola.cerrar(self.operador)
+                self.cola = None
+            if self.cola and not self.clave_campana_actual:
+                self.resumen_label.setText(
+                    f"Lista {self.cola.config.lista} · {Path(self.cola.config.pdf_path).name} · "
+                    f"Pendientes: {cantidad} de {len(self.cola.seleccion)}. "
+                    "Se excluyen los intentos registrados, incluso sin entrega confirmada."
+                )
+            self.continuar.setText(
+                f"Continuar envío · Lista {self.cola.config.lista} ({cantidad})"
+                if self.cola else "Continuar envío"
+            )
+            self.continuar.setEnabled(bool(self.cola) and not self.worker)
+            self.descartar.setVisible(bool(self.cola) and not self.worker)
+            self._refrescar_boton_enviar()
+        except Exception as exc:
+            self.continuar.setEnabled(False)
+            self.descartar.hide()
+            self.enviar_button.setEnabled(False)
+            self.feedback.show_warning(f"No se pudo consultar la cola: {exc}")
+
+    def _descartar(self):
+        if self.worker or not self.cola:
+            return
+        if QMessageBox.question(
+            self, "Descartar pendientes",
+            "¿Abandonar esta campaña? Se conserva el historial de intentos.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) == QMessageBox.Yes:
+            self.cola.cerrar(self.operador)
+            self._limpiar_cola_pendiente()
+            self.resumen_label.setText("Pendientes descartados.")
+            self._leer_cola()
+
+    def _continuar(self):
+        if self.worker:
+            self._iniciar_envio()
+            return
+        if self._iniciando:
+            return
+        self._leer_cola()
+        if not self.continuar.isEnabled() or not self.cola:
+            return
+        self._iniciando = True
+        try:
+            cola = self.cola
+            pendientes = cola.recuperar(self._resolver_instancia())
+            config = cola.config
+            if not pendientes or not self._pedir_confirmacion_envio(
+                len(pendientes), len(cola.seleccion),
+                vista_previa=(
+                    f"Continuar lista {config.lista} · {Path(config.pdf_path).name}\n"
+                    f"Línea: {cola.instancia} · Intervalo: {cola.intervalo} s\n"
+                    "Se excluyen todos los intentos registrados, incluso sin entrega confirmada.\n"
+                    f"{config.mensaje_para(pendientes[0].nombre)}"
+                ),
+            ):
+                return
+            if self.clave_campana_actual != cola.clave:
+                self._reiniciar_seguimiento()
+            self._config_confirmada = config
+            self.pendientes_restantes = []
+            self._iniciar_worker(pendientes, lote_inicial=0)
+        except Exception as exc:
+            QMessageBox.warning(self, "No se pudo continuar", str(exc))
+        finally:
+            self._iniciando = False
+            self._refrescar_boton_enviar()
+
     def _iniciar_envio(self) -> None:
         if self.worker is not None:
             if self.worker.runner.pausado:
@@ -896,7 +991,7 @@ class PriceListSendPage(QWidget):
                 self.pausar_button.setEnabled(True)
                 self._refrescar_boton_enviar()
             return
-        if self._iniciando:
+        if self._iniciando or self.cola:
             return
 
         pendientes = self._destinatarios_seleccionados()
@@ -928,6 +1023,26 @@ class PriceListSendPage(QWidget):
                 return
 
             config = self._config_en_pantalla()
+            try:
+                anteriores = intentos_previos(config, self.user, instancia)
+            except Exception as exc:
+                self.feedback.show_warning(f"No se pudo verificar el historial: {exc}")
+                return
+            nuevos = [d for d in validados if d.client_id not in anteriores]
+            if len(nuevos) < len(validados):
+                opcion = QMessageBox.question(
+                    self, "Intentos anteriores",
+                    f"Ya hay intentos para {len(validados) - len(nuevos)} clientes con este nombre "
+                    "de PDF, lista y línea. ¿Excluirlos? Elegí No solo para repetir el envío.",
+                    QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes,
+                )
+                if opcion == QMessageBox.Cancel:
+                    return
+                if opcion == QMessageBox.Yes:
+                    validados = nuevos
+                    if not validados:
+                        self.feedback.show_info("No quedan clientes sin intento.")
+                        return
             vista_previa = (
                 f"PDF: {Path(config.pdf_path).name}\n\n"
                 "Vista previa para el primer cliente seleccionado\n"
@@ -965,11 +1080,24 @@ class PriceListSendPage(QWidget):
     def _iniciar_worker(self, pendientes, *, lote_inicial: int, excluir_enviados: bool = True) -> None:
         # Los lotes y reintentos conservan el PDF y el texto que se confirmaron.
         config = self._config_confirmada or self._config_en_pantalla()
-        clave = clave_campana(config.lista, config.pdf_path)
-        self.clave_campana_actual = clave
+        instancia = self._resolver_instancia()
+        if not instancia:
+            return
         if excluir_enviados:
-            # Reanudar no vuelve a mandar a quien ya tiene un envio terminal en la campaña.
-            pendientes = destinatarios_pendientes(clave, pendientes)
+            try:
+                if not self.cola:
+                    self.cola = ColaLista.guardar(
+                        self.operador, instancia, config, self.intervalo_spin.value(), pendientes
+                    )
+                if self.cola != ColaLista.cargar(self.operador) or instancia != self.cola.instancia:
+                    raise ValueError("La campaña o la línea cambió. Revisá los pendientes.")
+                self.clave_campana_actual = self.cola.clave
+                pendientes = destinatarios_pendientes(self.cola.clave, pendientes)
+            except Exception as exc:
+                self._leer_cola()
+                self.feedback.show_warning(f"No se pudo iniciar la campaña: {exc}")
+                return
+        clave = self.clave_campana_actual
 
         # Defensa final: la cola nunca puede tener dos veces al mismo cliente.
         unicos = []
@@ -981,6 +1109,7 @@ class PriceListSendPage(QWidget):
             unicos.append(pendiente)
         pendientes = unicos
         self.pendientes = list(pendientes)
+        self.seguimiento_por_id.update((d.client_id, d) for d in pendientes)
 
         # El motor espera ``Pendiente`` (número efectivo + mensaje ya sustituido); la pantalla
         # trabaja con ``Destinatario``. La conversión ocurre acá, después de la idempotencia.
@@ -1000,10 +1129,13 @@ class PriceListSendPage(QWidget):
             pendientes=a_enviar,
             usuario=self.user,
             envios=self.envios,
-            instance_id=self._resolver_instancia(),
-            intervalo=float(self.intervalo_spin.value()),
+            instance_id=instancia,
+            intervalo=float(self.cola.intervalo if self.cola else self.intervalo_spin.value()),
             lote_inicial=lote_inicial,
+            solo_nuevos=excluir_enviados,
         )
+        self.continuar.setEnabled(False)
+        self.descartar.hide()
         self.worker = PriceListSendWorker(runner)
         self.worker.signals.evento.connect(self._al_evento)
         self.worker.signals.terminado.connect(self._al_terminar)
@@ -1048,12 +1180,8 @@ class PriceListSendPage(QWidget):
     def _reintentar_fallidos(self) -> None:
         if self.worker is not None:
             return
-        if self.pendientes_restantes:
-            # El lote inicial se detuvo: se sigue con los que quedaron.
-            pendientes = list(self.pendientes_restantes)
-            self.pendientes_restantes = []
-            self.reintentar_button.setText("Reintentar fallidos")
-            self._iniciar_worker(pendientes, lote_inicial=0, excluir_enviados=False)
+        if self.cola:
+            self._continuar()
             return
         if not self.fallidos:
             self.feedback.show_warning("No hay fallidos para reintentar.")
@@ -1064,6 +1192,9 @@ class PriceListSendPage(QWidget):
         self._iniciar_worker(fallidos, lote_inicial=0, excluir_enviados=False)
 
     def _al_evento(self, evento) -> None:
+        if evento.tipo in {"tope", "detenido", "circuit_breaker"}:
+            self.resumen_label.setText(evento.detalle)
+            return
         fila = self.estado_filas.setdefault(
             evento.client_id,
             {"estado": ESTADO_EN_COLA, "detalle": "", "hora": ""},
@@ -1076,12 +1207,10 @@ class PriceListSendPage(QWidget):
             fila["estado"] = ESTADO_FALLIDO
             fila["detalle"] = evento.detalle
             fila["hora"] = datetime.now().strftime("%H:%M:%S")
-            for destinatario in self.destinatarios:
+            for destinatario in (self.seguimiento_por_id.values() or self.destinatarios):
                 if destinatario.client_id == evento.client_id:
                     self.fallidos.append(destinatario)
                     break
-        elif evento.tipo in {"tope", "detenido", "circuit_breaker"}:
-            self.resumen_label.setText(evento.detalle)
         self._pintar_seguimiento()
 
     def _al_terminar(self, resultado) -> None:
@@ -1102,13 +1231,16 @@ class PriceListSendPage(QWidget):
                 if destinatario.client_id not in self.estado_filas
             ]
             self.feedback.show_info(resultado.motivo)
-            self.reintentar_button.setText("Continuar con los que quedan")
-            self.reintentar_button.setEnabled(True)
+        self._leer_cola()
+        self.reintentar_button.setEnabled(bool(self.fallidos) and not self.cola)
         self._set_seleccion_habilitada(True)
         self._refrescar_boton_enviar()
 
     def _al_error(self, mensaje: str) -> None:
         self.worker = None
+        self.pausar_button.setEnabled(False)
+        self.cancelar_button.setEnabled(False)
+        self._leer_cola()
         self.enviar_button.setText("Iniciar envío")
         self.feedback.show_warning(f"No se pudo completar el envío: {mensaje}")
         self._set_seleccion_habilitada(True)
@@ -1119,7 +1251,7 @@ class PriceListSendPage(QWidget):
         for fila, (client_id, estado) in enumerate(self.estado_filas.items()):
             nombre = ""
             numero = ""
-            for destinatario in self.destinatarios:
+            for destinatario in (self.seguimiento_por_id.values() or self.destinatarios):
                 if destinatario.client_id == client_id:
                     nombre = destinatario.nombre
                     numero = destinatario.telefono_normalizado
@@ -1150,7 +1282,7 @@ class PriceListSendPage(QWidget):
                 for client_id, estado in self.estado_filas.items():
                     nombre = ""
                     numero = ""
-                    for destinatario in self.destinatarios:
+                    for destinatario in (self.seguimiento_por_id.values() or self.destinatarios):
                         if destinatario.client_id == client_id:
                             nombre = destinatario.nombre
                             numero = destinatario.telefono_normalizado

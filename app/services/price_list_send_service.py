@@ -65,7 +65,7 @@ ZONA = timezone(timedelta(hours=-3))
 #: Estados que cortan la idempotencia: si el envío ya está en uno de estos, no se repite.
 #: ``queued`` y ``accepted`` también cuentan: el gateway ya tomó el mensaje, mandarlo de vuelta
 #: sería mandarlo dos veces. ``failed`` cuenta para que el reintento sea explícito, no automático.
-ESTADOS_TERMINALES = {"delivered", "read", "failed", "accepted", "queued"}
+ESTADOS_CON_INTENTO = {"processing", "delivered", "read", "failed", "accepted", "queued"}
 
 
 class CampaignError(RuntimeError):
@@ -167,14 +167,14 @@ class ResultadoCampana:
 
 
 def ya_enviados(clave: str) -> set[int]:
-    """Los ``client_id`` que ya tienen un envío terminal en esa campaña."""
+    """Los ``client_id`` que ya tienen un envío registrado o en proceso en esa campaña."""
     enviados: set[int] = set()
     consulta = WhatsAppEnvio.select().where(
         (WhatsAppEnvio.tipo_documento == TIPO_DOCUMENTO)
         & (WhatsAppEnvio.documento_id == clave)
     )
     for envio in consulta:
-        if envio.estado not in ESTADOS_TERMINALES:
+        if envio.estado not in ESTADOS_CON_INTENTO:
             continue
         try:
             enviados.add(int(str(envio.external_ref).rsplit(":", 1)[-1]))
@@ -204,7 +204,7 @@ def contar_envios_del_dia(instance_id: str, ahora=None) -> int:
 def destinatarios_pendientes(
     clave: str, destinatarios, *, cliente_ids: set[int] | None = None
 ) -> list[Destinatario]:
-    """Saca de la audiencia a quien ya tiene un envío terminal en esa campaña.
+    """Saca de la audiencia a quien ya tiene un envío registrado o en proceso en esa campaña.
 
     Es lo que hace que reanudar una campaña **no vuelva a mandar** a quien ya la recibió.
     """
@@ -230,6 +230,7 @@ class PriceListCampaignRunner:
         lote_inicial: int = 20,
         tope_diario: int = TOPE_DIARIO,
         max_reintentos: int = MAX_REINTENTOS,
+        solo_nuevos: bool = False,
         jitter: float = 0.1,
         dormir=time.sleep,
         reloj=time.monotonic,
@@ -238,6 +239,7 @@ class PriceListCampaignRunner:
         al_evento=None,
     ):
         self.clave = clave
+        self.solo_nuevos = solo_nuevos
         self.pdf_path = Path(str(pdf_path))
         self.pendientes = list(pendientes)
         self.usuario = usuario
@@ -310,7 +312,6 @@ class PriceListCampaignRunner:
             envio, error = self._enviar_con_reintentos(pendiente)
             if envio is not None and not error:
                 resultado.enviados += 1
-                enviados_hoy += 1
                 ultimo_envio = self.reloj()
                 self._emitir("enviado", pendiente, envio.message_id or "")
                 if (
@@ -386,7 +387,7 @@ class PriceListCampaignRunner:
                 )
                 return enviado, None
             except Exception as exc:  # noqa: BLE001 - el error se decide abajo
-                if es_rate_limit(exc):
+                if envio.message_id or envio.provider_message_id or es_rate_limit(exc):
                     return None, exc
                 if intentos < self.max_reintentos and es_transitorio(exc):
                     intentos += 1
@@ -403,11 +404,15 @@ class PriceListCampaignRunner:
         referencia = external_ref(self.clave, pendiente.client_id)
         envio = WhatsAppEnvio.get_or_none(WhatsAppEnvio.external_ref == referencia)
         if envio is not None:
-            envio.estado = "preparing"
-            envio.error = None
-            envio.message_id = None
-            envio.save()
-            return envio
+            if self.solo_nuevos or envio.estado != "failed" or envio.message_id or envio.provider_message_id:
+                raise CampaignError("Ya hay un intento registrado. Revisá el seguimiento.")
+            actualizado = WhatsAppEnvio.update(estado="preparing", error=None).where(
+                (WhatsAppEnvio.id == envio.id) & (WhatsAppEnvio.estado == "failed")
+                & WhatsAppEnvio.message_id.is_null() & WhatsAppEnvio.provider_message_id.is_null()
+            ).execute()
+            if not actualizado:
+                raise CampaignError("Otro puesto ya tomó este reintento.")
+            return WhatsAppEnvio.get_by_id(envio.id)
         return WhatsAppEnvio.create(
             tipo_documento=TIPO_DOCUMENTO,
             documento_id=self.clave,

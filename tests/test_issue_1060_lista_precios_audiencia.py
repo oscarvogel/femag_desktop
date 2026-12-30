@@ -683,8 +683,6 @@ def test_cola_activa_no_deja_cambiar_filtros_ni_preparacion(db):
 def test_pantalla_entra_en_1366x768_y_1638x969_con_columnas_nuevas(db):
     from PyQt5.QtCore import QPoint
 
-    from app.ui.desktop_app import _scrollable_page
-
     _cliente_763(
         "Cliente ancho",
         "30106000161",
@@ -694,12 +692,12 @@ def test_pantalla_entra_en_1366x768_y_1638x969_con_columnas_nuevas(db):
     app, pagina = _pagina()
     pagina._calcular_destinatarios()
     app.processEvents()
-    scroll = _scrollable_page(pagina, "priceListSendScrollArea")
-    scroll.show()
+    scroll = pagina.scroll
+    pagina.show()
     app.processEvents()
 
     for ancho, alto in ((1366, 768), (1638, 969)):
-        scroll.resize(ancho, alto)
+        pagina.resize(ancho, alto)
         app.processEvents()
         assert scroll.widget().height() >= scroll.viewport().height()
         assert pagina.destinatarios_table.height() > 0
@@ -711,4 +709,4 @@ def test_pantalla_entra_en_1366x768_y_1638x969_con_columnas_nuevas(db):
         if ancho == 1366:
             assert tabla.columnWidth(1) >= 250
         assert pagina.enviar_button.height() > 0
-    scroll.close()
+    pagina.close()

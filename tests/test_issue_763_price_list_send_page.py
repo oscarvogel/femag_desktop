@@ -123,11 +123,10 @@ def test_el_mensaje_de_la_lista_se_guarda_y_se_recupera(db, tmp_path):
 
 
 def test_la_pagina_no_se_comprime_en_pantallas_bajas(db):
-    from app.ui.desktop_app import _scrollable_page
-
     app, pagina = _pagina()
-    scroll = _scrollable_page(pagina, "priceListSendScrollArea")
-    scroll.resize(1366, 700)
+    scroll = pagina.scroll
+    pagina.resize(1366, 700)
+    pagina.show()
     app.processEvents()
 
     # El contenido conserva su alto y el scroll area es el que deja recorrido.
