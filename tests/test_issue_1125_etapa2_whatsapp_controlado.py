@@ -118,7 +118,7 @@ def _mkconversation(client, *, status=None, key_instance="test"):
     )
 
 
-def _mkdraft(conversation, body="Hola, soy el asistente comercial de FEMAG.", seq=1):
+def _mkdraft(conversation, body="Hola, soy la asistente comercial de Gabriela en FEMAG.", seq=1):
     from app.models.commercial_agent import CommercialMessage
 
     return CommercialMessage.create(
@@ -137,7 +137,7 @@ def _reply(**overrides):
     payload = {
         "schema_version": 1,
         "accion": "responder",
-        "mensaje": "Hola, soy el asistente comercial de FEMAG. ¿Le paso el precio vigente?",
+        "mensaje": "Hola, soy la asistente comercial de Gabriela en FEMAG. ¿Le paso el precio vigente?",
         "motivo_escalamiento": None,
         "detalle_escalamiento": None,
         "senales": [],

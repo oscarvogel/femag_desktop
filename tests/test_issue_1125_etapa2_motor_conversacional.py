@@ -114,7 +114,7 @@ def _reply(**overrides):
     payload = {
         "schema_version": 1,
         "accion": "responder",
-        "mensaje": "Hola, soy el asistente comercial de FEMAG. ¿Le paso el precio vigente?",
+        "mensaje": "Hola, soy la asistente comercial de Gabriela en FEMAG. ¿Le paso el precio vigente?",
         "motivo_escalamiento": None,
         "detalle_escalamiento": None,
         "senales": [],
@@ -239,7 +239,7 @@ def test_prompt_v3_apunta_a_vender_cotiza_la_lista_del_cliente_y_no_habla_de_sto
             {
                 "rol": "asistente",
                 "direccion": "outbound",
-                "texto": "Hola, soy el asistente comercial de FEMAG.",
+                "texto": "Hola, soy la asistente comercial de Gabriela en FEMAG.",
             }
         ],
         client_message="hola, ¿qué querés?",
@@ -265,6 +265,13 @@ def test_prompt_v3_apunta_a_vender_cotiza_la_lista_del_cliente_y_no_habla_de_sto
     assert "no vuelvas a saludar" in system
     assert "no repitas el precio si ya lo cotizaste" in system
     assert "No termines con preguntas genéricas" in system
+    # Identidad: asistente de Gabriela en FEMAG, sin derivar a un vendedor.
+    assert "Sos la asistente comercial de Gabriela en FEMAG" in system
+    assert "Nunca digas ser Gabriela, una persona ni un vendedor" in system
+    assert "No ofrezcas pasar la consulta a un vendedor ni digas que ya la derivaste" in system
+    assert "decí que se lo confirmamos" in system
+    assert "ofrecé que FEMAG confirme el total" in system
+    assert "un vendedor de FEMAG" not in system
     assert '"objetivo": "respuesta"' in user
     assert '"mensaje_cliente": "hola, ¿qué querés?"' in user
 
@@ -611,7 +618,7 @@ def test_primer_contacto_simulacion_no_escribe_y_pide_contrato(db):
     assert result["modo"] == "simulacion"
     assert result["estado"] == "ok"
     assert result["accion"] == "responder"
-    assert "asistente comercial de FEMAG" in result["mensaje"]
+    assert "asistente comercial de Gabriela en FEMAG" in result["mensaje"]
     assert provider.calls == 1
     assert CommercialConversation.select().count() == 0
     assert CommercialMessage.select().count() == 0
@@ -620,8 +627,8 @@ def test_primer_contacto_simulacion_no_escribe_y_pide_contrato(db):
     request = provider.requests[0]
     system = request.messages[0]["content"]
     user = request.messages[1]["content"]
-    assert "asistente comercial de FEMAG" in system
-    assert "Nunca digas ser una persona, Gabriela" in system
+    assert "asistente comercial de Gabriela en FEMAG" in system
+    assert "Nunca digas ser Gabriela, una persona ni un vendedor" in system
     assert '"objetivo": "primer_contacto"' in user
     assert "Bolsas de fécula nativa" in user
     assert "15000.00" in user
@@ -1014,7 +1021,7 @@ def test_respuesta_simulacion_sin_persistir(db):
         provider=_provider(
             json.dumps(
                 _reply(
-                    mensaje="Hola, soy el asistente comercial de FEMAG. ¿En qué puedo ayudarlo?"
+                    mensaje="Hola, soy la asistente comercial de Gabriela en FEMAG. ¿En qué puedo ayudarlo?"
                 ),
                 ensure_ascii=False,
             )

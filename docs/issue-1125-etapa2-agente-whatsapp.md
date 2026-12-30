@@ -44,8 +44,9 @@ Nada de esta etapa contacta clientes reales.
     `producto_en_contexto = false`).
   - Si algo no valida, **no se responde**: se escala con motivo
     `respuesta_no_valida` y los problemas quedan en la evidencia.
-- La IA se identifica como **asistente comercial de FEMAG**; el prompt prohíbe
-  decir que es una persona o Gabriela.
+- La IA se identifica como **asistente comercial de Gabriela en FEMAG**; el
+  prompt prohíbe decir que es Gabriela, una persona o un vendedor, y prohíbe
+  ofrecer pasar la consulta a un vendedor o afirmar que ya fue derivada.
 - **Prompt v3 (comercial, venta, sin stock)**: su objetivo es retomar el
   contacto y avanzar hacia una venta proponiendo el producto de los hechos con
   su precio verificado, pidiendo cantidad/presentación/fecha y cerrando con una
@@ -58,8 +59,8 @@ Nada de esta etapa contacta clientes reales.
   descuentos adicionales. Cada número del mensaje debe estar respaldado por los
   hechos o por el texto del cliente. **No hay datos de stock en los hechos** y
   el prompt prohíbe afirmar falta de stock o indisponibilidad; si el cliente
-  pregunta por stock o plazos, el agente responde que un vendedor de FEMAG lo
-  confirma. El tono es cercano y natural (español argentino): no repite saludo
+  pregunta por stock o plazos, el agente responde que se lo confirmamos, y si
+  indica una cantidad, ofrece que FEMAG confirme el total. El tono es cercano y natural (español argentino): no repite saludo
   ni presentación si ya lo hizo, no repite el precio ya cotizado y evita
   fórmulas de formulario; prohíbe palabras o caracteres de otros idiomas.
 - Reutiliza `AIProvider` + `complete_logged` y registra cada llamada en
