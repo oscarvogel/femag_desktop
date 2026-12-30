@@ -45,14 +45,54 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
+import sys
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 
 from app.config.database import initialize_runtime_database
 from app.services.commercial_opportunity_service import (
     CommercialOpportunityService,
     CommercialOpportunitySettings,
 )
+
+DEFAULT_ENV_FILE = Path(r"C:\ProgramData\FEMAG\commercial_agent.env")
+logger = logging.getLogger(__name__)
+
+
+def _load_config() -> Path | None:
+    """Carga commercial_agent.env antes de leer la base y las variables del agente."""
+    configured = os.getenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", "").strip()
+    path = Path(configured) if configured else DEFAULT_ENV_FILE
+    if not path.is_file():
+        if configured:
+            raise SystemExit(f"No existe el archivo de configuración {path}.")
+        return None
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(path, override=False)
+    except ImportError:
+        pass
+    os.environ.setdefault("FEMAG_ENV_FILE", str(path))
+    os.environ.setdefault("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(path))
+    return path
+
+
+def _configure_logging() -> None:
+    log_file = os.getenv("FEMAG_COMMERCIAL_AGENT_LOG_FILE", "").strip()
+    handlers = None
+    if log_file:
+        Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+        handlers = [logging.FileHandler(log_file, encoding="utf-8")]
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        handlers=handlers,
+        force=True,
+    )
 
 
 def _parse_date(value: str) -> date:
@@ -205,6 +245,11 @@ def build_parser() -> argparse.ArgumentParser:
     agenda.add_argument("--days", type=int, default=None)
     agenda.add_argument("--only-open", action="store_true")
     agenda.add_argument("--limit", type=int, default=200)
+
+    subparsers.add_parser(
+        "init-schema",
+        help="Crea las tablas propias del agente (lo usa el instalador).",
+    )
 
     return parser
 
@@ -482,8 +527,32 @@ def run_metrics(*, days: int = 30) -> dict:
         database.close()
 
 
+def run_init_schema() -> dict:
+    """Crea las tablas propias del agente con la conexión de escritura."""
+    database = _connect(write=True)
+    try:
+        return {"estado": "ok"}
+    finally:
+        database.close()
+
+
 def main(argv: list[str] | None = None) -> int:
+    _load_config()
+    _configure_logging()
     args = build_parser().parse_args(argv)
+    try:
+        return _run_command(args)
+    except SystemExit as exc:
+        logger.error("%s", exc)
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        logger.exception("Fallo el agente comercial")
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_command(args) -> int:
     if args.command == "simulate":
         payload = run_simulation(
             as_of=args.as_of,
@@ -562,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
             only_open=args.only_open,
             limit=args.limit,
         )
+    elif args.command == "init-schema":
+        payload = run_init_schema()
     else:
         payload = run_inbox(
             status=args.status,
