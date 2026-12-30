@@ -89,10 +89,20 @@ class CollectionExposureService:
         today: date | None = None,
         rows: tuple[dict, ...] | None = None,
         balances: dict[int, Decimal] | None = None,
+        client_id: int | None = None,
     ) -> CollectionExposure:
+        """Exposicion de las cuatro ventanas para todos los clientes o uno solo.
+
+        Cuando `rows` no se pasa, se calcula sobre la cartera completa del
+        cliente (o de todos si `client_id` es None): la exposicion es una
+        propiedad del cliente y no de un listado filtrado por fecha o estado.
+        Si `rows` viene dado, manda `rows` y `client_id` se ignora.
+        """
         today = today or date.today()
         if rows is None:
-            rows = CollectionDueReportService().report(CollectionDueFilters(), today=today).rows
+            rows = CollectionDueReportService().report(
+                CollectionDueFilters(client_id=client_id), today=today
+            ).rows
         if balances is None:
             balances = client_balances_by_id()
         buckets = self._buckets_by_client(rows, today=today)
