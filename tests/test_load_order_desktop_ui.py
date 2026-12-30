@@ -1968,7 +1968,7 @@ def test_demo_seed_address_options_without_client_returns_all_active(db):
     assert len(options) == 3
 
 
-def test_address_options_include_shared_and_exclude_fiscal_only(db):
+def test_address_options_include_shared_and_fiscal(db):
     from app.models.masters import Client, ClientAddress
     from app.ui.desktop_app import _address_options
 
@@ -1987,7 +1987,8 @@ def test_address_options_include_shared_and_exclude_fiscal_only(db):
     ids = [address_id for address_id, _label in _address_options(client_id=client.id)]
 
     assert shared.id in ids
-    assert fiscal.id not in ids
+    assert fiscal.id in ids
+    assert ids.index(shared.id) < ids.index(fiscal.id)
 
 
 def test_demo_load_order_dialog_shows_correct_addresses_per_client(db):
