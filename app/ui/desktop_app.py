@@ -71,10 +71,12 @@ from app.models.payments import ClientPayment
 from app.models.remittances import RemittanceSeries
 from app.models.masters import (
     CLIENT_ADDRESS_TYPE_DELIVERY,
+    CLIENT_ADDRESS_TYPE_FISCAL,
     CLIENT_ADDRESS_TYPE_SHARED,
     Carrier,
     Client,
     ClientAddress,
+    client_address_has_delivery_function,
     Driver,
     PalletType,
     Product,
@@ -4528,17 +4530,29 @@ class LoadOrderEntryDialog(QDialog):
 
     def _refresh_address_options(self, *, preferred: int | None = None) -> None:
         client_id = self.client_combo.currentData()
-        options = (
-            _address_options(client_id=client_id, with_columns=True)
-            if client_id is not None
-            else []
+        addresses = (
+            _ordered_client_addresses(client_id) if client_id is not None else []
         )
+        options = _address_combo_options(addresses, with_columns=True)
         _fill_combo(self.address_combo, options)
         if preferred is not None and self.address_combo.findData(preferred) >= 0:
             _set_combo(self.address_combo, preferred)
-        elif len(options) == 1:
-            self.address_combo.setCurrentIndex(1)
-        if client_id is not None and not options:
+        elif preferred is None:
+            delivery = [
+                address
+                for address in addresses
+                if client_address_has_delivery_function(address.address_type)
+            ]
+            fiscal = [
+                address
+                for address in addresses
+                if address.address_type == CLIENT_ADDRESS_TYPE_FISCAL
+            ]
+            if len(delivery) == 1:
+                _set_combo(self.address_combo, delivery[0].id)
+            elif not delivery and len(fiscal) == 1:
+                _set_combo(self.address_combo, fiscal[0].id)
+        if client_id is not None and not addresses:
             self.feedback.show_warning(
                 "El cliente seleccionado no tiene lugares de entrega activos.",
                 focus_widget=self.client_combo,
@@ -5983,30 +5997,62 @@ def _client_options(*, with_columns: bool = False) -> list[tuple]:
     return [(client.id, client.name) for client in clients]
 
 
-def _address_options(client_id: int | None = None, *, with_columns: bool = False) -> list[tuple]:
+def _ordered_client_addresses(client_id: int | None = None) -> list[ClientAddress]:
+    """Domicilios activos del cliente: primero los de funcion de entrega y luego los fiscales."""
     try:
         query = ClientAddress.select().join(Client).where(
             (ClientAddress.active == True)  # noqa: E712
-            & ClientAddress.address_type.in_((CLIENT_ADDRESS_TYPE_DELIVERY, CLIENT_ADDRESS_TYPE_SHARED))
+            & ClientAddress.address_type.in_(
+                (
+                    CLIENT_ADDRESS_TYPE_DELIVERY,
+                    CLIENT_ADDRESS_TYPE_SHARED,
+                    CLIENT_ADDRESS_TYPE_FISCAL,
+                )
+            )
         )
         if client_id is not None:
             query = query.where(ClientAddress.client == client_id)
         addresses = list(query.order_by(Client.name, ClientAddress.city))
     except (InterfaceError, OperationalError):
         return []
-    if with_columns:
-        return [
-            (
-                address.id,
-                f"{address.client.name} - {address.address}, {address.city}",
-                (address.address, address.city, address.province),
-            )
-            for address in addresses
-        ]
-    return [
-        (address.id, f"{address.client.name} - {address.address}, {address.city}")
+    delivery = [
+        address
         for address in addresses
+        if client_address_has_delivery_function(address.address_type)
     ]
+    fiscal = [
+        address
+        for address in addresses
+        if address.address_type == CLIENT_ADDRESS_TYPE_FISCAL
+    ]
+    return [*delivery, *fiscal]
+
+
+def _address_combo_options(
+    addresses: list[ClientAddress], *, with_columns: bool = False
+) -> list[tuple]:
+    options = []
+    for address in addresses:
+        label = f"{address.client.name} - {address.address}, {address.city}"
+        if address.address_type == CLIENT_ADDRESS_TYPE_FISCAL:
+            label = f"{label} (Fiscal)"
+        if with_columns:
+            options.append(
+                (
+                    address.id,
+                    label,
+                    (address.address, address.city, address.province),
+                )
+            )
+        else:
+            options.append((address.id, label))
+    return options
+
+
+def _address_options(client_id: int | None = None, *, with_columns: bool = False) -> list[tuple]:
+    return _address_combo_options(
+        _ordered_client_addresses(client_id), with_columns=with_columns
+    )
 
 
 def _find_client_delivery_address(client_id: int, typed: str) -> ClientAddress | None:
@@ -6016,6 +6062,8 @@ def _find_client_delivery_address(client_id: int, typed: str) -> ClientAddress |
     coincide con la etiqueta completa. Sin esta comparacion, "siempre preguntar si se
     da de alta" terminaria creando un domicilio duplicado de uno que el cliente ya
     tiene. Se comparan calle, ciudad y launion de ambas, sin tildes ni mayusculas.
+    Tambien reconoce el domicilio fiscal activo; si coinciden uno de entrega y uno
+    fiscal, gana el de entrega.
     """
     key = normalize_master_text(typed)
     if not key:
@@ -6023,9 +6071,25 @@ def _find_client_delivery_address(client_id: int, typed: str) -> ClientAddress |
     query = ClientAddress.select().where(
         (ClientAddress.client == client_id)
         & (ClientAddress.active == True)  # noqa: E712
-        & ClientAddress.address_type.in_((CLIENT_ADDRESS_TYPE_DELIVERY, CLIENT_ADDRESS_TYPE_SHARED))
+        & ClientAddress.address_type.in_(
+            (
+                CLIENT_ADDRESS_TYPE_DELIVERY,
+                CLIENT_ADDRESS_TYPE_SHARED,
+                CLIENT_ADDRESS_TYPE_FISCAL,
+            )
+        )
     ).order_by(ClientAddress.id)
-    for address in query:
+    addresses = list(query)
+    ordered = [
+        address
+        for address in addresses
+        if client_address_has_delivery_function(address.address_type)
+    ] + [
+        address
+        for address in addresses
+        if address.address_type == CLIENT_ADDRESS_TYPE_FISCAL
+    ]
+    for address in ordered:
         street = normalize_master_text(address.address)
         city = normalize_master_text(address.city)
         if key in {street, city, f"{street}{city}"}:
