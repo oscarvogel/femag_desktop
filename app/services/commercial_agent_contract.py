@@ -5,7 +5,8 @@ El proveedor de IA sólo propone un JSON con exactamente estas claves:
     {"schema_version": 1, "accion": "responder|aclarar|escalar",
      "mensaje": "...", "motivo_escalamiento": null o clave,
      "detalle_escalamiento": null o texto,
-     "senales": [{"tipo": "...", "producto": null o nombre, "detalle": "..."}],
+     "senales": [{"tipo": "...", "producto": null o nombre, "detalle": "...",
+                  "fecha": null o "AAAA-MM-DD", "hora": null o "HH:MM"}],
      "hechos_usados": ["..."]}
 
 El programa valida todo: las acciones permitidas, los tipos de señal, que los
@@ -24,6 +25,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
 SCHEMA_VERSION = 1
@@ -33,6 +35,8 @@ MAX_SIGNALS = 5
 MAX_SIGNAL_DETAIL_CHARS = 300
 MAX_ESCALATION_DETAIL_CHARS = 300
 MAX_FACTS_USED = 10
+#: Antelación máxima aceptada para una fecha de seguimiento acordada.
+MAX_FOLLOWUP_DAYS = 366
 
 ACTIONS = ("responder", "aclarar", "escalar")
 ESCALATION_REASONS = (
@@ -54,10 +58,12 @@ _REQUIRED_KEYS = frozenset(
         "hechos_usados",
     }
 )
-_SIGNAL_KEYS = frozenset({"tipo", "producto", "detalle"})
+_SIGNAL_KEYS = frozenset({"tipo", "producto", "detalle", "fecha", "hora"})
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ISO_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 #: Claves para ``prompt_version``.
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -69,6 +75,8 @@ class AgentSignal:
     product_name: str | None
     detail: str
     producto_en_contexto: bool = True
+    followup_date: date | None = None
+    followup_time: time | None = None
 
 
 @dataclass(frozen=True)
@@ -230,8 +238,21 @@ def _normalize_product_map(allowed_products) -> dict[str, dict]:
     return products
 
 
+def _reference_date(value) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
+
 def _validate_signal(
-    raw, allowed_products: dict[str, dict]
+    raw, allowed_products: dict[str, dict], *, reference: date | None = None
 ) -> tuple[AgentSignal | None, list[str], list[str]]:
     issues: list[str] = []
     if not isinstance(raw, dict) or set(raw) != _SIGNAL_KEYS:
@@ -252,6 +273,35 @@ def _validate_signal(
     detail = detail.strip()
     if len(detail) > MAX_SIGNAL_DETAIL_CHARS:
         detail = detail[:MAX_SIGNAL_DETAIL_CHARS]
+    followup_date = None
+    raw_date = raw.get("fecha")
+    if raw_date is not None:
+        if kind != "acuerdo_seguimiento":
+            return None, ["senal_fecha_fuera_de_lugar"], []
+        if not isinstance(raw_date, str) or not _ISO_DATE.fullmatch(raw_date.strip()):
+            return None, ["senal_fecha_invalida"], []
+        try:
+            followup_date = date.fromisoformat(raw_date.strip())
+        except ValueError:
+            return None, ["senal_fecha_invalida"], []
+        today = reference or date.today()
+        if followup_date < today:
+            return None, ["senal_fecha_pasada"], []
+        if followup_date > today + timedelta(days=MAX_FOLLOWUP_DAYS):
+            return None, ["senal_fecha_lejana"], []
+    followup_time = None
+    raw_time = raw.get("hora")
+    if raw_time is not None:
+        if kind != "acuerdo_seguimiento":
+            return None, ["senal_hora_fuera_de_lugar"], []
+        if not isinstance(raw_time, str) or not _ISO_TIME.fullmatch(
+            raw_time.strip()
+        ):
+            return None, ["senal_hora_invalida"], []
+        if followup_date is None:
+            return None, ["senal_hora_sin_fecha"], []
+        hour, minute = raw_time.strip().split(":")
+        followup_time = time(int(hour), int(minute))
     producto = raw.get("producto")
     product_id = None
     product_name = None
@@ -277,6 +327,8 @@ def _validate_signal(
             product_name=product_name,
             detail=detail,
             producto_en_contexto=en_contexto,
+            followup_date=followup_date,
+            followup_time=followup_time,
         ),
         issues,
         dropped,
@@ -365,9 +417,14 @@ def parse_agent_reply(
     if not isinstance(raw_signals, list) or len(raw_signals) > MAX_SIGNALS:
         return _invalid(["senales_invalidas"], action=action)
     products = _normalize_product_map(allowed_products)
+    reference = _reference_date(
+        facts.get("fecha_corte") if isinstance(facts, dict) else None
+    )
     signals: list[AgentSignal] = []
     for raw_signal in raw_signals:
-        signal, signal_issues, signal_dropped = _validate_signal(raw_signal, products)
+        signal, signal_issues, signal_dropped = _validate_signal(
+            raw_signal, products, reference=reference
+        )
         issues.extend(signal_issues)
         dropped.extend(signal_dropped)
         if signal is not None:
@@ -417,13 +474,13 @@ Tu objetivo es retomar el contacto y avanzar hacia una venta. No esperes que el 
 En cada respuesta:
 - Contestá primero lo que el cliente preguntó, en una o dos oraciones.
 - Si el mensaje del cliente es general ("¿qué querés?", "¿qué ofrecen?", un saludo), respondé con una propuesta concreta: producto principal de "hechos", precio y unidad si están disponibles, y un dato que necesitás para avanzar (cantidad, presentación o fecha).
-- Si el cliente muestra interés, pedí cantidad/presentación/fecha de necesidad y registrá "intencion_pedido" en "senales". No ofrezcas pasar la consulta a un vendedor ni digas que ya la derivaste: quien atiende es la asistente de Gabriela.
+- Si el cliente muestra interés, pedí sólo el dato que falte para avanzar (cantidad, presentación o fecha de necesidad) y registrá "intencion_pedido" en "senales". Si "hechos.seguimiento_agendado" tiene fecha, el cliente ya acordó el día y la hora de contacto: no preguntes "¿para qué fecha?", no pidas ni propongas otra fecha (de contacto ni de necesidad) y usá esa fecha acordada; preguntá por la cantidad o la presentación si faltan, o confirmá el seguimiento acordado. No ofrezcas pasar la consulta a un vendedor ni digas que ya la derivaste: quien atiende es la asistente de Gabriela.
 - Si hay más de un producto en "hechos.productos", ofrecé el que mejor responda a lo que pide el cliente.
 - No hay datos de stock en "hechos": no afirmes que falta stock ni que el producto no está disponible. Ofrecé con normalidad el producto que el cliente venía comprando; si pregunta por stock, disponibilidad o plazos, decí que se lo confirmamos y seguí con el próximo paso de venta.
 - No calcules totales, subtotales ni importes por cantidad: el precio de "hechos" es unitario. Si el cliente indica una cantidad, cotizá el precio unitario tal cual y ofrecé que FEMAG confirme el total.
 - Si el cliente objeta, respondé con los datos disponibles y ofrecé una alternativa o el próximo paso. Si pide descuento, financiación, plazo o condiciones que no están en "hechos", usá "accion": "escalar".
-- Terminá siempre con una sola pregunta concreta y fácil de responder. No termines con preguntas genéricas como "¿Qué le gustaría evaluar?".
-- Usá el historial y hacé que la charla avance como una conversación real: no vuelvas a saludar ("Buen día", "Hola") ni a presentarte ("Soy la asistente comercial de Gabriela en FEMAG") si ya lo hiciste en el historial; no repitas el precio si ya lo cotizaste, salvo que el cliente lo vuelva a preguntar o cambie el producto o la cantidad. No repitas párrafos ni preguntes algo que el cliente ya respondió.
+- Terminá con una sola pregunta concreta y fácil de responder sobre el dato que falte para avanzar; si el cliente ya dio los datos necesarios, confirmá el próximo paso acordado sin repetir preguntas. No termines con preguntas genéricas como "¿Qué le gustaría evaluar?".
+- Usá el historial y hacé que la charla avance como una conversación real: no vuelvas a saludar ("Buen día", "Hola") ni a presentarte ("Soy la asistente comercial de Gabriela en FEMAG") si ya lo hiciste en el historial; no repitas el precio si ya lo cotizaste, salvo que el cliente lo vuelva a preguntar o cambie el producto o la cantidad. No repitas párrafos ni preguntes algo que el cliente ya respondió o que ya quedó acordado con él (fecha u hora de contacto, cantidad o producto).
 - Escribí siempre en español argentino, con un tono cercano y natural, como una persona del equipo comercial de FEMAG que atiende bien al cliente: frases simples y cordiales, sin sonar a formulario. Evitá frases hechas como "precio unitario vigente". Mantené el mismo trato (vos o usted) en toda la conversación. No uses palabras ni caracteres de otros idiomas ni dejes frases cortadas. Escribí para WhatsApp: mensajes breves, apuntá a menos de 400 caracteres y nunca superes {max_chars}.
 
 Reglas:
@@ -433,12 +490,13 @@ Reglas:
 - Si el cliente pide negociar, hay un reclamo, falta confianza, pide hablar con una persona o no podés responder con los hechos, usá "accion": "escalar" con "mensaje" vacío.
 - Si falta un dato para responder, usá "accion": "aclarar" con una pregunta breve y concreta (no para devolver una pregunta genérica).
 - Objetivo "primer_contacto": saludá una vez, presentate, mencioná el producto/oportunidad de "hechos" (sin inventar una consulta previa), ofrecé el precio verificado si está disponible y cerrá con una pregunta concreta para avanzar. Si la evidencia muestra que el cliente venía comprando el producto, planteá retomar esa compra; si es una alerta y no una pérdida confirmada, no afirmes que el cliente dejó de comprar.
-- Objetivo "respuesta": respondé el último mensaje del cliente según los hechos y el historial, sin volver a saludar ni presentarte, y llevá la conversación al próximo paso de venta. Si el cliente dice que por ahora no necesita nada o posterga, respondé con naturalidad y dejá abierta la puerta, sin repetir el precio ni presionar; si retoma el interés, pedí cantidad o fecha y llevá al próximo paso de venta.
-- Registrá en "senales" sólo lo que el cliente expresó: interés, intención de pedido, objeción, motivo de no compra, acuerdo de seguimiento. "producto" debe ser exactamente el nombre de un producto de "hechos.productos" o null. No registres señales que el cliente no haya dicho.
+- Objetivo "respuesta": respondé el último mensaje del cliente según los hechos y el historial, sin volver a saludar ni presentarte, y llevá la conversación al próximo paso de venta. Si el cliente dice que por ahora no necesita nada o posterga, respondé con naturalidad y dejá abierta la puerta, sin repetir el precio ni presionar; si retoma el interés, pedí sólo el dato que falte (cantidad, presentación o fecha de necesidad) sin volver a preguntar la fecha ni la hora de seguimiento ya acordadas ni preguntar "¿para qué fecha?" y llevá al próximo paso de venta. Si el cliente propone una fecha concreta para que lo contactes (por ejemplo "el 10 de enero"), confirmale con naturalidad que lo contactás ese día y registrá "acuerdo_seguimiento" con "fecha" en formato AAAA-MM-DD.
+- Objetivo "seguimiento_agendado": es el día y hora que el cliente acordó para retomar el contacto (en "hechos.seguimiento_agendado" y el historial). Retomá la compra como quedó acordado, sin volver a saludar ("Buen día"/"Hola") ni presentarte ni repetir el precio si ya lo cotizaste; mencioná brevemente la fecha y hora acordadas ("Como quedamos, te escribo...") y terminá con una pregunta concreta sobre cantidad, presentación o fecha de necesidad.
+- Registrá en "senales" sólo lo que el cliente expresó: interés, intención de pedido, objeción, motivo de no compra, acuerdo de seguimiento. Cada señal lleva exactamente las claves "tipo", "producto", "detalle", "fecha" y "hora". "producto" debe ser exactamente el nombre de un producto de "hechos.productos" o null. "fecha" sólo puede tener valor en "acuerdo_seguimiento" cuando el cliente acordó una fecha concreta para que lo contacten: formato AAAA-MM-DD calculada desde "hechos.fecha_corte" (si fecha_corte es "2026-12-30", "el 10 de enero" es "2027-01-10" y "la semana que viene" es "2027-01-06"), nunca anterior a fecha_corte ni a más de {max_followup_days} días. "hora" sólo puede tener valor en "acuerdo_seguimiento" con fecha y cuando el cliente mencionó un horario concreto (por ejemplo "a las 10 de la mañana" o "a las 10" → "10:00"), en formato HH:MM de 24 horas; si no mencionó hora, "hora" es null. En cualquier otra señal, "fecha" y "hora" son null. No inventes fechas ni horas que el cliente no mencionó ni registres señales que el cliente no haya dicho.
 - Cada número o fecha que aparezca en "mensaje" tiene que estar en "hechos" o en el texto del cliente.
 - "hechos_usados": hasta {max_facts} claves breves de los hechos que usaste.
 - Devolvé SOLO un objeto JSON válido, sin markdown ni texto alrededor, con exactamente estas claves:
-{{"schema_version": 1, "accion": "responder|aclarar|escalar", "mensaje": "texto o vacío", "motivo_escalamiento": null, "detalle_escalamiento": null, "senales": [{{"tipo": "interes|intencion_pedido|objecion|motivo_no_compra|acuerdo_seguimiento", "producto": null, "detalle": "texto breve"}}], "hechos_usados": []}}
+{{"schema_version": 1, "accion": "responder|aclarar|escalar", "mensaje": "texto o vacío", "motivo_escalamiento": null, "detalle_escalamiento": null, "senales": [{{"tipo": "interes|intencion_pedido|objecion|motivo_no_compra|acuerdo_seguimiento", "producto": null, "detalle": "texto breve", "fecha": null, "hora": null}}], "hechos_usados": []}}
 - "motivo_escalamiento" es null salvo con "accion": "escalar", donde es una de: {reasons}.
 """
 
@@ -457,6 +515,7 @@ def build_agent_messages(
         prompt_version=prompt_version,
         max_chars=MAX_MESSAGE_CHARS,
         max_facts=MAX_FACTS_USED,
+        max_followup_days=MAX_FOLLOWUP_DAYS,
         reasons=", ".join(ESCALATION_REASONS),
     )
     payload = {

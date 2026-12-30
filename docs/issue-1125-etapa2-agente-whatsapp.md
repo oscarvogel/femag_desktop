@@ -39,18 +39,31 @@ Nada de esta etapa contacta clientes reales.
     cliente (comparación normalizada 12.345,67 ≡ 12345.67 ≡ 12345,6700);
   - se rechazan compromisos prohibidos (conceder descuentos/crédito/plazos,
     confirmar entregas, prometer fechas, afirmar pedidos confirmados);
-  - las señales sólo pueden tener los tipos permitidos y el producto debe
+  - las señales sólo pueden tener los tipos permitidos, tienen exactamente las
+    claves `tipo`, `producto`, `detalle`, `fecha` y `hora`, y el producto debe
     coincidir con un producto del contexto (si no, queda marcada
     `producto_en_contexto = false`).
+  - `fecha` sólo admite valor en `acuerdo_seguimiento`, con formato
+    `AAAA-MM-DD`, entre `hechos.fecha_corte` y +366 días; cualquier otro valor
+    invalida la respuesta (`senal_fecha_invalida`, `senal_fecha_pasada`,
+    `senal_fecha_lejana`, `senal_fecha_fuera_de_lugar`).
+  - `hora` sólo admite valor en `acuerdo_seguimiento` con fecha, con formato
+    `HH:MM` de 24 horas (`senal_hora_invalida`, `senal_hora_fuera_de_lugar`,
+    `senal_hora_sin_fecha`).
   - Si algo no valida, **no se responde**: se escala con motivo
     `respuesta_no_valida` y los problemas quedan en la evidencia.
 - La IA se identifica como **asistente comercial de Gabriela en FEMAG**; el
   prompt prohíbe decir que es Gabriela, una persona o un vendedor, y prohíbe
   ofrecer pasar la consulta a un vendedor o afirmar que ya fue derivada.
-- **Prompt v3 (comercial, venta, sin stock)**: su objetivo es retomar el
+- **Prompt v4 (comercial, venta, sin stock, agenda)**: su objetivo es retomar el
   contacto y avanzar hacia una venta proponiendo el producto de los hechos con
-  su precio verificado, pidiendo cantidad/presentación/fecha y cerrando con una
-  pregunta concreta (prohibido terminar con preguntas genéricas). Si la
+  su precio verificado, pidiendo sólo el dato que falte (cantidad, presentación
+  o fecha de necesidad) y cerrando con una pregunta concreta (prohibido terminar
+  con preguntas genéricas). Si el cliente ya respondió un dato o ya quedó
+  acordada una fecha u hora de contacto (en `hechos.seguimiento_agendado` o en el
+  historial), el prompt prohíbe volver a preguntarlos: si hay seguimiento
+  agendado, no pregunta "¿para qué fecha?" ni pide ni propone otra fecha (de
+  contacto ni de necesidad) y usa la fecha acordada. Si la
   oportunidad muestra que el cliente venía comprando o que bajó su compra
   (`caida_volumen`, `recompra_vencida`), el prompt pide proponer retomar lo que
   venía comprando. El precio de `hechos.productos` ya viene calculado por
@@ -63,6 +76,16 @@ Nada de esta etapa contacta clientes reales.
   indica una cantidad, ofrece que FEMAG confirme el total. El tono es cercano y natural (español argentino): no repite saludo
   ni presentación si ya lo hizo, no repite el precio ya cotizado y evita
   fórmulas de formulario; prohíbe palabras o caracteres de otros idiomas.
+  Si el cliente acuerda una fecha concreta para que lo contacten (por ejemplo
+  "el 10 de enero" con `fecha_corte` 2026-12-30 → `2027-01-10`), el prompt pide
+  registrarla en `acuerdo_seguimiento.fecha`; si además menciona un horario
+  ("a las 10 de la mañana" → `hora: "10:00"`), lo registra en
+  `acuerdo_seguimiento.hora`. El objetivo `seguimiento_agendado` retoma la
+  conversación el día y hora acordados (`hechos.seguimiento_agendado`) sin
+  volver a saludar, presentarse ni repetir el precio. En cualquier respuesta,
+  si la conversación ya tiene un seguimiento agendado (`next_contact_at`), los
+  hechos incluyen `seguimiento_agendado` con `fecha` y `hora` local (Argentina)
+  para que el agente no repita la pregunta.
 - Reutiliza `AIProvider` + `complete_logged` y registra cada llamada en
   `agent_usage` (`feature = comercial_whatsapp`, sin contenido ni secretos),
   con `user_id = None` porque el proceso es headless.
@@ -199,6 +222,33 @@ por los envíos `encolado`/`aceptado` y actualiza `entregado`, `leido` o
 devuelve al agente una conversación `pausada_humano` o `escalada`; nunca
 reactiva `opt_out` ni `cerrada`. Ambas acciones se auditan.
 
+### Agenda de seguimientos y recontacto automático
+
+Cuando la IA devuelve un `acuerdo_seguimiento` con `fecha`:
+
+1. La señal guarda `detalle`, `fecha_seguimiento` y, si el cliente la
+   mencionó, `hora_seguimiento` en su `detail`.
+2. Se anota en la agenda: `commercial_conversation.next_contact_at` con la
+   fecha a la hora acordada (`hora_seguimiento`) o, si no hubo hora, a
+   `FEMAG_COMMERCIAL_AGENT_AGENDA_HOUR` (hora de Argentina, por defecto
+   `09:00`), y `commercial_opportunity.next_contact_date` con la fecha. Se
+   audita `agendar seguimiento` con fecha, hora y momento UTC.
+3. `agenda` (servicio `CommercialAgendaService`) lista los contactos
+   comprometidos con cliente, teléfono, producto, fecha/hora local, estado,
+   si se puede contactar y el texto del acuerdo; admite `--due-on`, `--days`,
+   `--only-open` y `--limit`.
+4. El ciclo `run` ejecuta `poll` → `process_agenda` → `dispatch_outbox`. Para
+   cada conversación con `next_contact_at` vencido: si está `abierta`, redacta
+   el recontacto con el objetivo `seguimiento_agendado` (mismo contrato y
+   contexto, con el historial y la fecha acordada en los hechos) y lo deja
+   como `borrador` para el outbox de siempre (pilot, allowlist, horario y
+   topes); limpia `next_contact_at` para no repetirlo. Si ya hay un saliente
+   `borrador`/`pendiente`, omite y consume la fecha; si la conversación está
+   pausada, escalada, en opt-out o cerrada, omite sin tocar la fecha; si la IA
+   no está disponible, conserva la fecha para el próximo ciclo; si la
+   respuesta es inválida, escala y consume la fecha. `--dry-run` informa
+   `procesaria` sin llamar a la IA ni escribir.
+
 ### Métricas y escalaciones
 
 `metrics --days N` informa conversaciones por estado, opt-out, escaladas,
@@ -246,8 +296,13 @@ python -m app.jobs.commercial_agent send --message-id 12
 # Actualizar el estado de los envíos contra el gateway
 python -m app.jobs.commercial_agent sync-status
 
-# Un ciclo completo: polling + outbox (para el servicio del servidor)
+# Un ciclo completo: polling + agenda de seguimientos + outbox
 python -m app.jobs.commercial_agent run
+
+# Agenda de contactos comprometidos
+python -m app.jobs.commercial_agent agenda
+python -m app.jobs.commercial_agent agenda --due-on 2027-01-10
+python -m app.jobs.commercial_agent agenda --days 15 --only-open
 
 # Pausa humana y devolución al agente
 python -m app.jobs.commercial_agent pause --conversation-id 3 --by "Dante" --note "hablo yo"
@@ -284,6 +339,7 @@ python -m app.jobs.commercial_agent metrics --days 30
 | `FEMAG_COMMERCIAL_AGENT_SCHEDULE_WEEKDAYS` | `1,2,3,4,5` | Días hábiles ISO (1=lunes, 7=domingo) |
 | `FEMAG_COMMERCIAL_AGENT_SCHEDULE_START` | `09:00` | Inicio de la ventana de envío (hora de Argentina) |
 | `FEMAG_COMMERCIAL_AGENT_SCHEDULE_END` | `18:00` | Fin de la ventana de envío (hora de Argentina) |
+| `FEMAG_COMMERCIAL_AGENT_AGENDA_HOUR` | `09:00` | Hora de Argentina en que se retoma un seguimiento agendado |
 | `FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_DAY` | 20 | Tope diario global de envíos (0 = sin tope) |
 | `FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_CONVERSATION_PER_DAY` | 2 | Tope diario por conversación (0 = sin tope) |
 | `FEMAG_COMMERCIAL_AGENT_MAX_SEND_ATTEMPTS` | 3 | Intentos máximos por mensaje |
@@ -299,7 +355,7 @@ Sin API key el proveedor queda `DisabledProvider`: el agente devuelve
 `tests/test_issue_1125_etapa2_motor_conversacional.py` (51 tests):
 
 - contexto verificado: precio de lista + descuento + IVA, sin stock, sin costos
-  ni otros clientes; lista de precios del cliente (2/3/4) y prompt v3 sin
+  ni otros clientes; lista de precios del cliente (2/3/4) y prompt v4 sin
   menciones de stock; cliente inactivo; oportunidad de otro cliente; productos
   recientes del cliente sin duplicar;
 - opt-out detectado y falsos positivos evitados;
@@ -338,6 +394,30 @@ proveedor simulados):
   dedupe por id en el segundo poll;
 - `sync-status` actualiza entregado y fallido; métricas y listado de
   escalaciones; parser de los comandos CLI nuevos.
+
+## Pruebas de la agenda de seguimientos
+
+`tests/test_issue_1125_etapa2_agenda_seguimiento.py` (30 tests):
+
+- contrato: `acuerdo_seguimiento` con fecha válida y sin fecha; con hora
+  (`10:00`) y rechazo de hora en otra señal, formato inválido (`25:00`, `10`)
+  o hora sin fecha; rechazo de fecha en otra señal, formato inválido, fecha
+  pasada y a más de 366 días; prompt v4 con `seguimiento_agendado`, formato
+  `AAAA-MM-DD` y `HH:MM`;
+- registro: la respuesta con fecha y hora guarda `fecha_seguimiento` y
+  `hora_seguimiento` en la señal, `next_contact_at` en la conversación
+  (hora acordada, o `agenda_hour` configurada si no la mencionó) y
+  `next_contact_date` en la oportunidad; el acuerdo sin fecha no agenda;
+- hechos: con seguimiento agendado, `respuesta` incluye
+  `hechos.seguimiento_agendado` con fecha y hora local, sin seguimiento no
+  aparece, y `seguimiento_agendado` también recibe fecha y hora;
+- agenda: listado ordenado con filtros `due_on`, `within_days` y `only_open`,
+  vencimiento respetando la hora local y hora configurable;
+- recontacto: `process_agenda` redacta una sola vez, no toca conversaciones
+  bloqueadas, consume la fecha si ya hay borrador pendiente, conserva la fecha
+  si la IA no está disponible, escala si la respuesta es inválida, envía el
+  recontacto por el outbox en `pilot` y `--dry-run` no llama a la IA; parser
+  del comando `agenda`.
 
 ## Fuera de alcance de la etapa 2
 
