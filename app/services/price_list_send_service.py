@@ -8,7 +8,7 @@ Reglas (spec §4.3):
 - un solo hilo de trabajo, secuencial, con espera entre envíos;
 - **intervalo con jitter, contado desde el envío anterior**;
 - **lote inicial**: al completarlo, la campaña se detiene y espera la confirmación;
-- **tope de 100 mensajes por día y por instancia**, contado desde ``whatsapp_envios``;
+- **tope configurable por día y por instancia**, contado desde ``whatsapp_envios``;
 - **circuit breaker**: un rate-limit/ban del gateway detiene la campaña completa y deja el
   resto en cola; nunca se insiste contra un rechazo;
 - **reintentos**: máximo 2, solo para errores transitorios (timeout, 5xx);
@@ -32,8 +32,8 @@ import random
 import re
 import threading
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from app.models.whatsapp import WhatsAppEnvio
@@ -98,15 +98,6 @@ def inicio_del_dia_utc(ahora=None) -> datetime:
         ahora = ahora.replace(tzinfo=ZONA)
     local = ahora.astimezone(ZONA).replace(hour=0, minute=0, second=0, microsecond=0)
     return local.astimezone(timezone.utc).replace(tzinfo=None)
-
-
-def _a_utc_naive(valor) -> datetime | None:
-    """Normaliza un ``created_at`` de la base a UTC naive."""
-    if valor is None:
-        return None
-    if getattr(valor, "tzinfo", None) is not None:
-        return valor.astimezone(timezone.utc).replace(tzinfo=None)
-    return valor
 
 
 def es_rate_limit(exc: Exception) -> bool:
@@ -186,17 +177,25 @@ def contar_envios_del_dia(instance_id: str, ahora=None) -> int:
     if not instance_id:
         return 0
     inicio = inicio_del_dia_utc(ahora)
-    total = 0
-    consulta = WhatsAppEnvio.select().where(
+    return WhatsAppEnvio.select().where(
         (WhatsAppEnvio.tipo_documento == TIPO_DOCUMENTO)
         & (WhatsAppEnvio.instance_id == instance_id)
-    )
-    for envio in consulta:
-        creado = _a_utc_naive(envio.created_at)
-        if creado is None or creado < inicio:
+        & (WhatsAppEnvio.created_at >= inicio)
+        & (WhatsAppEnvio.created_at < inicio + timedelta(days=1))
+    ).count()
+
+
+def agrupar_por_numero(destinatarios):
+    """Conserva el orden y una ficha representativa por WhatsApp ya normalizado."""
+    por_numero = {}
+    for d in destinatarios:
+        numero = d.telefono_normalizado
+        if not numero:
             continue
-        total += 1
-    return total
+        primero = por_numero.setdefault(numero, d)
+        if primero.client_id != d.client_id and not primero.compartido:
+            por_numero[numero] = replace(primero, compartido=True)
+    return list(por_numero.values())
 
 
 def destinatarios_pendientes(
@@ -210,6 +209,47 @@ def destinatarios_pendientes(
     if cliente_ids:
         enviados = enviados | set(cliente_ids)
     return [d for d in destinatarios if d.client_id not in enviados]
+
+
+@dataclass(frozen=True)
+class HorarioDiurno:
+    """Dos ventanas locales, sin repetición después del mediodía del segundo día."""
+    dia: date
+
+    @classmethod
+    def hoy(cls):
+        return cls(datetime.now(ZONA).date())
+
+    def limites(self):
+        inicio = datetime(self.dia.year, self.dia.month, self.dia.day, 8, tzinfo=ZONA)
+        return inicio, inicio + timedelta(hours=12), inicio + timedelta(days=1), inicio + timedelta(hours=28)
+
+    def proximo(self, ahora, *, sin_cupo=False):
+        inicio, corte, manana, fin = self.limites()
+        if ahora.tzinfo is None:
+            ahora = ahora.replace(tzinfo=ZONA)
+        if ahora < inicio and not sin_cupo:
+            return inicio
+        if ahora < corte and not sin_cupo:
+            return ahora
+        if ahora < manana:
+            return manana
+        if ahora < fin and not sin_cupo:
+            return ahora
+        return None
+
+    def resumen_cupo(self, instancia, tope, cantidad):
+        ahora = datetime.now(ZONA)
+        usados = contar_envios_del_dia(instancia, ahora)
+        cupo = max(0, tope - usados) if ahora < self.limites()[1] else 0
+        total = cupo + (tope if ahora.date() == self.dia else 0)
+        advertencia = " El cupo no alcanza para todos." if total < cantidad else ""
+        return f"Hoy quedan {cupo} de {tope} por línea.{advertencia}"
+
+    def descripcion(self):
+        inicio, _, manana, _ = self.limites()
+        return (f"{inicio:%d/%m} de 08:00 a 20:00 y {manana:%d/%m} de 08:00 a 12:00 "
+                "(hora argentina). Dejá FEMAG abierto y el equipo encendido, sin suspensión.")
 
 
 class PriceListCampaignRunner:
@@ -229,6 +269,8 @@ class PriceListCampaignRunner:
         tope_diario: int | None = None,
         max_reintentos: int = MAX_REINTENTOS,
         solo_nuevos: bool = False,
+        horario: HorarioDiurno | None = None,
+        validar_reanudacion=None,
         jitter: float = 0.1,
         dormir=time.sleep,
         reloj=time.monotonic,
@@ -238,8 +280,14 @@ class PriceListCampaignRunner:
     ):
         self.clave = clave
         self.solo_nuevos = solo_nuevos
+        self.horario = horario
+        self.validar_reanudacion = validar_reanudacion
         self.pdf_path = Path(str(pdf_path))
-        self.pendientes = list(pendientes)
+        # También protege llamadas al motor sin pasar por la pantalla.
+        por_numero = {}
+        for pendiente in pendientes:
+            por_numero.setdefault(pendiente.telefono, pendiente)
+        self.pendientes = list(por_numero.values())
         self.usuario = usuario
         self.envios = envios or WhatsAppEnvioService()
         self.instance_id = instance_id
@@ -284,7 +332,7 @@ class PriceListCampaignRunner:
         if not self.instance_id:
             self.instance_id = self.envios.resolve_instance_for_user(self.usuario)
 
-        enviados_hoy = contar_envios_del_dia(self.instance_id, self.ahora())
+        enviados_hoy = 0 if self.horario else contar_envios_del_dia(self.instance_id, self.ahora())
         ultimo_envio = None
 
         for pendiente in self.pendientes:
@@ -299,7 +347,10 @@ class PriceListCampaignRunner:
                 resultado.motivo = "La campaña se canceló."
                 break
 
-            if enviados_hoy + resultado.enviados >= self.tope_diario:
+            if self.horario:
+                if not self._esperar_turno(resultado):
+                    break
+            elif enviados_hoy + resultado.enviados >= self.tope_diario:
                 resultado.detenido_por = "tope_diario"
                 resultado.motivo = (
                     f"Límite diario alcanzado ({self.tope_diario} mensajes por línea). "
@@ -339,7 +390,9 @@ class PriceListCampaignRunner:
                 resultado.errores.append(str(error) if error else "Error desconocido.")
                 self._emitir("fallido", pendiente, str(error) if error else "")
 
-            if ultimo_envio is not None:
+            if self.horario and error:
+                ultimo_envio = self.reloj()
+            if ultimo_envio is not None and (not self.horario or self._quedan_pendientes(pendiente)):
                 self._esperar_intervalo(ultimo_envio)
 
         if not resultado.detenido_por:
@@ -348,8 +401,45 @@ class PriceListCampaignRunner:
 
     # ------------------------------------------------------------- internos
 
+    def _esperar_turno(self, resultado):
+        avisado = False
+        while not self.cancelado:
+            self._esperar_reanudacion()
+            if self.cancelado:
+                break
+            ahora = self.ahora().astimezone(ZONA)
+            proximo = self.horario.proximo(ahora)
+            if proximo == ahora:
+                if avisado and self.validar_reanudacion:
+                    self.validar_reanudacion()
+                usados = contar_envios_del_dia(self.instance_id, ahora)
+                if usados < self.tope_diario:
+                    return True
+                proximo = self.horario.proximo(ahora, sin_cupo=True)
+            if proximo is None:
+                resultado.detenido_por = "fin_horario"
+                resultado.motivo = "Terminó el horario o el cupo. Los pendientes quedan guardados."
+                return False
+            if not avisado:
+                self._emitir("espera", detalle=f"En espera hasta el {proximo:%d/%m a las %H:%M}. Dejá FEMAG abierto.")
+                # La conexión del worker MySQL no debe quedar ociosa durante la noche.
+                from peewee import MySQLDatabase
+                db = WhatsAppEnvio._meta.database
+                db = getattr(db, "obj", db)
+                if isinstance(db, MySQLDatabase) and not db.is_closed() and not db.in_transaction():
+                    db.close()
+                avisado = True
+            while not self.cancelado:
+                espera = (proximo - self.ahora().astimezone(ZONA)).total_seconds()
+                if espera <= 0:
+                    break
+                self._cancelado.wait(min(30, espera))
+        resultado.detenido_por = "cancelado"
+        resultado.motivo = "Envío cancelado. Los pendientes quedan guardados."
+        return False
+
     def _quedan_pendientes(self, actual) -> bool:
-        return any(p is not actual for p in self.pendientes)
+        return bool(self.pendientes) and self.pendientes[-1] is not actual
 
     def _esperar_reanudacion(self) -> None:
         while self.pausado and not self.cancelado:
@@ -366,7 +456,11 @@ class PriceListCampaignRunner:
             return
         extra = self.intervalo * self.azar(0, self.jitter)
         restante = self.intervalo - (self.reloj() - ultimo_envio)
-        self.dormir(max(0, restante) + extra)
+        demora = max(0, restante) + extra
+        if self.horario:
+            self._cancelado.wait(demora)
+        else:
+            self.dormir(demora)
 
     def _enviar_con_reintentos(self, pendiente):
         """Manda un destinatario, con reintentos solo para errores transitorios.
@@ -377,6 +471,10 @@ class PriceListCampaignRunner:
         envio = self._crear_envio(pendiente)
         intentos = 0
         while True:
+            if self.horario:
+                ahora = self.ahora().astimezone(ZONA)
+                if self.cancelado or self.horario.proximo(ahora) != ahora:
+                    raise CampaignError("Intento interrumpido antes de enviar. Revisá el historial.")
             try:
                 enviado = self.envios.send_pdf(
                     envio=envio,
@@ -402,6 +500,13 @@ class PriceListCampaignRunner:
         """
         referencia = external_ref(self.clave, pendiente.client_id)
         envio = WhatsAppEnvio.get_or_none(WhatsAppEnvio.external_ref == referencia)
+        if WhatsAppEnvio.select().where(
+            (WhatsAppEnvio.documento_id == self.clave)
+            & (WhatsAppEnvio.tipo_documento == TIPO_DOCUMENTO)
+            & (WhatsAppEnvio.destinatario == pendiente.telefono)
+            & (WhatsAppEnvio.external_ref != referencia)
+        ).exists():
+            raise CampaignError("Este número ya tiene un intento en la campaña.")
         if envio is not None:
             if self.solo_nuevos or envio.estado != "failed" or envio.message_id or envio.provider_message_id:
                 raise CampaignError("Ya hay un intento registrado. Revisá el seguimiento.")
@@ -425,7 +530,7 @@ class PriceListCampaignRunner:
             usuario=self.usuario,
             # ``created_at`` explícito en UTC naive: es como queda guardado en MySQL, y es lo que
             # permite contar los mensajes del día para el tope.
-            created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            created_at=self.ahora().astimezone(timezone.utc).replace(tzinfo=None),
         )
 
     def _emitir(self, tipo: str, pendiente: Pendiente | None = None, detalle: str = "") -> None:

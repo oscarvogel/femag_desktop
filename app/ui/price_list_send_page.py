@@ -23,11 +23,13 @@ import csv
 import re
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -54,12 +56,15 @@ from app.services.price_list_campaign_service import (
     PriceListCampaignService,
 )
 from app.services.price_list_daily_limit import limite_diario
-from app.services.price_list_resume import ColaLista, intentos_previos
+from app.services.price_list_resume import ColaLista, sin_intentos_previos
 from app.services.price_list_send_service import (
+    HorarioDiurno,
+    ZONA,
     INTERVALO_MAXIMO,
     INTERVALO_MINIMO,
     Pendiente,
     PriceListCampaignRunner,
+    agrupar_por_numero,
     destinatarios_pendientes,
 )
 from app.services.whatsapp_api_client import WhatsAppApiError
@@ -84,20 +89,10 @@ def texto_confirmacion_envio(seleccionados: int, disponibles: int) -> str:
 
     Se separa de la pantalla para poder testear el texto exacto sin abrir un diálogo modal.
     """
-    cantidad = int(seleccionados)
-    total = int(disponibles)
-    if cantidad == 1:
-        destino = "1 cliente"
-        seleccionado = "seleccionado"
-        determinante = "este cliente"
-    else:
-        destino = f"{cantidad} clientes"
-        seleccionado = "seleccionados"
-        determinante = f"estos {cantidad} clientes"
+    destinos = "1 número" if seleccionados == 1 else f"{seleccionados} números distintos"
     return (
-        f"Estás por enviar la lista de precios a {destino} {seleccionado} "
-        f"de {total} disponibles.\n\n"
-        f"¿Confirmás el envío únicamente a {determinante}?"
+        f"¿Confirmás el envío a {destinos} de WhatsApp? "
+        f"Hay {disponibles} fichas disponibles. Se envía una vez por número."
     )
 
 
@@ -135,6 +130,8 @@ class PriceListSendPage(QWidget):
         self.current_user = current_user
         self.servicio = PriceListCampaignService
         self._config_confirmada = None
+        self._horario_confirmado = None
+        self._instancia_confirmada = ""
         self._envios = None
         self._envios_error = ""
         self.worker: PriceListSendWorker | None = None
@@ -246,6 +243,10 @@ class PriceListSendPage(QWidget):
         self.lote_spin.setRange(0, 500)
         self.lote_spin.setValue(20)
         form.addRow("Lote inicial", self.lote_spin)
+        self.diurno = QCheckBox("Hoy hasta las 20 y mañana de 08 a 12")
+        self.diurno.setObjectName("priceListDaytime")
+        self.diurno.toggled.connect(self._cambiar_horario)
+        form.addRow("Envío diurno", self.diurno)
 
         layout.addLayout(form)
 
@@ -508,6 +509,21 @@ class PriceListSendPage(QWidget):
             return
         self.feedback.show_info(f"Elegiste {Path(ruta).name}. Guardá la configuración para dejarlo asociado.")
 
+    def _cambiar_horario(self, activo):
+        if activo:
+            self._intervalo_previo = self.intervalo_spin.value()
+            self._lote_previo = self.lote_spin.value()
+        self.intervalo_spin.setValue(120 if activo else self._intervalo_previo)
+        self.lote_spin.setValue(0 if activo else self._lote_previo)
+        for control in (self.intervalo_spin, self.lote_spin, self.modo_prueba_button):
+            control.setEnabled(not activo)
+        if activo:
+            self.seleccionados.intersection_update(d.client_id for d in self.destinatarios if d.es_celular)
+        self._pintar_tabla_destinatarios()
+
+    def _seleccionable(self, destinatario):
+        return destinatario.es_celular if self.diurno.isChecked() else destinatario.enviable
+
     def _usar_velocidad_de_prueba(self) -> None:
         self.intervalo_spin.setValue(10)
         self.feedback.show_info(
@@ -632,7 +648,7 @@ class PriceListSendPage(QWidget):
             self.destinatarios_table.setRowCount(len(self.destinatarios_visibles))
             for fila, destinatario in enumerate(self.destinatarios_visibles):
                 item_marca = QTableWidgetItem("")
-                if destinatario.enviable:
+                if self._seleccionable(destinatario):
                     item_marca.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
                     item_marca.setCheckState(
                         Qt.Checked
@@ -690,6 +706,8 @@ class PriceListSendPage(QWidget):
             self.seleccionar_todos_button.setText("Seleccionar todos")
             self.deseleccionar_todos_button.setText("Deseleccionar todos")
             self.alcance_label.setText(
+                "Envío diurno: solo celulares. Al confirmar se excluyen los números con intentos anteriores."
+                if self.diurno.isChecked() else
                 "Seleccionar todos incluye solo a los clientes con un número válido para WhatsApp."
             )
 
@@ -700,7 +718,7 @@ class PriceListSendPage(QWidget):
         if self.worker is not None:
             return
         for destinatario in self.destinatarios_visibles:
-            if destinatario.enviable:
+            if self._seleccionable(destinatario):
                 self.seleccionados.add(destinatario.client_id)
         self._pintar_tabla_destinatarios()
 
@@ -722,7 +740,7 @@ class PriceListSendPage(QWidget):
             return
         client_id = item.data(Qt.UserRole)
         destinatario = self.destinatarios_por_id.get(client_id)
-        if destinatario is None or not destinatario.enviable:
+        if destinatario is None or not self._seleccionable(destinatario):
             item.setCheckState(Qt.Unchecked)
             self.feedback.show_warning(
                 "Ese cliente no tiene un número válido para WhatsApp: no se puede seleccionar."
@@ -775,8 +793,9 @@ class PriceListSendPage(QWidget):
                 "No hay clientes seleccionados. Marcá al menos uno para habilitar el envío."
             )
         else:
+            cantidad = len({d.telefono_normalizado for d in self._destinatarios_seleccionados()})
             self.aviso_texto.setText(
-                f"Se van a mandar {marcados} mensajes desde tu instancia de WhatsApp. "
+                f"Hasta {cantidad} mensajes para {marcados} fichas. Uno por número de WhatsApp. "
                 "Revisá el PDF, la línea y los números antes de confirmar."
             )
         self._actualizar_controles_seleccion()
@@ -826,7 +845,7 @@ class PriceListSendPage(QWidget):
         for destinatario in self.destinatarios:
             if destinatario.client_id not in self.seleccionados:
                 continue
-            if destinatario.client_id in vistos or not destinatario.enviable:
+            if destinatario.client_id in vistos or not self._seleccionable(destinatario):
                 continue
             vistos.add(destinatario.client_id)
             pendientes.append(destinatario)
@@ -964,19 +983,25 @@ class PriceListSendPage(QWidget):
             cola = self.cola
             pendientes = cola.recuperar(self._resolver_instancia())
             config = cola.config
+            if cola.horario and not cola.horario.proximo(datetime.now(ZONA)):
+                self.feedback.show_warning("El período confirmado terminó. Revisá los pendientes antes de descartarlos.")
+                return
             if not pendientes or not self._pedir_confirmacion_envio(
                 len(pendientes), len(cola.seleccion),
                 vista_previa=(
-                    f"Continuar lista {config.lista} · {Path(config.pdf_path).name}\n"
+                    (cola.horario.descripcion() + "\n" if cola.horario else "")
+                    + f"Continuar lista {config.lista} · {Path(config.pdf_path).name}\n"
                     f"Línea: {cola.instancia} · Intervalo: {cola.intervalo} s\n"
                     "Se excluyen todos los intentos registrados, incluso sin entrega confirmada.\n"
-                    f"{config.mensaje_para(pendientes[0].nombre)}"
+                    f"{config.mensaje_para(pendientes[0].nombre_para_mensaje)}"
                 ),
             ):
                 return
             if self.clave_campana_actual != cola.clave:
                 self._reiniciar_seguimiento()
             self._config_confirmada = config
+            self._horario_confirmado = cola.horario
+            self._instancia_confirmada = cola.instancia
             self.pendientes_restantes = []
             self._iniciar_worker(pendientes, lote_inicial=0)
         except Exception as exc:
@@ -1025,15 +1050,30 @@ class PriceListSendPage(QWidget):
 
             config = self._config_en_pantalla()
             try:
-                anteriores = intentos_previos(config, self.user, instancia)
+                horario = HorarioDiurno.hoy() if self.diurno.isChecked() else None
+                if horario:
+                    validados = [d for d in validados if d.es_celular]
+                validados = agrupar_por_numero(validados)
+                nuevos = sin_intentos_previos(config, self.user, instancia, validados)
             except Exception as exc:
                 self.feedback.show_warning(f"No se pudo verificar el historial: {exc}")
                 return
-            nuevos = [d for d in validados if d.client_id not in anteriores]
-            if len(nuevos) < len(validados):
+            detalle_horario = ""
+            if horario:
+                if not nuevos:
+                    self.feedback.show_warning("No quedan celulares sin intentos previos.")
+                    return
+                detalle_horario = (
+                    f"{horario.descripcion()}\n"
+                    "Cada 120–132 s, sin pausa de lote. Retoma automáticamente si queda abierto.\n"
+                    f"Línea: {instancia} · {len(validados) - len(nuevos)} números con intento excluidos.\n"
+                    f"{horario.resumen_cupo(instancia, limite_diario(), len(nuevos))}\n"
+                )
+                validados = nuevos
+            elif len(nuevos) < len(validados):
                 opcion = QMessageBox.question(
                     self, "Intentos anteriores",
-                    f"Ya hay intentos para {len(validados) - len(nuevos)} clientes con este nombre "
+                    f"Ya hay intentos para {len(validados) - len(nuevos)} destinos con este nombre "
                     "de PDF, lista y línea. ¿Excluirlos? Elegí No solo para repetir el envío.",
                     QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes,
                 )
@@ -1042,12 +1082,18 @@ class PriceListSendPage(QWidget):
                 if opcion == QMessageBox.Yes:
                     validados = nuevos
                     if not validados:
-                        self.feedback.show_info("No quedan clientes sin intento.")
+                        self.feedback.show_info("No quedan números sin intento.")
                         return
+            compartidos = sum(d.compartido for d in validados)
+            aviso = (
+                f"{compartidos} números compartidos. Se enviará una sola vez a cada uno. "
+                "Si el mensaje usa {cliente}, se reemplazará por «equipo».\n"
+                if compartidos else ""
+            )
             vista_previa = (
-                f"PDF: {Path(config.pdf_path).name}\n\n"
+                f"{detalle_horario}{aviso}PDF: {Path(config.pdf_path).name}\n\n"
                 "Vista previa para el primer cliente seleccionado\n"
-                f"{config.mensaje_para(validados[0].nombre)}"
+                f"{config.mensaje_para(validados[0].nombre_para_mensaje)}"
             )
             if not self._pedir_confirmacion_envio(
                 len(validados), disponibles, vista_previa=vista_previa
@@ -1056,9 +1102,11 @@ class PriceListSendPage(QWidget):
                 return
 
             self._config_confirmada = config
+            self._horario_confirmado = horario
+            self._instancia_confirmada = instancia
             self.pendientes = validados
             self._reiniciar_seguimiento()
-            self._iniciar_worker(validados, lote_inicial=self.lote_spin.value())
+            self._iniciar_worker(validados, lote_inicial=0 if horario else self.lote_spin.value())
         finally:
             self._iniciando = False
             self._refrescar_boton_enviar()
@@ -1084,11 +1132,15 @@ class PriceListSendPage(QWidget):
         instancia = self._resolver_instancia()
         if not instancia:
             return
+        if self._instancia_confirmada and instancia != self._instancia_confirmada:
+            self.feedback.show_warning("La línea cambió después de confirmar. Revisá el envío.")
+            return
         if excluir_enviados:
             try:
                 if not self.cola:
                     self.cola = ColaLista.guardar(
-                        self.operador, instancia, config, self.intervalo_spin.value(), pendientes
+                        self.operador, instancia, config, self.intervalo_spin.value(), pendientes,
+                        horario=self._horario_confirmado,
                     )
                 if self.cola != ColaLista.cargar(self.operador) or instancia != self.cola.instancia:
                     raise ValueError("La campaña o la línea cambió. Revisá los pendientes.")
@@ -1108,7 +1160,7 @@ class PriceListSendPage(QWidget):
                 continue
             vistos.add(pendiente.client_id)
             unicos.append(pendiente)
-        pendientes = unicos
+        pendientes = agrupar_por_numero(unicos)
         self.pendientes = list(pendientes)
         self.seguimiento_por_id.update((d.client_id, d) for d in pendientes)
 
@@ -1119,11 +1171,15 @@ class PriceListSendPage(QWidget):
                 client_id=destinatario.client_id,
                 nombre=destinatario.nombre,
                 telefono=destinatario.telefono_normalizado,
-                caption=config.mensaje_para(destinatario.nombre),
+                caption=config.mensaje_para(destinatario.nombre_para_mensaje),
             )
             for destinatario in pendientes
         ]
 
+        horario = self.cola.horario if self.cola else self._horario_confirmado
+        validar = None
+        if horario and self.cola:
+            validar = partial(self.cola.validar_reanudacion, self.operador, self.envios)
         runner = PriceListCampaignRunner(
             clave=clave,
             pdf_path=config.pdf_path,
@@ -1134,10 +1190,14 @@ class PriceListSendPage(QWidget):
             intervalo=float(self.cola.intervalo if self.cola else self.intervalo_spin.value()),
             lote_inicial=lote_inicial,
             solo_nuevos=excluir_enviados,
+            horario=horario,
+            validar_reanudacion=validar,
         )
         self.continuar.setEnabled(False)
         self.descartar.hide()
         self.worker = PriceListSendWorker(runner)
+        if horario:
+            QApplication.instance().aboutToQuit.connect(runner.cancelar)
         self.worker.signals.evento.connect(self._al_evento)
         self.worker.signals.terminado.connect(self._al_terminar)
         self.worker.signals.error.connect(self._al_error)
@@ -1150,6 +1210,7 @@ class PriceListSendPage(QWidget):
 
     def _set_seleccion_habilitada(self, habilitado: bool) -> None:
         """Bloquea la selección y la preparación mientras corre una cola (#793)."""
+        self.diurno.setEnabled(habilitado)
         self.destinatarios_table.setEnabled(habilitado)
         self.lista_combo.setEnabled(habilitado)
         self.elegir_pdf_button.setEnabled(habilitado)
@@ -1193,7 +1254,7 @@ class PriceListSendPage(QWidget):
         self._iniciar_worker(fallidos, lote_inicial=0, excluir_enviados=False)
 
     def _al_evento(self, evento) -> None:
-        if evento.tipo in {"tope", "detenido", "circuit_breaker"}:
+        if evento.tipo in {"tope", "detenido", "circuit_breaker", "espera"}:
             self.resumen_label.setText(evento.detalle)
             return
         fila = self.estado_filas.setdefault(
@@ -1214,8 +1275,13 @@ class PriceListSendPage(QWidget):
                     break
         self._pintar_seguimiento()
 
-    def _al_terminar(self, resultado) -> None:
+    def _soltar_worker(self):
+        if self.worker and getattr(self.worker.runner, "horario", None):
+            QApplication.instance().aboutToQuit.disconnect(self.worker.runner.cancelar)
         self.worker = None
+
+    def _al_terminar(self, resultado) -> None:
+        self._soltar_worker()
         self.pausar_button.setEnabled(False)
         self.cancelar_button.setEnabled(False)
         self.reintentar_button.setEnabled(bool(self.fallidos))
@@ -1238,7 +1304,7 @@ class PriceListSendPage(QWidget):
         self._refrescar_boton_enviar()
 
     def _al_error(self, mensaje: str) -> None:
-        self.worker = None
+        self._soltar_worker()
         self.pausar_button.setEnabled(False)
         self.cancelar_button.setEnabled(False)
         self._leer_cola()
