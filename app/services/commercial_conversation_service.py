@@ -123,6 +123,11 @@ def _serialize_ai_signal(signal) -> dict:
             if getattr(signal, "followup_date", None) is not None
             else None
         ),
+        "hora": (
+            signal.followup_time.strftime("%H:%M")
+            if getattr(signal, "followup_time", None) is not None
+            else None
+        ),
     }
 
 
@@ -275,15 +280,20 @@ class CommercialConversationService:
     ) -> list[CommercialSignal]:
         saved: list[CommercialSignal] = []
         scheduled_date = None
+        scheduled_time = None
         for signal in reply.signals:
             detail = {"detalle": signal.detail}
             followup_date = getattr(signal, "followup_date", None)
+            followup_time = getattr(signal, "followup_time", None)
             if (
                 signal.kind == CommercialSignal.KIND_FOLLOWUP_AGREEMENT
                 and followup_date is not None
             ):
                 detail["fecha_seguimiento"] = followup_date.isoformat()
+                if followup_time is not None:
+                    detail["hora_seguimiento"] = followup_time.strftime("%H:%M")
                 scheduled_date = followup_date
+                scheduled_time = followup_time
             row = CommercialSignal.create(
                 conversation=conversation,
                 client_id=client_id,
@@ -301,6 +311,7 @@ class CommercialConversationService:
                 conversation=conversation,
                 opportunity_id=opportunity_id,
                 followup_date=scheduled_date,
+                followup_time=scheduled_time,
             )
         return saved
 
@@ -310,10 +321,16 @@ class CommercialConversationService:
         conversation: CommercialConversation,
         opportunity_id: int | None,
         followup_date,
+        followup_time=None,
     ) -> None:
-        """Anota en la agenda la fecha acordada con el cliente."""
+        """Anota en la agenda la fecha y hora acordadas con el cliente."""
 
-        moment = agenda_contact_moment(followup_date, self.settings.agenda_hour)
+        hour = (
+            followup_time.strftime("%H:%M")
+            if followup_time is not None
+            else self.settings.agenda_hour
+        )
+        moment = agenda_contact_moment(followup_date, hour)
         conversation.next_contact_at = moment
         conversation.save()
         effective_opportunity_id = opportunity_id or conversation.opportunity_id
@@ -332,6 +349,7 @@ class CommercialConversationService:
             conversation.conversation_key,
             new_value={
                 "fecha": followup_date.isoformat(),
+                "hora": hour,
                 "contacto_en": moment.isoformat(),
                 "oportunidad_id": effective_opportunity_id,
             },

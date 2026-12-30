@@ -561,12 +561,14 @@ def test_contrato_acepta_json_entre_markdown_y_senales_validas():
                     "producto": "Bolsas de fécula nativa",
                     "detalle": "Quiere 10 bolsas",
                     "fecha": None,
+                    "hora": None,
                 },
                 {
                     "tipo": "motivo_no_compra",
                     "producto": "Producto inexistente",
                     "detalle": "Dijo que no lo consigue",
                     "fecha": None,
+                    "hora": None,
                 },
             ]
         ),
@@ -593,6 +595,7 @@ def test_contrato_rechaza_senal_con_tipo_desconocido():
                         "producto": None,
                         "detalle": "algo",
                         "fecha": None,
+                        "hora": None,
                     }
                 ]
             )
@@ -795,6 +798,7 @@ def _reply_with_price(**overrides):
                 "producto": "Bolsas de fécula nativa",
                 "detalle": "Consultó precio para un pedido",
                 "fecha": None,
+                "hora": None,
             }
         ],
     )

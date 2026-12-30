@@ -40,13 +40,16 @@ Nada de esta etapa contacta clientes reales.
   - se rechazan compromisos prohibidos (conceder descuentos/crédito/plazos,
     confirmar entregas, prometer fechas, afirmar pedidos confirmados);
   - las señales sólo pueden tener los tipos permitidos, tienen exactamente las
-    claves `tipo`, `producto`, `detalle` y `fecha`, y el producto debe
+    claves `tipo`, `producto`, `detalle`, `fecha` y `hora`, y el producto debe
     coincidir con un producto del contexto (si no, queda marcada
     `producto_en_contexto = false`).
   - `fecha` sólo admite valor en `acuerdo_seguimiento`, con formato
     `AAAA-MM-DD`, entre `hechos.fecha_corte` y +366 días; cualquier otro valor
     invalida la respuesta (`senal_fecha_invalida`, `senal_fecha_pasada`,
     `senal_fecha_lejana`, `senal_fecha_fuera_de_lugar`).
+  - `hora` sólo admite valor en `acuerdo_seguimiento` con fecha, con formato
+    `HH:MM` de 24 horas (`senal_hora_invalida`, `senal_hora_fuera_de_lugar`,
+    `senal_hora_sin_fecha`).
   - Si algo no valida, **no se responde**: se escala con motivo
     `respuesta_no_valida` y los problemas quedan en la evidencia.
 - La IA se identifica como **asistente comercial de Gabriela en FEMAG**; el
@@ -70,9 +73,11 @@ Nada de esta etapa contacta clientes reales.
   fórmulas de formulario; prohíbe palabras o caracteres de otros idiomas.
   Si el cliente acuerda una fecha concreta para que lo contacten (por ejemplo
   "el 10 de enero" con `fecha_corte` 2026-12-30 → `2027-01-10`), el prompt pide
-  registrarla en `acuerdo_seguimiento.fecha`; el objetivo
-  `seguimiento_agendado` retoma la conversación el día acordado sin volver a
-  saludar, presentarse ni repetir el precio.
+  registrarla en `acuerdo_seguimiento.fecha`; si además menciona un horario
+  ("a las 10 de la mañana" → `hora: "10:00"`), lo registra en
+  `acuerdo_seguimiento.hora`. El objetivo `seguimiento_agendado` retoma la
+  conversación el día acordado sin volver a saludar, presentarse ni repetir el
+  precio.
 - Reutiliza `AIProvider` + `complete_logged` y registra cada llamada en
   `agent_usage` (`feature = comercial_whatsapp`, sin contenido ni secretos),
   con `user_id = None` porque el proceso es headless.
@@ -213,11 +218,13 @@ reactiva `opt_out` ni `cerrada`. Ambas acciones se auditan.
 
 Cuando la IA devuelve un `acuerdo_seguimiento` con `fecha`:
 
-1. La señal guarda `detalle` y `fecha_seguimiento` en su `detail`.
+1. La señal guarda `detalle`, `fecha_seguimiento` y, si el cliente la
+   mencionó, `hora_seguimiento` en su `detail`.
 2. Se anota en la agenda: `commercial_conversation.next_contact_at` con la
-   fecha a la hora configurada de Argentina (`FEMAG_COMMERCIAL_AGENT_AGENDA_HOUR`,
-   por defecto `09:00`) y `commercial_opportunity.next_contact_date` con la
-   fecha. Se audita `agendar seguimiento`.
+   fecha a la hora acordada (`hora_seguimiento`) o, si no hubo hora, a
+   `FEMAG_COMMERCIAL_AGENT_AGENDA_HOUR` (hora de Argentina, por defecto
+   `09:00`), y `commercial_opportunity.next_contact_date` con la fecha. Se
+   audita `agendar seguimiento` con fecha, hora y momento UTC.
 3. `agenda` (servicio `CommercialAgendaService`) lista los contactos
    comprometidos con cliente, teléfono, producto, fecha/hora local, estado,
    si se puede contactar y el texto del acuerdo; admite `--due-on`, `--days`,
@@ -382,14 +389,17 @@ proveedor simulados):
 
 ## Pruebas de la agenda de seguimientos
 
-`tests/test_issue_1125_etapa2_agenda_seguimiento.py` (22 tests):
+`tests/test_issue_1125_etapa2_agenda_seguimiento.py` (28 tests):
 
-- contrato: `acuerdo_seguimiento` con fecha válida y sin fecha; rechazo de
-  fecha en otra señal, formato inválido, fecha pasada y a más de 366 días;
-  prompt v4 con `seguimiento_agendado` y formato `AAAA-MM-DD`;
-- registro: la respuesta con fecha guarda `fecha_seguimiento` en la señal,
-  `next_contact_at` en la conversación (09:00 ART) y `next_contact_date` en la
-  oportunidad; el acuerdo sin fecha no agenda;
+- contrato: `acuerdo_seguimiento` con fecha válida y sin fecha; con hora
+  (`10:00`) y rechazo de hora en otra señal, formato inválido (`25:00`, `10`)
+  o hora sin fecha; rechazo de fecha en otra señal, formato inválido, fecha
+  pasada y a más de 366 días; prompt v4 con `seguimiento_agendado`, formato
+  `AAAA-MM-DD` y `HH:MM`;
+- registro: la respuesta con fecha y hora guarda `fecha_seguimiento` y
+  `hora_seguimiento` en la señal, `next_contact_at` en la conversación
+  (hora acordada, o `agenda_hour` configurada si no la mencionó) y
+  `next_contact_date` en la oportunidad; el acuerdo sin fecha no agenda;
 - agenda: listado ordenado con filtros `due_on`, `within_days` y `only_open`,
   vencimiento respetando la hora local y hora configurable;
 - recontacto: `process_agenda` redacta una sola vez, no toca conversaciones

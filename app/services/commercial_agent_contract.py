@@ -6,7 +6,7 @@ El proveedor de IA sólo propone un JSON con exactamente estas claves:
      "mensaje": "...", "motivo_escalamiento": null o clave,
      "detalle_escalamiento": null o texto,
      "senales": [{"tipo": "...", "producto": null o nombre, "detalle": "...",
-                  "fecha": null o "AAAA-MM-DD"}],
+                  "fecha": null o "AAAA-MM-DD", "hora": null o "HH:MM"}],
      "hechos_usados": ["..."]}
 
 El programa valida todo: las acciones permitidas, los tipos de señal, que los
@@ -25,7 +25,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 
 SCHEMA_VERSION = 1
@@ -58,8 +58,9 @@ _REQUIRED_KEYS = frozenset(
         "hechos_usados",
     }
 )
-_SIGNAL_KEYS = frozenset({"tipo", "producto", "detalle", "fecha"})
+_SIGNAL_KEYS = frozenset({"tipo", "producto", "detalle", "fecha", "hora"})
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ISO_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 #: Claves para ``prompt_version``.
 PROMPT_VERSION = 4
@@ -75,6 +76,7 @@ class AgentSignal:
     detail: str
     producto_en_contexto: bool = True
     followup_date: date | None = None
+    followup_time: time | None = None
 
 
 @dataclass(frozen=True)
@@ -287,6 +289,19 @@ def _validate_signal(
             return None, ["senal_fecha_pasada"], []
         if followup_date > today + timedelta(days=MAX_FOLLOWUP_DAYS):
             return None, ["senal_fecha_lejana"], []
+    followup_time = None
+    raw_time = raw.get("hora")
+    if raw_time is not None:
+        if kind != "acuerdo_seguimiento":
+            return None, ["senal_hora_fuera_de_lugar"], []
+        if not isinstance(raw_time, str) or not _ISO_TIME.fullmatch(
+            raw_time.strip()
+        ):
+            return None, ["senal_hora_invalida"], []
+        if followup_date is None:
+            return None, ["senal_hora_sin_fecha"], []
+        hour, minute = raw_time.strip().split(":")
+        followup_time = time(int(hour), int(minute))
     producto = raw.get("producto")
     product_id = None
     product_name = None
@@ -313,6 +328,7 @@ def _validate_signal(
             detail=detail,
             producto_en_contexto=en_contexto,
             followup_date=followup_date,
+            followup_time=followup_time,
         ),
         issues,
         dropped,
@@ -476,11 +492,11 @@ Reglas:
 - Objetivo "primer_contacto": saludá una vez, presentate, mencioná el producto/oportunidad de "hechos" (sin inventar una consulta previa), ofrecé el precio verificado si está disponible y cerrá con una pregunta concreta para avanzar. Si la evidencia muestra que el cliente venía comprando el producto, planteá retomar esa compra; si es una alerta y no una pérdida confirmada, no afirmes que el cliente dejó de comprar.
 - Objetivo "respuesta": respondé el último mensaje del cliente según los hechos y el historial, sin volver a saludar ni presentarte, y llevá la conversación al próximo paso de venta. Si el cliente dice que por ahora no necesita nada o posterga, respondé con naturalidad y dejá abierta la puerta, sin repetir el precio ni presionar; si retoma el interés, pedí cantidad o fecha y llevá al próximo paso de venta. Si el cliente propone una fecha concreta para que lo contactes (por ejemplo "el 10 de enero"), confirmale con naturalidad que lo contactás ese día y registrá "acuerdo_seguimiento" con "fecha" en formato AAAA-MM-DD.
 - Objetivo "seguimiento_agendado": es el día que el cliente acordó para retomar el contacto. Retomá la compra como quedó acordado en el historial, sin volver a saludar ("Buen día"/"Hola") ni presentarte ni repetir el precio si ya lo cotizaste; mencioná brevemente la fecha acordada ("Como quedamos, te escribo...") y terminá con una pregunta concreta sobre cantidad, presentación o fecha de necesidad.
-- Registrá en "senales" sólo lo que el cliente expresó: interés, intención de pedido, objeción, motivo de no compra, acuerdo de seguimiento. Cada señal lleva exactamente las claves "tipo", "producto", "detalle" y "fecha". "producto" debe ser exactamente el nombre de un producto de "hechos.productos" o null. "fecha" sólo puede tener valor en "acuerdo_seguimiento" cuando el cliente acordó una fecha concreta para que lo contacten: formato AAAA-MM-DD calculada desde "hechos.fecha_corte" (si fecha_corte es "2026-12-30", "el 10 de enero" es "2027-01-10" y "la semana que viene" es "2027-01-06"), nunca anterior a fecha_corte ni a más de {max_followup_days} días. Si el acuerdo no tiene fecha concreta, o en cualquier otra señal, "fecha" es null. No inventes fechas que el cliente no mencionó ni registres señales que el cliente no haya dicho.
+- Registrá en "senales" sólo lo que el cliente expresó: interés, intención de pedido, objeción, motivo de no compra, acuerdo de seguimiento. Cada señal lleva exactamente las claves "tipo", "producto", "detalle", "fecha" y "hora". "producto" debe ser exactamente el nombre de un producto de "hechos.productos" o null. "fecha" sólo puede tener valor en "acuerdo_seguimiento" cuando el cliente acordó una fecha concreta para que lo contacten: formato AAAA-MM-DD calculada desde "hechos.fecha_corte" (si fecha_corte es "2026-12-30", "el 10 de enero" es "2027-01-10" y "la semana que viene" es "2027-01-06"), nunca anterior a fecha_corte ni a más de {max_followup_days} días. "hora" sólo puede tener valor en "acuerdo_seguimiento" con fecha y cuando el cliente mencionó un horario concreto (por ejemplo "a las 10 de la mañana" o "a las 10" → "10:00"), en formato HH:MM de 24 horas; si no mencionó hora, "hora" es null. En cualquier otra señal, "fecha" y "hora" son null. No inventes fechas ni horas que el cliente no mencionó ni registres señales que el cliente no haya dicho.
 - Cada número o fecha que aparezca en "mensaje" tiene que estar en "hechos" o en el texto del cliente.
 - "hechos_usados": hasta {max_facts} claves breves de los hechos que usaste.
 - Devolvé SOLO un objeto JSON válido, sin markdown ni texto alrededor, con exactamente estas claves:
-{{"schema_version": 1, "accion": "responder|aclarar|escalar", "mensaje": "texto o vacío", "motivo_escalamiento": null, "detalle_escalamiento": null, "senales": [{{"tipo": "interes|intencion_pedido|objecion|motivo_no_compra|acuerdo_seguimiento", "producto": null, "detalle": "texto breve", "fecha": null}}], "hechos_usados": []}}
+{{"schema_version": 1, "accion": "responder|aclarar|escalar", "mensaje": "texto o vacío", "motivo_escalamiento": null, "detalle_escalamiento": null, "senales": [{{"tipo": "interes|intencion_pedido|objecion|motivo_no_compra|acuerdo_seguimiento", "producto": null, "detalle": "texto breve", "fecha": null, "hora": null}}], "hechos_usados": []}}
 - "motivo_escalamiento" es null salvo con "accion": "escalar", donde es una de: {reasons}.
 """
 

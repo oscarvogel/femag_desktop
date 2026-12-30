@@ -197,6 +197,7 @@ def _facts_with_cutoff(cutoff="2026-12-30"):
                 "precio_unitario_neto": "13500.00",
                 "iva_porcentaje": 21.0,
                 "precio_unitario_con_iva": "16335.00",
+                "descuento_porcentaje": 0.0,
             }
         ],
     }
@@ -222,6 +223,7 @@ def _signal(**overrides):
         "producto": "Bolsas de fécula nativa",
         "detalle": "Aceptó ser contactado el 10 de enero.",
         "fecha": "2027-01-10",
+        "hora": None,
     }
     payload.update(overrides)
     return payload
@@ -240,6 +242,43 @@ def test_contrato_acepta_acuerdo_seguimiento_con_fecha_valida():
     assert signal.kind == "acuerdo_seguimiento"
     assert signal.followup_date == date(2027, 1, 10)
     assert signal.product_id == 7
+
+
+def test_contrato_acepta_acuerdo_seguimiento_con_hora():
+    reply = _parse(
+        json.dumps(
+            _reply(
+                mensaje="Perfecto, te contactamos el 10 de enero a las 10:00. ¿Cuántas unidades necesitás?",
+                senales=[_signal(hora="10:00")],
+            ),
+            ensure_ascii=False,
+        ),
+        client_text="10 de la mañana",
+    )
+    assert reply.status == "ok"
+    signal = reply.signals[0]
+    assert signal.followup_date == date(2027, 1, 10)
+    assert signal.followup_time is not None
+    assert signal.followup_time.strftime("%H:%M") == "10:00"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "problema"),
+    [
+        (
+            {"tipo": "interes", "fecha": None, "hora": "10:00"},
+            "senal_hora_fuera_de_lugar",
+        ),
+        ({"hora": "25:00"}, "senal_hora_invalida"),
+        ({"hora": "10"}, "senal_hora_invalida"),
+        ({"fecha": None, "hora": "10:00"}, "senal_hora_sin_fecha"),
+    ],
+)
+def test_contrato_rechaza_hora_de_seguimiento_invalida(overrides, problema):
+    reply = _parse(json.dumps(_reply(senales=[_signal(**overrides)]), ensure_ascii=False))
+    assert reply.status == "invalida"
+    assert problema in reply.issues
+    assert reply.escalation_reason == "respuesta_no_valida"
 
 
 def test_contrato_acepta_acuerdo_seguimiento_sin_fecha():
@@ -280,6 +319,7 @@ def test_contrato_exige_fecha_null_en_senales_que_no_son_acuerdo():
                         "producto": None,
                         "detalle": "Quiere 10 bolsas",
                         "fecha": None,
+                        "hora": None,
                     }
                 ]
             ),
@@ -304,6 +344,8 @@ def test_prompt_v4_incluye_agenda_y_objetivo_seguimiento_agendado():
     assert "seguimiento_agendado" in system
     assert "AAAA-MM-DD" in system
     assert '"fecha"' in system
+    assert '"hora"' in system
+    assert "HH:MM" in system
     assert "2027-01-10" in system
 
 
@@ -337,7 +379,11 @@ def test_respuesta_con_acuerdo_agenda_fecha_en_conversacion_y_oportunidad(db):
                 senales=[
                     _signal(
                         fecha=target.isoformat(),
-                        detalle=f"Aceptó ser contactado el {target.day}/{target.month}.",
+                        hora="10:00",
+                        detalle=(
+                            f"Aceptó ser contactado el {target.day}/{target.month} "
+                            "a las 10:00."
+                        ),
                     )
                 ],
             ),
@@ -358,14 +404,16 @@ def test_respuesta_con_acuerdo_agenda_fecha_en_conversacion_y_oportunidad(db):
         result["senales_guardadas"][0]["detalle"]["fecha_seguimiento"]
         == target.isoformat()
     )
+    assert result["senales_guardadas"][0]["detalle"]["hora_seguimiento"] == "10:00"
 
     signal = CommercialSignal.select().first()
     assert signal.kind == CommercialSignal.KIND_FOLLOWUP_AGREEMENT
     assert signal.detail["detalle"].startswith("Aceptó ser contactado")
     assert signal.detail["fecha_seguimiento"] == target.isoformat()
+    assert signal.detail["hora_seguimiento"] == "10:00"
 
     conversation = CommercialConversation.get_by_id(conversation.id)
-    expected = agenda_contact_moment(target, "09:00")
+    expected = agenda_contact_moment(target, "10:00")
     stored = conversation.next_contact_at
     if isinstance(stored, str):
         stored = datetime.fromisoformat(stored.replace("Z", "+00:00"))
@@ -405,6 +453,43 @@ def test_acuerdo_sin_fecha_no_agenda(db):
     assert result["estado"] == "ok"
     conversation = CommercialConversation.get_by_id(conversation.id)
     assert conversation.next_contact_at is None
+
+
+def test_acuerdo_sin_hora_usa_la_hora_configurada(db):
+    from app.models.commercial_agent import CommercialConversation
+    from app.services.commercial_agent_context import (
+        agenda_contact_moment,
+        argentina_today,
+    )
+    from app.services.commercial_conversation_service import (
+        CommercialConversationService,
+    )
+
+    client, _product, _opp, conversation = _open_conversation(db)
+    target = argentina_today() + timedelta(days=12)
+    provider = _provider(
+        json.dumps(
+            _reply(senales=[_signal(fecha=target.isoformat(), hora=None)]),
+            ensure_ascii=False,
+        )
+    )
+    result = CommercialConversationService(
+        _settings(agenda_hour="14:30")
+    ).reply_to_inbound(
+        text="bueno dale, más adelante",
+        client_id=client.id,
+        save=True,
+        provider=provider,
+        gateway_message_id="GW-AG-3",
+    )
+    assert result["estado"] == "ok"
+    conversation = CommercialConversation.get_by_id(conversation.id)
+    stored = conversation.next_contact_at
+    if isinstance(stored, str):
+        stored = datetime.fromisoformat(stored.replace("Z", "+00:00"))
+    if stored.tzinfo is None:
+        stored = stored.replace(tzinfo=timezone.utc)
+    assert stored == agenda_contact_moment(target, "14:30")
 
 
 # ---------------------------------------------------------------------------
@@ -635,12 +720,10 @@ def test_process_agenda_escala_si_la_respuesta_es_invalida(db):
 
 def test_agenda_envia_el_recontacto_por_el_outbox_en_pilot(db):
     from app.models.commercial_agent import CommercialMessage
-    from app.services.commercial_agent_context import argentina_today
-
-    from datetime import datetime as _dt
+    from app.services.commercial_agent_context import agenda_contact_moment
 
     client, _product, _opp, conversation, target = _due_conversation(db)
-    due_now = _dt.now(timezone.utc) + timedelta(days=20)
+    due_now = agenda_contact_moment(target, "09:05")
     provider = _provider(
         json.dumps(
             _reply(
@@ -650,7 +733,11 @@ def test_agenda_envia_el_recontacto_por_el_outbox_en_pilot(db):
         )
     )
     gateway = FakeGateway()
-    service = _messaging(_settings(), gateway=gateway, ai_provider=provider)
+    service = _messaging(
+        _settings(schedule_weekdays=(1, 2, 3, 4, 5, 6, 7)),
+        gateway=gateway,
+        ai_provider=provider,
+    )
 
     agenda = service.process_agenda(now=due_now)
     assert agenda["redactados"] == 1
