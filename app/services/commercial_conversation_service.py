@@ -727,8 +727,10 @@ class CommercialConversationService:
         except ValueError:
             facts = self.context.build(client_id=client.id, as_of=as_of)
         if scheduled_at is not None:
+            local = argentina_now(scheduled_at)
             facts["seguimiento_agendado"] = {
-                "fecha": argentina_now(scheduled_at).date().isoformat()
+                "fecha": local.date().isoformat(),
+                "hora": local.strftime("%H:%M"),
             }
         history = self._recent_history(conversation)
         messages = build_agent_messages(
@@ -982,6 +984,18 @@ class CommercialConversationService:
             )
         except ValueError:
             facts = self.context.build(client_id=client.id)
+
+        scheduled_at = (
+            _as_utc(conversation.next_contact_at)
+            if conversation is not None
+            else None
+        )
+        if scheduled_at is not None:
+            local = argentina_now(scheduled_at)
+            facts["seguimiento_agendado"] = {
+                "fecha": local.date().isoformat(),
+                "hora": local.strftime("%H:%M"),
+            }
 
         history = self._recent_history(conversation) if conversation is not None else []
         messages = build_agent_messages(

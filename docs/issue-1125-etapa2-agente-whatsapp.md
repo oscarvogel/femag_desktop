@@ -57,8 +57,13 @@ Nada de esta etapa contacta clientes reales.
   ofrecer pasar la consulta a un vendedor o afirmar que ya fue derivada.
 - **Prompt v4 (comercial, venta, sin stock, agenda)**: su objetivo es retomar el
   contacto y avanzar hacia una venta proponiendo el producto de los hechos con
-  su precio verificado, pidiendo cantidad/presentación/fecha y cerrando con una
-  pregunta concreta (prohibido terminar con preguntas genéricas). Si la
+  su precio verificado, pidiendo sólo el dato que falte (cantidad, presentación
+  o fecha de necesidad) y cerrando con una pregunta concreta (prohibido terminar
+  con preguntas genéricas). Si el cliente ya respondió un dato o ya quedó
+  acordada una fecha u hora de contacto (en `hechos.seguimiento_agendado` o en el
+  historial), el prompt prohíbe volver a preguntarlos: si hay seguimiento
+  agendado, no pregunta "¿para qué fecha?" ni pide ni propone otra fecha (de
+  contacto ni de necesidad) y usa la fecha acordada. Si la
   oportunidad muestra que el cliente venía comprando o que bajó su compra
   (`caida_volumen`, `recompra_vencida`), el prompt pide proponer retomar lo que
   venía comprando. El precio de `hechos.productos` ya viene calculado por
@@ -76,8 +81,11 @@ Nada de esta etapa contacta clientes reales.
   registrarla en `acuerdo_seguimiento.fecha`; si además menciona un horario
   ("a las 10 de la mañana" → `hora: "10:00"`), lo registra en
   `acuerdo_seguimiento.hora`. El objetivo `seguimiento_agendado` retoma la
-  conversación el día acordado sin volver a saludar, presentarse ni repetir el
-  precio.
+  conversación el día y hora acordados (`hechos.seguimiento_agendado`) sin
+  volver a saludar, presentarse ni repetir el precio. En cualquier respuesta,
+  si la conversación ya tiene un seguimiento agendado (`next_contact_at`), los
+  hechos incluyen `seguimiento_agendado` con `fecha` y `hora` local (Argentina)
+  para que el agente no repita la pregunta.
 - Reutiliza `AIProvider` + `complete_logged` y registra cada llamada en
   `agent_usage` (`feature = comercial_whatsapp`, sin contenido ni secretos),
   con `user_id = None` porque el proceso es headless.
@@ -389,7 +397,7 @@ proveedor simulados):
 
 ## Pruebas de la agenda de seguimientos
 
-`tests/test_issue_1125_etapa2_agenda_seguimiento.py` (28 tests):
+`tests/test_issue_1125_etapa2_agenda_seguimiento.py` (30 tests):
 
 - contrato: `acuerdo_seguimiento` con fecha válida y sin fecha; con hora
   (`10:00`) y rechazo de hora en otra señal, formato inválido (`25:00`, `10`)
@@ -400,6 +408,9 @@ proveedor simulados):
   `hora_seguimiento` en la señal, `next_contact_at` en la conversación
   (hora acordada, o `agenda_hour` configurada si no la mencionó) y
   `next_contact_date` en la oportunidad; el acuerdo sin fecha no agenda;
+- hechos: con seguimiento agendado, `respuesta` incluye
+  `hechos.seguimiento_agendado` con fecha y hora local, sin seguimiento no
+  aparece, y `seguimiento_agendado` también recibe fecha y hora;
 - agenda: listado ordenado con filtros `due_on`, `within_days` y `only_open`,
   vencimiento respetando la hora local y hora configurable;
 - recontacto: `process_agenda` redacta una sola vez, no toca conversaciones

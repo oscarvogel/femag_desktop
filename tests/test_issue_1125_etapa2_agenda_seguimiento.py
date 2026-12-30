@@ -347,6 +347,59 @@ def test_prompt_v4_incluye_agenda_y_objetivo_seguimiento_agendado():
     assert '"hora"' in system
     assert "HH:MM" in system
     assert "2027-01-10" in system
+    assert "hechos.seguimiento_agendado" in system
+    assert "el cliente ya acordó el día y la hora de contacto" in system
+    assert "sin volver a preguntar la fecha ni la hora de seguimiento ya acordadas" in system
+    assert 'no preguntes "¿para qué fecha?"' in system
+    assert "no pidas ni propongas otra fecha" in system
+
+
+def test_respuesta_incluye_seguimiento_agendado_en_hechos(db):
+    from app.services.commercial_agent_context import argentina_today
+    from app.services.commercial_conversation_service import (
+        CommercialConversationService,
+    )
+
+    client, _product, _opp, conversation = _open_conversation(db)
+    target = argentina_today() + timedelta(days=20)
+    _schedule(conversation, target, hour="10:00")
+    provider = _provider(json.dumps(_reply(), ensure_ascii=False))
+
+    result = CommercialConversationService(_settings()).reply_to_inbound(
+        text="100",
+        client_id=client.id,
+        save=False,
+        provider=provider,
+    )
+    assert result["estado"] == "ok"
+
+    request = provider.requests[0]
+    datos = json.loads(request.messages[1]["content"].split("\n", 1)[1])
+    assert datos["hechos"]["seguimiento_agendado"] == {
+        "fecha": target.isoformat(),
+        "hora": "10:00",
+    }
+
+
+def test_respuesta_sin_acuerdo_no_agrega_seguimiento_en_hechos(db):
+    from app.services.commercial_conversation_service import (
+        CommercialConversationService,
+    )
+
+    client, _product, _opp, _conversation = _open_conversation(db)
+    provider = _provider(json.dumps(_reply(), ensure_ascii=False))
+
+    CommercialConversationService(_settings()).reply_to_inbound(
+        text="hola",
+        client_id=client.id,
+        save=False,
+        provider=provider,
+    )
+
+    datos = json.loads(
+        provider.requests[0].messages[1]["content"].split("\n", 1)[1]
+    )
+    assert "seguimiento_agendado" not in datos["hechos"]
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +642,7 @@ def test_process_agenda_redacta_el_recontacto_una_sola_vez(db):
         CommercialMessage,
     )
 
-    _client, _product, _opp, conversation, _target = _due_conversation(db)
+    _client, _product, _opp, conversation, target = _due_conversation(db)
     due_now = datetime.now(timezone.utc) + timedelta(days=20)
     provider = _provider(
         json.dumps(
@@ -609,6 +662,11 @@ def test_process_agenda_redacta_el_recontacto_una_sola_vez(db):
     assert result["vencidos"] == 1
     assert result["redactados"] == 1
     assert provider.calls == 1
+    datos = json.loads(provider.requests[0].messages[1]["content"].split("\n", 1)[1])
+    assert datos["hechos"]["seguimiento_agendado"] == {
+        "fecha": target.isoformat(),
+        "hora": "09:00",
+    }
 
     conversation = CommercialConversation.get_by_id(conversation.id)
     assert conversation.next_contact_at is None
