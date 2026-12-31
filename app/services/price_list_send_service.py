@@ -7,7 +7,8 @@ Reglas (spec §4.3):
 
 - un solo hilo de trabajo, secuencial, con espera entre envíos;
 - **intervalo con jitter, contado desde el envío anterior**;
-- **lote inicial**: al completarlo, la campaña se detiene y espera la confirmación;
+- **lote inicial**: opcional; con un número mayor a 0 la campaña se detiene al completarlo y
+  espera la confirmación. Por defecto es 0: envía toda la cola sin cortes intermedios;
 - **tope configurable por día y por instancia**, contado desde ``whatsapp_envios``;
 - **circuit breaker**: un rate-limit/ban del gateway detiene la campaña completa y deja el
   resto en cola; nunca se insiste contra un rechazo;
@@ -265,7 +266,7 @@ class PriceListCampaignRunner:
         envios: WhatsAppEnvioService | None = None,
         instance_id: str = "",
         intervalo: float = 180.0,
-        lote_inicial: int = 20,
+        lote_inicial: int = 0,
         tope_diario: int | None = None,
         max_reintentos: int = MAX_REINTENTOS,
         solo_nuevos: bool = False,

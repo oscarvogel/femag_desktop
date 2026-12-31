@@ -241,8 +241,9 @@ class PriceListSendPage(QWidget):
         self.lote_spin = QSpinBox()
         self.lote_spin.setObjectName("priceListSendBatchSpin")
         self.lote_spin.setRange(0, 500)
-        self.lote_spin.setValue(20)
-        form.addRow("Lote inicial", self.lote_spin)
+        # 0 = sin corte: la cola sigue hasta terminar o hasta el tope diario.
+        self.lote_spin.setValue(0)
+        form.addRow("Lote inicial (0 = sin corte)", self.lote_spin)
         self.diurno = QCheckBox("Hoy hasta las 20 y mañana de 08 a 12")
         self.diurno.setObjectName("priceListDaytime")
         self.diurno.toggled.connect(self._cambiar_horario)
