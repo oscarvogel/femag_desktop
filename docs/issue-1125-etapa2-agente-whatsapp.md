@@ -426,3 +426,7 @@ eso corresponde al tramo C (piloto Dante + servicio Windows), que requiere
 credenciales del gateway, número de prueba autorizado y autorización
 explícita. Nada de la etapa 2 contacta clientes reales por sí sola: el envío
 queda apagado por defecto y limitado por allowlist, horario y topes.
+
+El empaquetado Windows del tramo C (EXE de consola, instalador y tarea
+programada, sin envíos) está documentado en
+[`issue-1125-etapa3-agente-windows.md`](issue-1125-etapa3-agente-windows.md).

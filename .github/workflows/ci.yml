@@ -301,6 +301,54 @@ jobs:
           if (-not (Test-Path "installer\output\FEMAG_Sync_Agent_Setup.exe")) { throw "No se genero el instalador del agente de sync" }
           Write-Host "Sync agent installer OK"
 
+      - name: Build commercial agent executable
+        shell: powershell
+        run: python -m PyInstaller --noconfirm --clean installer\FEMAG_Commercial_Agent.spec
+
+      - name: Smoke frozen commercial agent
+        shell: powershell
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'femag-commercial-agent-smoke'
+          New-Item -ItemType Directory -Force $runtime | Out-Null
+          $config = Join-Path $runtime 'commercial_agent.env'
+          $db = Join-Path $runtime 'commercial.sqlite3'
+          $lines = @(
+            "FEMAG_DB_ENGINE=sqlite",
+            "FEMAG_SQLITE_PATH=$db",
+            "FEMAG_DEMO=1",
+            "FEMAG_SECURE_CONFIG=0",
+            "FEMAG_COMMERCIAL_AGENT_SEND_MODE=off",
+            "FEMAG_COMMERCIAL_AGENT_LOG_FILE=$(Join-Path $runtime 'commercial_agent.log')",
+            "FEMAG_ENV_FILE=$config",
+            "FEMAG_COMMERCIAL_AGENT_ENV_FILE=$config"
+          )
+          [System.IO.File]::WriteAllLines($config, $lines, (New-Object System.Text.UTF8Encoding($false)))
+          $env:FEMAG_COMMERCIAL_AGENT_ENV_FILE = $config
+          $env:FEMAG_ENV_FILE = $config
+          $env:FEMAG_DB_ENGINE = 'sqlite'
+          $env:FEMAG_SQLITE_PATH = $db
+          $env:FEMAG_DEMO = '1'
+          $env:FEMAG_SECURE_CONFIG = '0'
+          $env:FEMAG_COMMERCIAL_AGENT_SEND_MODE = 'off'
+          $init = Start-Process -FilePath ".\dist\FEMAG Commercial Agent\FEMAG Commercial Agent.exe" -ArgumentList "init-schema" -Wait -PassThru
+          if ($init.ExitCode -ne 0) { throw "Commercial agent schema init failed with exit code $($init.ExitCode)" }
+          $process = Start-Process -FilePath ".\dist\FEMAG Commercial Agent\FEMAG Commercial Agent.exe" -ArgumentList "agenda --days 1" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Commercial agent smoke failed with exit code $($process.ExitCode)" }
+          $pyqt = Get-ChildItem ".\dist\FEMAG Commercial Agent" -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '(?i)pyqt' }
+          if ($pyqt) { throw "El agente comercial no debe incluir PyQt: $($pyqt[0].FullName)" }
+          Write-Host "Frozen commercial agent smoke OK"
+
+      - name: Build commercial agent installer
+        shell: powershell
+        run: |
+          . .\scripts\Resolve-InnoSetup.ps1
+          $iscc = Resolve-InnoSetup -NoAutoInstall
+          & $iscc "/DMyAppVersion=1.0.0" "installer\FEMAG_Commercial_Agent.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup fallo al compilar el instalador del agente comercial" }
+          if (-not (Test-Path "installer\output\FEMAG_Commercial_Agent_Setup.exe")) { throw "No se genero el instalador del agente comercial" }
+          Write-Host "Commercial agent installer OK"
+
       - name: Verify required frozen resources
         shell: powershell
         run: |
