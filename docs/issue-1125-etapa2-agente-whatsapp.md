@@ -226,6 +226,53 @@ por los envíos `encolado`/`aceptado` y actualiza `entregado`, `leido` o
    procesado; ante un error inesperado se detiene sin avanzar sobre ese
    mensaje. `--dry-run` no persiste, no llama a la IA y no mueve el checkpoint.
 
+### Notas de voz y multimedia entrante (#1145)
+
+El gateway serializa una nota de voz (PTT) o cualquier audio entrante como
+`type="media"`, `mediaType="audio"`, `mimeType` y **sin** campo `message`
+(el texto sólo existe en los mensajes escritos; el epígrafe va en `caption`).
+El polling interpreta cada entrante así:
+
+- **Texto** (`message` no vacío): flujo B1 de siempre.
+- **Imagen/documento/video con `caption`** no vacío: el `caption` se procesa
+  como texto del cliente y el entrante guarda
+  `payload = {"tipo": "multimedia", "media_type": ..., "origen_texto": "caption"}`.
+- **Audio / nota de voz** (`mediaType="audio"` y sin `message`):
+  1. Con transcripción configurada (`FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_*`),
+     descarga el adjunto con
+     `GET /api/v1/instances/:instanceId/messages/:messageId/media` (scope
+     `logs:read`, tope `TRANSCRIBE_MAX_MB`), lo transcribe con el proveedor
+     compatible OpenAI (`POST /audio/transcriptions`, `language=es` por
+     defecto) y pasa el texto por el mismo contrato que un mensaje escrito
+     (`reply_to_inbound`), con `payload` del entrante:
+     `{"tipo": "audio", "media_type": "audio", "mime_type": ..., "transcripcion": {"proveedor", "modelo", "caracteres"}}`.
+     La respuesta sigue el circuito de siempre: borrador → outbox
+     (modo/allowlist/horario/topes) → envío en `pilot`.
+  2. Si no hay proveedor configurado, o la descarga o la transcripción fallan,
+     **no queda en silencio**: `acknowledge_audio_inbound` persiste el entrante
+     con cuerpo `[nota de voz sin transcribir]` y
+     `payload.transcripcion.estado = deshabilitada|error`, y crea un borrador
+     con el acuse corto `AUDIO_ACK_TEXT` (`objetivo = acuse_audio`) sin llamar
+     a la IA. El outbox lo envía con las mismas reglas que cualquier saliente.
+     Los errores de descarga/transcripción se informan en `errores`
+     (`error = transcripcion_fallida`, `detalle = codigo`).
+  3. **Máximo un acuse por conversación y día** (hora de Argentina): los audios
+     siguientes se persisten como entrantes (`motivo = acuse_audio_ya_creado`
+     en `omitidos`) sin generar otro borrador. Si la conversación está
+     `pausada_humano`, `escalada`, `opt_out`, `cerrada` o en `borrador`, el
+     audio se omite como cualquier entrante (`conversacion_<estado>`) y no se
+     descarga ni transcribe.
+  4. `--dry-run` no descarga, no transcribe ni escribe: los audios aparecen en
+     `procesaria` con `tipo = audio`.
+- **Multimedia sin texto** (imagen/documento/video sin `caption`): se omite con
+  `motivo = multimedia_sin_texto` y `media_type` en `omitidos` (queda contado,
+  sin respuesta).
+- El resultado del polling suma el contador `acuses_audio`; cada acuse se
+  audita como `acuse de audio`.
+- Privacidad: con transcripción configurada, el audio del cliente se envía al
+  proveedor configurado en `TRANSCRIBE_BASE_URL`. Por defecto la transcripción
+  está **apagada** (`provider=disabled`, sin clave): sólo se envía el acuse.
+
 ### Pausa humana
 
 `pause --conversation-id N --by "Dante"` deja la conversación en
@@ -338,6 +385,13 @@ python -m app.jobs.commercial_agent metrics --days 30
 | `FEMAG_COMMERCIAL_AGENT_AI_MODEL` | `MiniMax-M3.1-Flash` | Modelo |
 | `FEMAG_COMMERCIAL_AGENT_AI_BASE_URL` | `https://api.minimax.io/v1` | Endpoint compatible OpenAI |
 | `FEMAG_COMMERCIAL_AGENT_AI_TIMEOUT_SECONDS` | 30 | Tiempo máximo de la llamada |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER` | `disabled` | Transcripción de notas de voz: `disabled` u `openai_compatible` (`/audio/transcriptions`) |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL` | `https://api.openai.com/v1` | Endpoint compatible OpenAI del proveedor de transcripción |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL` | `whisper-1` | Modelo de transcripción |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY` | (vacía) | Clave del proveedor de transcripción; sin clave queda apagada y se responde el acuse |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_LANGUAGE` | `es` | Idioma que se envía al proveedor |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_TIMEOUT_SECONDS` | 60 | Tiempo máximo de la transcripción |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MAX_MB` | 15 | Tamaño máximo del audio a transcribir (MB) |
 | `FEMAG_COMMERCIAL_AGENT_SEND_MODE` | `off` | `off`, `dry_run` o `pilot`; sólo `pilot` envía |
 | `FEMAG_COMMERCIAL_AGENT_KILL_SWITCH` | `0` | `1` fuerza `off` y frena polling y envíos |
 | `FEMAG_COMMERCIAL_AGENT_ALLOWLIST` | (vacía) | Teléfonos autorizados, separados por coma, punto y coma o espacios; en `pilot` es obligatoria |
@@ -390,7 +444,7 @@ Sin API key el proveedor queda `DisabledProvider`: el agente devuelve
 
 ## Pruebas del tramo B2
 
-`tests/test_issue_1125_etapa2_whatsapp_controlado.py` (34 tests, gateway y
+`tests/test_issue_1125_etapa2_whatsapp_controlado.py` (43 tests, gateway y
 proveedor simulados):
 
 - configuración segura: `off` por defecto, parseo de modo/allowlist/gateway/
@@ -408,8 +462,23 @@ proveedor simulados):
   sin IA, `dry_run` sin escrituras, conversación en borrador/sin conversación
   omitidas, paginación con cursor, gateway caído sin mover checkpoint,
   dedupe por id en el segundo poll;
+- audio y multimedia (#1145): audio con transcripción configurada → entrante
+  persistido con `payload` de audio/transcripción, borrador de respuesta,
+  dedupe sin volver a transcribir; audio sin transcripción → acuse sin IA
+  (borrador que sale por el outbox en `pilot`); dos audios el mismo día → un
+  solo acuse; transcripción caída y descarga de media caída → acuse + error
+  informado; conversación bloqueada → no descarga ni transcribe; `dry_run` con
+  audio no descarga ni transcribe; imagen con `caption` → se procesa como
+  texto; imagen sin `caption` → `multimedia_sin_texto`;
 - `sync-status` actualiza entregado y fallido; métricas y listado de
   escalaciones; parser de los comandos CLI nuevos.
+
+`tests/test_issue_1145_transcripcion_audio.py` (18 tests): puerto y adaptador
+compatible OpenAI (URL, headers, campos, archivo, timeout, respuesta sin texto,
+audio vacío, multipart, errores HTTP 401/500, conexión, timeout y JSON
+inválido), parseo de `TRANSCRIBE_*` y `build_transcription_provider`, y
+`WhatsAppApiClient.download_media` (URL con id escapado, headers, tope de
+tamaño por `Content-Length` y por bytes leídos, archivo vacío y 404).
 
 ## Pruebas de la agenda de seguimientos
 

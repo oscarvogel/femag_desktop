@@ -38,7 +38,9 @@ envío; ``send`` en modo ``off`` (el defecto) tampoco envía nada.
 La configuración de umbrales se lee de variables de entorno
 (``FEMAG_COMMERCIAL_AGENT_*`` y las de recompra gerencial) y se puede pisar
 por línea de comando. La de la IA usa ``FEMAG_COMMERCIAL_AGENT_AI_*``; la del
-gateway de WhatsApp, ``FEMAG_COMMERCIAL_AGENT_GATEWAY_*``.
+gateway de WhatsApp, ``FEMAG_COMMERCIAL_AGENT_GATEWAY_*``; y la transcripción
+de notas de voz (#1145), ``FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_*`` (apagada por
+defecto: sin proveedor el agente responde un acuse corto sin IA).
 """
 
 from __future__ import annotations

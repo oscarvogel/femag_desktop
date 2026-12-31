@@ -87,6 +87,7 @@ instalador:
 | `FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL` | URL HTTPS del gateway. |
 | `FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY` | Clave del gateway. |
 | `FEMAG_COMMERCIAL_AGENT_AI_PROVIDER` / `_AI_API_KEY` / `_AI_MODEL` | Proveedor de IA (`minimax` por defecto) y clave obligatoria. |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_*` | Opcionales para transcribir notas de voz (`disabled` por defecto; ver etapa 2, #1145). |
 | `FEMAG_COMMERCIAL_AGENT_SEND_MODE` | `off` por defecto; `dry_run` o `pilot` solo si se pide. |
 | `FEMAG_COMMERCIAL_AGENT_ALLOWLIST` | Números autorizados; obligatoria y no vacía. |
 | `FEMAG_COMMERCIAL_AGENT_LOG_FILE` | `C:\ProgramData\FEMAG\logs\commercial_agent.log` por defecto. |

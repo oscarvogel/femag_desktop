@@ -85,6 +85,15 @@ class CommercialAgentGateway:
             message_id, instance_id=self._require()
         )
 
+    def download_media(self, message_id: str) -> tuple[bytes, str | None]:
+        """Descarga el audio entrante para transcribirlo (#1145)."""
+
+        return self._client().download_media(
+            message_id,
+            instance_id=self._require(),
+            max_bytes=self.settings.transcribe_max_bytes,
+        )
+
     def list_inbound(
         self,
         *,

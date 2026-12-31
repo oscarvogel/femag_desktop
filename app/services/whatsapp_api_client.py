@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from peewee import DatabaseError
@@ -269,3 +270,58 @@ class WhatsAppApiClient:
             f"/api/v1/instances/{resolved_instance}/messages/{message_id}"
         )
         return dict(data or {})
+
+    def download_media(
+        self,
+        message_id: str,
+        *,
+        instance_id: str | None = None,
+        max_bytes: int | None = None,
+    ) -> tuple[bytes, str | None]:
+        """Descarga el adjunto de un entrante persistido en el gateway.
+
+        Devuelve ``(bytes, content_type)``. El endpoint requiere scope
+        ``logs:read`` (``GET /api/v1/instances/:instanceId/messages/:id/media``)
+        y responde el archivo binario, no el sobre JSON de la API.
+        """
+
+        resolved_instance = self._resolve_instance(instance_id)
+        message_key = quote(str(message_id), safe="")
+        headers = self._headers()
+        headers["Accept"] = "*/*"
+        http_request = Request(
+            (
+                f"{self.config.base_url}/api/v1/instances/"
+                f"{resolved_instance}/messages/{message_key}/media"
+            ),
+            headers=headers,
+            method="GET",
+        )
+        try:
+            with urlopen(http_request, timeout=self.config.timeout_seconds) as response:
+                content_type = response.headers.get("Content-Type")
+                declared = None
+                if response.headers.get("Content-Length"):
+                    try:
+                        declared = int(response.headers.get("Content-Length"))
+                    except (TypeError, ValueError):
+                        declared = None
+                if max_bytes is not None and declared is not None and declared > max_bytes:
+                    raise WhatsAppApiError(
+                        "El archivo multimedia supera el tamaño máximo permitido."
+                    )
+                read_limit = None if max_bytes is None else max_bytes + 1
+                data = response.read(read_limit) if read_limit is not None else response.read()
+        except HTTPError as exc:
+            raise self._http_error(exc) from exc
+        except URLError as exc:
+            raise WhatsAppApiError(
+                "No se pudo conectar con el gateway de WhatsApp."
+            ) from exc
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            raise WhatsAppApiError("El gateway devolvió un archivo multimedia vacío.")
+        if max_bytes is not None and len(data) > max_bytes:
+            raise WhatsAppApiError(
+                "El archivo multimedia supera el tamaño máximo permitido."
+            )
+        return bytes(data), (content_type or None)
