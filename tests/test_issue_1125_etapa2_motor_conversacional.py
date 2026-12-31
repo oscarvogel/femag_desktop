@@ -604,6 +604,113 @@ def test_contrato_rechaza_senal_con_tipo_desconocido():
     assert reply.status == "invalida"
 
 
+@pytest.mark.parametrize(
+    "mensaje",
+    [
+        "El cliente pidió approximately bolsas.",
+        "El cliente manifested interés en el producto.",
+        "Hola, 对齐 el precio.",
+        "Olá, não temos o produto.",
+        "Gracias, obrigado por la consulta.",
+    ],
+)
+def test_contrato_rechaza_mensaje_en_otro_idioma(mensaje):
+    reply = _parse(json.dumps(_reply(mensaje=mensaje), ensure_ascii=False))
+    assert reply.status == "invalida"
+    assert "idioma_no_espanol" in reply.issues
+
+
+@pytest.mark.parametrize(
+    "mensaje",
+    [
+        "El cliente(dp)pinta que ya había informado la fecha acordada.",
+        "puedoCotizarle bolsas de fécula.",
+        "Hola\u200b, te paso el precio.",
+        "Hola \ufffd te paso el precio.",
+    ],
+)
+def test_contrato_rechaza_mensaje_con_texto_corrupto(mensaje):
+    reply = _parse(json.dumps(_reply(mensaje=mensaje), ensure_ascii=False))
+    assert reply.status == "invalida"
+    assert "texto_corrupto" in reply.issues
+
+
+def test_contrato_rechaza_detalle_de_senal_corrupto():
+    reply = _parse(
+        json.dumps(
+            _reply(
+                senales=[
+                    {
+                        "tipo": "objecion",
+                        "producto": None,
+                        "detalle": (
+                            "El cliente(dp)pinta que ya había informado la "
+                            "fecha acordada."
+                        ),
+                        "fecha": None,
+                        "hora": None,
+                    }
+                ]
+            ),
+            ensure_ascii=False,
+        )
+    )
+    assert reply.status == "invalida"
+    assert "texto_corrupto" in reply.issues
+
+
+def test_contrato_rechaza_detalle_de_senal_en_otro_idioma():
+    reply = _parse(
+        json.dumps(
+            _reply(
+                senales=[
+                    {
+                        "tipo": "objecion",
+                        "producto": None,
+                        "detalle": "El cliente manifested una objeción.",
+                        "fecha": None,
+                        "hora": None,
+                    }
+                ]
+            ),
+            ensure_ascii=False,
+        )
+    )
+    assert reply.status == "invalida"
+    assert "idioma_no_espanol" in reply.issues
+
+
+def test_contrato_rechaza_detalle_de_escalamiento_corrupto():
+    reply = _parse(
+        json.dumps(
+            _reply(
+                accion="escalar",
+                mensaje="",
+                motivo_escalamiento="otro",
+                detalle_escalamiento="Pide pre(dp)cio especial.",
+            ),
+            ensure_ascii=False,
+        )
+    )
+    assert reply.status == "invalida"
+    assert "texto_corrupto" in reply.issues
+
+
+def test_contrato_acepta_espanol_con_acentos_simbolos_y_parentesis():
+    reply = _parse(
+        json.dumps(
+            _reply(
+                mensaje=(
+                    "¡Hola! Te paso el precio ($ 13.500 neto, IVA 21%): "
+                    "¿te aviso por WhatsApp? (IVA incluido)"
+                )
+            ),
+            ensure_ascii=False,
+        )
+    )
+    assert reply.status == "ok"
+
+
 # ---------------------------------------------------------------------------
 # Primer contacto (servicio)
 # ---------------------------------------------------------------------------
@@ -1014,6 +1121,51 @@ def test_respuesta_invalida_escala_sin_enviar(db):
     assert [m.direction for m in messages] == ["inbound"]
     escalation = CommercialSignal.get()
     assert "json_invalido" in escalation.detail["problemas"]
+
+
+def test_respuesta_con_senal_corrupta_escala_sin_enviar(db):
+    from app.models.commercial_agent import (
+        CommercialConversation,
+        CommercialMessage,
+        CommercialSignal,
+    )
+
+    client, _product, _opp, conversation = _open_conversation(db)
+    provider = _provider(
+        json.dumps(
+            _reply_with_price(
+                senales=[
+                    {
+                        "tipo": "objecion",
+                        "producto": None,
+                        "detalle": (
+                            "El cliente(dp)pinta que ya había informado la "
+                            "fecha acordada."
+                        ),
+                        "fecha": None,
+                        "hora": None,
+                    }
+                ]
+            ),
+            ensure_ascii=False,
+        )
+    )
+
+    result = _service().reply_to_inbound(
+        text="¿Me pasás el precio?",
+        client_id=client.id,
+        save=True,
+        provider=provider,
+    )
+
+    assert result["estado"] == "invalida"
+    conversation = CommercialConversation.get_by_id(conversation.id)
+    assert conversation.status == CommercialConversation.STATUS_ESCALATED
+    assert conversation.escalation_reason == "respuesta_no_valida"
+    messages = list(CommercialMessage.select())
+    assert [m.direction for m in messages] == ["inbound"]
+    escalation = CommercialSignal.get()
+    assert "texto_corrupto" in escalation.detail["problemas"]
 
 
 def test_respuesta_conversacion_pausada_por_humano_no_responde(db):
