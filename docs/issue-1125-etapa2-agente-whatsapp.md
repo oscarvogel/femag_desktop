@@ -50,6 +50,15 @@ Nada de esta etapa contacta clientes reales.
   - `hora` sólo admite valor en `acuerdo_seguimiento` con fecha, con formato
     `HH:MM` de 24 horas (`senal_hora_invalida`, `senal_hora_fuera_de_lugar`,
     `senal_hora_sin_fecha`).
+  - el `mensaje`, el `detalle` de cada señal y `detalle_escalamiento` se validan
+    contra texto corrupto o en otro idioma: `idioma_no_espanol` para letras,
+    números o caracteres fuera del español (CJK, cirílico, portugués con `ã`,
+    etc.) y palabras marcadoras de inglés/portugués/otros idiomas;
+    `texto_corrupto` para caracteres de control o invisibles, `U+FFFD`,
+    artefactos incrustados como `cliente(dp)pinta` y palabras pegadas tipo
+    `puedoCotizarle` (salvo marcas permitidas como `WhatsApp`). Cualquiera de
+    esos problemas invalida la respuesta y la escala con motivo
+    `respuesta_no_valida`.
   - Si algo no valida, **no se responde**: se escala con motivo
     `respuesta_no_valida` y los problemas quedan en la evidencia.
 - La IA se identifica como **asistente comercial de Gabriela en FEMAG**; el
@@ -354,7 +363,7 @@ Sin API key el proveedor queda `DisabledProvider`: el agente devuelve
 
 ## Pruebas
 
-`tests/test_issue_1125_etapa2_motor_conversacional.py` (51 tests):
+`tests/test_issue_1125_etapa2_motor_conversacional.py` (67 tests):
 
 - contexto verificado: precio de lista + descuento + IVA, sin stock, sin costos
   ni otros clientes; lista de precios del cliente (2/3/4) y prompt v4 sin
@@ -364,14 +373,19 @@ Sin API key el proveedor queda `DisabledProvider`: el agente devuelve
 - contrato: números respaldados (formatos AR/internacionales), número
   inventado, compromisos prohibidos, escalamiento válido y variantes
   inválidas, JSON mal formado, claves duplicadas, claves de más, `NaN`,
-  mensaje largo, señales válidas y tipo desconocido;
+  mensaje largo, señales válidas y tipo desconocido; texto en otro idioma
+  (inglés, CJK, portugués) y texto corrupto (`cliente(dp)pinta`,
+  `puedoCotizarle`, caracteres invisibles/`U+FFFD`) en mensaje, detalle de
+  señal y detalle de escalamiento; español con acentos, símbolos, paréntesis y
+  `WhatsApp` sigue aceptado;
 - primer contacto: simulación sin escrituras, guardado + `agent_usage`,
   idempotencia, escalamiento por respuesta inválida, IA apagada, conversación
   bloqueada;
 - respuesta: persistencia de entrante + borrador + señales, dedupe por id de
   gateway, opt-out sin IA, escalamiento por reclamo, respuesta inválida,
-  pausa humana, IA no disponible con entrante guardado, simulación sin
-  persistir, sin conversación y mensaje largo;
+  señal con detalle corrupto que escala sin enviar, pausa humana, IA no
+  disponible con entrante guardado, simulación sin persistir, sin conversación
+  y mensaje largo;
 - CLI: `draft` y `reply` con `--save`.
 
 ## Pruebas del tramo B2

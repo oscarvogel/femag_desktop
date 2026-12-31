@@ -103,6 +103,215 @@ def _normalize(value: str) -> str:
     return " ".join(without_accents.casefold().split())
 
 
+_SPANISH_LETTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "áéíóúüñÁÉÍÓÚÜÑ"
+)
+_ASCII_DIGITS = frozenset("0123456789")
+_ALLOWED_PUNCTUATION = frozenset(
+    " .,;:!?¡¿()[]{}<>\"'«»“”‘’-_–—…/\\|@#%&*+=~^$€£°ºª·•"
+)
+_FOREIGN_WORDS = frozenset(
+    {
+        # inglés
+        "about",
+        "and",
+        "approximately",
+        "are",
+        "as",
+        "at",
+        "availability",
+        "available",
+        "be",
+        "been",
+        "best",
+        "but",
+        "by",
+        "can",
+        "could",
+        "dear",
+        "delivery",
+        "did",
+        "does",
+        "done",
+        "for",
+        "from",
+        "have",
+        "hello",
+        "how",
+        "in",
+        "is",
+        "it",
+        "its",
+        "just",
+        "kindly",
+        "manifested",
+        "much",
+        "need",
+        "needs",
+        "not",
+        "of",
+        "offer",
+        "offers",
+        "on",
+        "or",
+        "order",
+        "orders",
+        "our",
+        "please",
+        "price",
+        "prices",
+        "product",
+        "products",
+        "quote",
+        "really",
+        "regards",
+        "should",
+        "sorry",
+        "thank",
+        "thanks",
+        "that",
+        "the",
+        "their",
+        "them",
+        "these",
+        "they",
+        "this",
+        "those",
+        "to",
+        "us",
+        "very",
+        "was",
+        "we",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+        "without",
+        "would",
+        "yes",
+        "you",
+        "your",
+        "yours",
+        # portugués
+        "contato",
+        "desconto",
+        "encomenda",
+        "frete",
+        "gostaria",
+        "isso",
+        "isto",
+        "muito",
+        "muita",
+        "nao",
+        "obrigada",
+        "obrigado",
+        "pagamento",
+        "poderia",
+        "senhor",
+        "senhora",
+        "tambem",
+        "tudo",
+        "voce",
+        "voces",
+        # otros idiomas frecuentes
+        "anche",
+        "avec",
+        "bitte",
+        "bonjour",
+        "buongiorno",
+        "ciao",
+        "danke",
+        "grazie",
+        "ich",
+        "merci",
+        "molto",
+        "nicht",
+        "nous",
+        "pour",
+        "und",
+        "vous",
+    }
+)
+_ALLOWED_CAMEL_WORDS = frozenset(
+    {
+        "whatsapp",
+        "iphone",
+        "ipad",
+        "ios",
+        "youtube",
+        "tiktok",
+        "linkedin",
+        "mcdonald",
+        "powerpoint",
+        "wordpress",
+    }
+)
+_WORD_TOKEN = re.compile(r"[^\W\d_]+", re.UNICODE)
+_LOWER_UPPER = re.compile(r"[a-záéíóúüñ][A-ZÁÉÍÓÚÜÑ]")
+_INLINE_PAREN_ARTIFACT = re.compile(
+    r"(?<=[a-záéíóúüñ])\([a-záéíóúüñ]{2,4}\)"
+    r"|\([a-záéíóúüñ]{2,4}\)(?=[a-záéíóúüñ])"
+)
+
+
+def _text_quality_issues(text: str) -> list[str]:
+    """Detecta texto corrupto o en otro idioma producido por la IA.
+
+    La IA puede devolver glitches (caracteres CJK, palabras en inglés o
+    artefactos como ``cliente(dp)pinta``). El contrato no depende sólo del
+    prompt: si el texto tiene caracteres fuera del español, palabras de otro
+    idioma o restos de corrupción, la respuesta se invalida y se escala.
+    """
+
+    if not text:
+        return []
+    normalized = unicodedata.normalize("NFC", text)
+    corrupt = False
+    foreign = False
+    for char in normalized:
+        if char in "\n\r\t":
+            continue
+        if char == "\ufffd":
+            corrupt = True
+            continue
+        category = unicodedata.category(char)
+        if category in ("Cc", "Cf", "Cs", "Co", "Cn"):
+            corrupt = True
+            continue
+        if char in _SPANISH_LETTERS or char in _ASCII_DIGITS or char.isspace():
+            continue
+        if category.startswith(("L", "M", "N")):
+            foreign = True
+            continue
+        if char in _ALLOWED_PUNCTUATION or category.startswith("S"):
+            continue
+        foreign = True
+    folded = _normalize(normalized)
+    if any(token in _FOREIGN_WORDS for token in re.findall(r"[a-z]+", folded)):
+        foreign = True
+    for token in _WORD_TOKEN.findall(normalized):
+        if (
+            _LOWER_UPPER.search(token)
+            and token.casefold() not in _ALLOWED_CAMEL_WORDS
+        ):
+            corrupt = True
+            break
+    if _INLINE_PAREN_ARTIFACT.search(normalized):
+        corrupt = True
+    issues: list[str] = []
+    if corrupt:
+        issues.append("texto_corrupto")
+    if foreign:
+        issues.append("idioma_no_espanol")
+    return issues
+
+
 def _reject_constant(value: str):
     raise ValueError(f"Constante JSON no permitida: {value}")
 
@@ -273,6 +482,7 @@ def _validate_signal(
     detail = detail.strip()
     if len(detail) > MAX_SIGNAL_DETAIL_CHARS:
         detail = detail[:MAX_SIGNAL_DETAIL_CHARS]
+    issues.extend(_text_quality_issues(detail))
     followup_date = None
     raw_date = raw.get("fecha")
     if raw_date is not None:
@@ -385,6 +595,8 @@ def parse_agent_reply(
         return _invalid(["detalle_invalido"], action=action)
     if isinstance(detail, str):
         detail = detail.strip()[:MAX_ESCALATION_DETAIL_CHARS] or None
+    if detail:
+        issues.extend(_text_quality_issues(detail))
 
     if action == "escalar":
         if reason is None:
@@ -403,6 +615,7 @@ def parse_agent_reply(
             return _invalid(["mensaje_largo"], action=action)
 
     if message:
+        issues.extend(_text_quality_issues(message))
         if _has_forbidden_commitment(message):
             issues.append("compromiso_no_permitido")
         backed = _numbers_in(json.dumps(facts, ensure_ascii=False, default=str))
