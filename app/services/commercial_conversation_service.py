@@ -450,6 +450,11 @@ class CommercialConversationService:
                         existing, draft, "guardado", modo="guardado"
                     )
             # Una conversación ya abierta no recibe otro primer contacto.
+            return {
+                "estado": "omitida",
+                "motivo": f"conversacion_{existing.status}",
+                "conversacion_id": existing.id,
+            }
 
 
         as_of = as_of or argentina_today()

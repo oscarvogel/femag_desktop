@@ -108,9 +108,11 @@ Las crea `ensure_agent_schema`; no se exigen en el arranque de puestos viejos.
 `CommercialConversationService.draft_first_contact(opportunity_id, save=False)`
 
 1. Verifica oportunidad, cliente activo y que no exista una conversación
-   bloqueada (`pausada_humano`, `escalada`, `opt_out`, `cerrada`). Si ya hay
-   un borrador para ese cliente, lo devuelve sin llamar a la IA
-   (idempotente; no duplica conversaciones ni mensajes).
+   bloqueada (`pausada_humano`, `escalada`, `opt_out`, `cerrada`). Si la
+   conversación ya está `abierta` (o en cualquier estado distinto de
+   `borrador`), devuelve `omitida` con motivo `conversacion_<estado>` sin
+   llamar a la IA. Si ya hay un borrador para ese cliente, lo devuelve sin
+   llamar a la IA (idempotente; no duplica conversaciones ni mensajes).
 2. Arma los hechos: cliente y vendedor asignado, evidencia de la oportunidad,
    producto de la oportunidad y hasta `max_context_products` productos
    recientes del cliente (últimos `history_days`), con precio, IVA y unidad

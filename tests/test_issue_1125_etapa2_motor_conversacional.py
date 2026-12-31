@@ -760,6 +760,39 @@ def test_primer_contacto_respeta_conversacion_bloqueada(db):
     assert result["motivo"] == "conversacion_opt_out"
 
 
+@pytest.mark.parametrize("save", [False, True])
+def test_primer_contacto_respeta_conversacion_abierta(db, save):
+    from app.models.commercial_agent import (
+        CommercialConversation,
+        CommercialMessage,
+        CommercialSignal,
+    )
+
+    client = _mkclient()
+    product = _mkproduct()
+    opp = _mkop(client, product)
+    conversation = CommercialConversation.create(
+        conversation_key=f"femag:test:{client.id}",
+        instance_id="test",
+        client_id=client.id,
+        client_name=client.name,
+        status=CommercialConversation.STATUS_OPEN,
+    )
+    provider = _provider()
+
+    result = _service().draft_first_contact(
+        opportunity_id=opp.id, save=save, provider=provider
+    )
+
+    assert result["estado"] == "omitida"
+    assert result["motivo"] == "conversacion_abierta"
+    assert result["conversacion_id"] == conversation.id
+    assert provider.calls == 0
+    assert CommercialConversation.select().count() == 1
+    assert CommercialMessage.select().count() == 0
+    assert CommercialSignal.select().count() == 0
+
+
 # ---------------------------------------------------------------------------
 # Respuesta a un entrante
 # ---------------------------------------------------------------------------
