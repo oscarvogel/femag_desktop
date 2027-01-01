@@ -1,15 +1,4 @@
-"""Etapa C del agente comercial (#1125): EXE de consola, instalador y tarea.
-
-El agente comercial corre en la fabrica como tarea programada de Windows, sin
-Python ni ventanas. Estas pruebas cubren:
-
-- la carga del env de produccion (``commercial_agent.env``) y el log a archivo;
-- el comando ``init-schema`` que usa el instalador para crear las tablas
-  propias del agente;
-- el contrato del instalador Inno Setup y del script que registra la tarea;
-- que la configuracion que escribe el script es exactamente la que lee el
-  agente (``_load_config`` + ``CommercialAgentSettings.from_env``).
-"""
+"""Instalador del agente. Sólo la conexión compartida precede a la BD."""
 
 from __future__ import annotations
 
@@ -24,7 +13,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "installer" / "FEMAG_Commercial_Agent.spec"
 INSTALLER = ROOT / "installer" / "FEMAG_Commercial_Agent.iss"
-ENV_EXAMPLE = ROOT / "installer" / "commercial_agent.env.example"
 INSTALL_SCRIPT = ROOT / "scripts" / "instalar_commercial_agent.ps1"
 BUILD_SCRIPT = ROOT / "scripts" / "build_commercial_agent_installer.ps1"
 
@@ -63,23 +51,6 @@ def _powershell_parse_errors(script: Path) -> str:
     return completed.returncode, completed.stdout + completed.stderr
 
 
-def _write_agent_env(path: Path, **overrides: str) -> Path:
-    values = {
-        "FEMAG_COMMERCIAL_AGENT_COMPANY_KEY": "femag",
-        "FEMAG_COMMERCIAL_AGENT_INSTANCE_ID": "femag-dante-pilot",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL": "https://gateway.example",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY": "clave-gateway",
-        "FEMAG_COMMERCIAL_AGENT_AI_PROVIDER": "minimax",
-        "FEMAG_COMMERCIAL_AGENT_AI_API_KEY": "clave-ia",
-        "FEMAG_COMMERCIAL_AGENT_SEND_MODE": "off",
-        "FEMAG_COMMERCIAL_AGENT_ALLOWLIST": "5493743667526",
-    }
-    values.update(overrides)
-    lines = [f"{key}={value}" for key, value in values.items()]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return path
-
-
 def _write_webapp_env(path: Path) -> Path:
     path.write_text(
         "DB_HOST=10.0.0.5\n"
@@ -95,7 +66,6 @@ def _write_webapp_env(path: Path) -> Path:
 def _run_installer(
     tmp_path: Path,
     *extra: str,
-    agent_env: dict | None = None,
     webapp: bool = True,
     stub_exe: bool = False,
     skip_schema: bool = True,
@@ -111,7 +81,7 @@ def _run_installer(
             "public class Stub {\n"
             "    public static int Main(string[] args) {\n"
             "        var dir = AppDomain.CurrentDomain.BaseDirectory;\n"
-            "        var envFile = Environment.GetEnvironmentVariable(\"FEMAG_COMMERCIAL_AGENT_ENV_FILE\") ?? \"\";\n"
+            "        var envFile = Environment.GetEnvironmentVariable(\"FEMAG_ENV_FILE\") ?? \"\";\n"
             "        var user = \"\";\n"
             "        var pass = \"\";\n"
             "        if (envFile != \"\" && File.Exists(envFile)) {\n"
@@ -124,7 +94,7 @@ def _run_installer(
             "            \"args=\" + string.Join(\" \", args),\n"
             "            \"DB_USER=\" + user,\n"
             "            \"DB_PASSWORD=\" + pass,\n"
-            "            \"FEMAG_COMMERCIAL_AGENT_ENV_FILE=\" + envFile,\n"
+            "            \"FEMAG_ENV_FILE=\" + envFile,\n"
             "            \"FEMAG_ENV_FILE=\" + (Environment.GetEnvironmentVariable(\"FEMAG_ENV_FILE\") ?? \"\"),\n"
             "        };\n"
             "        File.WriteAllLines(Path.Combine(dir, \"stub-out.txt\"), lines);\n"
@@ -151,16 +121,9 @@ def _run_installer(
     else:
         exe.write_bytes(b"stub")
 
-    config_path = tmp_path / "commercial_agent.env"
     webapp_path = tmp_path / "webapp.env"
     if webapp:
         _write_webapp_env(webapp_path)
-
-    agent_source = None
-    if agent_env is not None:
-        agent_source = _write_agent_env(tmp_path / "agent-source.env", **agent_env)
-    elif not config_path.exists():
-        agent_source = _write_agent_env(tmp_path / "agent-source.env")
 
     command = [
         "powershell",
@@ -171,16 +134,12 @@ def _run_installer(
         str(INSTALL_SCRIPT),
         "-InstallRoot",
         str(install_root),
-        "-ConfigPath",
-        str(config_path),
         "-WebappEnvPath",
         str(webapp_path),
         "-SkipTask",
     ]
     if skip_schema:
         command.append("-SkipSchemaInit")
-    if agent_source is not None:
-        command += ["-AgentEnvSource", str(agent_source)]
     command += list(extra)
 
     return subprocess.run(
@@ -195,29 +154,20 @@ def _run_installer(
 # --- Carga de configuracion, log y comando init-schema -----------------------
 
 
-def test_agent_loads_configured_env_file(monkeypatch, tmp_path):
+def test_agent_uses_shared_connection(monkeypatch, tmp_path):
     from app.jobs.commercial_agent import _load_config
 
-    config = _write_agent_env(tmp_path / "commercial_agent.env")
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(config))
-    monkeypatch.delenv("FEMAG_ENV_FILE", raising=False)
-    monkeypatch.delenv("FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL", raising=False)
-    monkeypatch.delenv("FEMAG_COMMERCIAL_AGENT_SEND_MODE", raising=False)
-
-    assert _load_config() == config
-    assert (
-        os.environ["FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL"]
-        == "https://gateway.example"
-    )
-    assert os.environ["FEMAG_ENV_FILE"] == str(config)
-    assert os.environ["FEMAG_COMMERCIAL_AGENT_ENV_FILE"] == str(config)
+    path = tmp_path / "webapp.env"
+    _write_webapp_env(path)
+    monkeypatch.setenv("FEMAG_ENV_FILE", str(path))
+    assert _load_config() == path
 
 
 def test_agent_fails_if_configured_env_file_is_missing(monkeypatch, tmp_path):
     from app.jobs.commercial_agent import _load_config
 
     missing = tmp_path / "no-existe.env"
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(missing))
+    monkeypatch.setenv("FEMAG_ENV_FILE", str(missing))
 
     with pytest.raises(SystemExit):
         _load_config()
@@ -229,9 +179,8 @@ def test_agent_logging_writes_to_configured_file(monkeypatch, tmp_path):
     from app.jobs import commercial_agent
 
     log_file = tmp_path / "logs" / "commercial_agent.log"
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_LOG_FILE", str(log_file))
 
-    commercial_agent._configure_logging()
+    commercial_agent._configure_logging(log_file)
     log = logging.getLogger("femag.commercial_agent")
     log.info("prueba de log del agente")
     for handler in logging.getLogger().handlers:
@@ -395,26 +344,9 @@ def test_build_script_compiles_the_agent_spec_and_installer():
     assert "FEMAG_Commercial_Agent_Setup" in content
 
 
-def test_env_example_is_safe_by_default():
-    content = ENV_EXAMPLE.read_text(encoding="utf-8")
-
-    for key in (
-        "FEMAG_COMMERCIAL_AGENT_COMPANY_KEY",
-        "FEMAG_COMMERCIAL_AGENT_INSTANCE_ID",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY",
-        "FEMAG_COMMERCIAL_AGENT_AI_PROVIDER",
-        "FEMAG_COMMERCIAL_AGENT_AI_API_KEY",
-        "FEMAG_COMMERCIAL_AGENT_SEND_MODE",
-        "FEMAG_COMMERCIAL_AGENT_ALLOWLIST",
-        "FEMAG_COMMERCIAL_AGENT_LOG_FILE",
-    ):
-        assert key in content, key
-    assert "FEMAG_COMMERCIAL_AGENT_SEND_MODE=off" in content
-    # Sin secretos cargados en el ejemplo.
-    assert "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY=\n" in content
-    assert "FEMAG_COMMERCIAL_AGENT_AI_API_KEY=\n" in content
-    assert "FEMAG_COMMERCIAL_AGENT_ALLOWLIST=\n" in content
+def test_installer_uses_no_agent_file():
+    assert "AGENTENV" not in INSTALLER.read_text(encoding="utf-8")
+    assert "FEMAG_COMMERCIAL_AGENT_" not in INSTALL_SCRIPT.read_text(encoding="utf-8")
 
 
 def test_the_ci_builds_smokes_and_packages_the_agent():
@@ -432,157 +364,9 @@ def test_the_ci_builds_smokes_and_packages_the_agent():
 
 
 @WINDOWS_ONLY
-def test_install_script_writes_the_configuration_the_agent_reads(
-    tmp_path, monkeypatch
-):
+def test_install_script_without_agent_env(tmp_path):
     completed = _run_installer(tmp_path)
-
     assert completed.returncode == 0, completed.stdout + completed.stderr
-
-    config_path = tmp_path / "commercial_agent.env"
-    raw = config_path.read_bytes()
-    assert not raw.startswith(b"\xef\xbb\xbf"), "El env se escribe UTF-8 sin BOM."
-    config = raw.decode("utf-8")
-    assert "DB_HOST=10.0.0.5" in config
-    assert "DB_NAME=femag_fabrica" in config
-    assert "DB_USER=femag_webapp" in config
-    assert "DB_PASSWORD=clave-webapp" in config
-    assert "FEMAG_DB_ENGINE=mysql" in config
-    assert "FEMAG_SECURE_CONFIG=0" in config
-    assert "FEMAG_DEMO=0" in config
-    assert "APP_ENV=production" in config
-    assert f"FEMAG_ENV_FILE={config_path}" in config
-    assert f"FEMAG_COMMERCIAL_AGENT_ENV_FILE={config_path}" in config
-    assert "FEMAG_COMMERCIAL_AGENT_SEND_MODE=off" in config
-    assert "FEMAG_COMMERCIAL_AGENT_LOG_FILE=" in config
-
-    # El archivo que escribe el instalador es el que lee el agente.
-    from app.jobs.commercial_agent import _load_config
-    from app.services.commercial_agent_context import CommercialAgentSettings
-
-    for key in (
-        "FEMAG_ENV_FILE",
-        "FEMAG_COMMERCIAL_AGENT_ENV_FILE",
-        "FEMAG_COMMERCIAL_AGENT_INSTANCE_ID",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY",
-        "FEMAG_COMMERCIAL_AGENT_AI_API_KEY",
-        "FEMAG_COMMERCIAL_AGENT_SEND_MODE",
-        "FEMAG_COMMERCIAL_AGENT_ALLOWLIST",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(config_path))
-
-    assert _load_config() == config_path
-    settings = CommercialAgentSettings.from_env()
-    assert settings.instance_id == "femag-dante-pilot"
-    assert settings.gateway_base_url == "https://gateway.example"
-    assert settings.gateway_api_key == "clave-gateway"
-    assert settings.send_mode == "off"
-    assert settings.allowlist == ("5493743667526",)
-    assert settings.gateway_enabled is True
-
-
-@WINDOWS_ONLY
-def test_install_script_rejects_missing_agent_keys(tmp_path):
-    completed = _run_installer(
-        tmp_path,
-        agent_env={
-            "FEMAG_COMMERCIAL_AGENT_AI_API_KEY": "",
-        },
-    )
-
-    assert completed.returncode != 0
-    output = completed.stdout + completed.stderr
-    assert "FEMAG_COMMERCIAL_AGENT_AI_API_KEY" in output
-    assert not (tmp_path / "commercial_agent.env").exists()
-
-
-@WINDOWS_ONLY
-def test_install_script_rejects_unknown_send_mode(tmp_path):
-    completed = _run_installer(
-        tmp_path,
-        agent_env={"FEMAG_COMMERCIAL_AGENT_SEND_MODE": "live"},
-    )
-
-    assert completed.returncode != 0
-    output = completed.stdout + completed.stderr
-    assert "SEND_MODE" in output
-    assert not (tmp_path / "commercial_agent.env").exists()
-
-
-@WINDOWS_ONLY
-def test_install_script_requires_https_gateway(tmp_path):
-    completed = _run_installer(
-        tmp_path,
-        agent_env={
-            "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL": "http://gateway.example",
-        },
-    )
-
-    assert completed.returncode != 0
-    assert "HTTPS" in completed.stdout + completed.stderr
-    assert not (tmp_path / "commercial_agent.env").exists()
-
-
-@WINDOWS_ONLY
-def test_install_script_allows_empty_allowlist_with_pilot_source_db(tmp_path):
-    completed = _run_installer(
-        tmp_path,
-        agent_env={
-            "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "db",
-            "FEMAG_COMMERCIAL_AGENT_ALLOWLIST": "",
-        },
-    )
-
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    config = (tmp_path / "commercial_agent.env").read_text(encoding="utf-8")
-    assert "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE=db" in config
-    assert "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED=true" in config
-
-
-@WINDOWS_ONLY
-@pytest.mark.parametrize(
-    "agent_env",
-    (
-        {
-            "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "env",
-            "FEMAG_COMMERCIAL_AGENT_ALLOWLIST": "",
-        },
-        {"FEMAG_COMMERCIAL_AGENT_ALLOWLIST": ""},
-    ),
-)
-def test_install_script_requires_allowlist_when_pilot_source_is_env(
-    tmp_path, agent_env
-):
-    completed = _run_installer(tmp_path, agent_env=agent_env)
-
-    assert completed.returncode != 0
-    assert "FEMAG_COMMERCIAL_AGENT_ALLOWLIST" in completed.stdout + completed.stderr
-    assert not (tmp_path / "commercial_agent.env").exists()
-
-
-@WINDOWS_ONLY
-def test_install_script_rejects_invalid_pilot_source(tmp_path):
-    completed = _run_installer(
-        tmp_path,
-        agent_env={"FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "otro"},
-    )
-
-    assert completed.returncode != 0
-    assert "PILOT_SOURCE" in completed.stdout + completed.stderr
-    assert not (tmp_path / "commercial_agent.env").exists()
-
-
-@WINDOWS_ONLY
-def test_install_script_rejects_invalid_approval_required(tmp_path):
-    completed = _run_installer(
-        tmp_path,
-        agent_env={"FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED": "quizas"},
-    )
-
-    assert completed.returncode != 0
-    assert "APPROVAL_REQUIRED" in completed.stdout + completed.stderr
     assert not (tmp_path / "commercial_agent.env").exists()
 
 
@@ -621,14 +405,14 @@ def test_schema_init_uses_the_admin_credentials_only_for_that_step(tmp_path):
     init_env = [
         line
         for line in stub.splitlines()
-        if line.startswith("FEMAG_COMMERCIAL_AGENT_ENV_FILE=")
+        if line.startswith("FEMAG_ENV_FILE=")
     ]
     assert init_env, stub
     assert "femag-commercial-init-" in init_env[0]
     assert not Path(init_env[0].split("=", 1)[1]).exists()
 
     # La configuracion definitiva conserva el usuario de la webapp.
-    config = (tmp_path / "commercial_agent.env").read_text(encoding="utf-8")
+    config = (tmp_path / "webapp.env").read_text(encoding="utf-8")
     assert "DB_USER=femag_webapp" in config
     assert "DB_PASSWORD=clave-webapp" in config
     assert "clave-admin" not in config

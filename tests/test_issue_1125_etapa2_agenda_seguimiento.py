@@ -101,6 +101,7 @@ def _settings(**overrides):
         max_retry_backoff_seconds=3600,
     )
     base.update(overrides)
+    base.setdefault("pilot_source", "memory")
     return CommercialAgentSettings(**base)
 
 

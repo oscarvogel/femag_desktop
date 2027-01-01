@@ -1,5 +1,7 @@
 # #1125 — Etapa 2: agente comercial conversacional y WhatsApp controlado
 
+> Desde #1151, las instrucciones de entorno de esta etapa quedan reemplazadas por la [configuración en base de datos](issue-1125-etapa3-agente-windows.md).
+
 Segunda etapa del agente comercial proactivo (issue #1125, tramo **B**). Se
 construye en dos tramos con PRs separados:
 

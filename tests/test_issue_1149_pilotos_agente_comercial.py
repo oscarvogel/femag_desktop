@@ -91,7 +91,7 @@ def _settings(**overrides):
         instance_id="test",
         send_mode="pilot",
         allowlist=("5493764000001",),
-        pilot_source="env",
+        pilot_source="memory",
         approval_required=True,
         gateway_base_url="https://gateway.test",
         gateway_api_key="secret-test",
@@ -148,23 +148,23 @@ def _select(client, actor="tester"):
 def test_settings_defaults_y_parseo_de_piloto_y_aprobacion():
     from app.services.commercial_agent_context import CommercialAgentSettings
 
-    default = CommercialAgentSettings.from_env({})
-    assert default.pilot_source == "env"
+    default = CommercialAgentSettings.from_mapping({})
+    assert default.pilot_source == "db"
     assert default.approval_required is True
 
-    configured = CommercialAgentSettings.from_env(
+    configured = CommercialAgentSettings.from_mapping(
         {
-            "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "DB",
-            "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED": "false",
+            "pilot_source": "DB",
+            "approval_required": "false",
         }
     )
     assert configured.pilot_source == "db"
     assert configured.approval_required is False
 
-    invalid = CommercialAgentSettings.from_env(
-        {"FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "otro"}
+    invalid = CommercialAgentSettings.from_mapping(
+        {"pilot_source": "otro"}
     )
-    assert invalid.pilot_source == "env"
+    assert invalid.pilot_source == "db"
 
 
 # ---------------------------------------------------------------------------
@@ -375,10 +375,10 @@ def test_allowlist_db_envia_solo_al_piloto_seleccionado(db):
     assert CommercialPilotClient.select().count() == 1
 
 
-def test_allowlist_env_sigue_igual(db):
+def test_allowlist_en_memoria_para_simulaciones(db):
     messaging = _messaging(
         _settings(
-            pilot_source="env",
+            pilot_source="memory",
             allowlist=("+5493764000099", "5493764000099"),
         )
     )
@@ -656,7 +656,7 @@ def test_status_summary_lee_settings_y_cuenta_pilotos_salientes(
     monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY", "k")
 
     cliente = _mkclient("Piloto", "30700005050")
-    service = CommercialPilotService(settings=_settings())
+    service = CommercialPilotService(settings=_settings(pilot_source="db"))
     service.add_client(cliente.id)
     conv = _mkconversation(cliente, status="abierta")
     _mkdraft(conv, body="Borrador", seq=1)
@@ -673,7 +673,10 @@ def test_status_summary_lee_settings_y_cuenta_pilotos_salientes(
         "pilot_count": 1,
         "draft_count": 1,
         "pending_count": 1,
-        "config_source": "proceso",
+        "config_source": "db",
+        "monthly_enabled": False,
+        "ai_provider": "minimax",
+        "ai_model": "MiniMax-M3.1-Flash",
         "config_path": None,
     }
 

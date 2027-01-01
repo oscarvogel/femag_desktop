@@ -1,8 +1,6 @@
 ﻿# Instala el agente comercial de FEMAG (#1125) como tarea programada.
 #
-# Toma los datos de MySQL del webapp.env que ya usa el servidor de la webapp y
-# los combina con la configuracion del agente (commercial_agent.env), que el
-# responsable prepara con las claves del gateway, la IA y la allowlist.
+# Usa la conexion existente de la webapp. El agente se configura desde FEMAG.
 # No necesita Python en la maquina: el agente es un EXE congelado.
 #
 # El instalador no ejecuta ningun ciclo ni envio: registra la tarea programada
@@ -11,9 +9,7 @@
 [CmdletBinding()]
 param(
     [string]$InstallRoot = "C:\FEMAG\commercial",
-    [string]$ConfigPath = "C:\ProgramData\FEMAG\commercial_agent.env",
     [string]$WebappEnvPath = "C:\ProgramData\FEMAG\webapp.env",
-    [string]$AgentEnvSource = "",
     [string]$ParamsFile = "",
     [string]$TaskName = "FEMAG Commercial Agent",
     [int]$IntervalMinutes = 5,
@@ -102,107 +98,23 @@ if (-not [string]::IsNullOrWhiteSpace($ParamsFile)) {
 $initDbUser = $installParams["InitDbUser"]
 $initDbPassword = $installParams["InitDbPassword"]
 
-$sourcePath = $AgentEnvSource
-if ([string]::IsNullOrWhiteSpace($sourcePath) -and (Test-Path -LiteralPath $ConfigPath)) {
-    $sourcePath = $ConfigPath
-}
-$agentValues = [ordered]@{}
-if (-not [string]::IsNullOrWhiteSpace($sourcePath)) {
-    if (-not (Test-Path -LiteralPath $sourcePath)) {
-        throw "No existe el archivo de configuracion del agente: $sourcePath."
-    }
-    $agentValues = Read-EnvFile -Path $sourcePath
-}
-
-$pilotSource = "env"
-if ($agentValues.Contains("FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE") -and -not [string]::IsNullOrWhiteSpace($agentValues["FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE"])) {
-    $pilotSource = $agentValues["FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE"].Trim().ToLowerInvariant()
-}
-if (@("env", "db") -notcontains $pilotSource) {
-    throw "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE invalido: '$pilotSource'. Use env o db."
-}
-
-$approvalRequired = "true"
-if ($agentValues.Contains("FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED") -and -not [string]::IsNullOrWhiteSpace($agentValues["FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED"])) {
-    $approvalRequired = $agentValues["FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED"].Trim().ToLowerInvariant()
-}
-if (@("true", "false") -notcontains $approvalRequired) {
-    throw "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED invalido: '$approvalRequired'. Use true o false."
-}
-
-$requiredKeys = @(
-    "FEMAG_COMMERCIAL_AGENT_INSTANCE_ID",
-    "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL",
-    "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY",
-    "FEMAG_COMMERCIAL_AGENT_AI_API_KEY"
-)
-if ($pilotSource -eq "env") {
-    $requiredKeys += "FEMAG_COMMERCIAL_AGENT_ALLOWLIST"
-}
-foreach ($required in $requiredKeys) {
-    if (-not $agentValues.Contains($required) -or [string]::IsNullOrWhiteSpace($agentValues[$required])) {
-        throw "Falta $required en la configuracion del agente ($sourcePath)."
-    }
-}
-
-$gatewayUrl = $agentValues["FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL"]
-if ($gatewayUrl -notmatch "^https://") {
-    throw "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL debe usar HTTPS."
-}
-
-$sendMode = "off"
-if ($agentValues.Contains("FEMAG_COMMERCIAL_AGENT_SEND_MODE") -and -not [string]::IsNullOrWhiteSpace($agentValues["FEMAG_COMMERCIAL_AGENT_SEND_MODE"])) {
-    $sendMode = $agentValues["FEMAG_COMMERCIAL_AGENT_SEND_MODE"].Trim().ToLowerInvariant()
-}
-if (@("off", "dry_run", "pilot") -notcontains $sendMode) {
-    throw "FEMAG_COMMERCIAL_AGENT_SEND_MODE invalido: '$sendMode'. Use off, dry_run o pilot."
-}
-
 $values = [ordered]@{}
-foreach ($key in $agentValues.Keys) {
-    $values[$key] = $agentValues[$key]
-}
-$values["FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL"] = $gatewayUrl.TrimEnd("/")
-$values["FEMAG_COMMERCIAL_AGENT_SEND_MODE"] = $sendMode
-$values["FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE"] = $pilotSource
-$values["FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED"] = $approvalRequired
-if (-not $values.Contains("FEMAG_COMMERCIAL_AGENT_LOG_FILE") -or [string]::IsNullOrWhiteSpace($values["FEMAG_COMMERCIAL_AGENT_LOG_FILE"])) {
-    $values["FEMAG_COMMERCIAL_AGENT_LOG_FILE"] = "C:\ProgramData\FEMAG\logs\commercial_agent.log"
-}
 $values["FEMAG_DB_ENGINE"] = "mysql"
 $values["FEMAG_SECURE_CONFIG"] = "0"
 $values["FEMAG_DEMO"] = "0"
 $values["APP_ENV"] = "production"
-$values["FEMAG_ENV_FILE"] = $ConfigPath
-$values["FEMAG_COMMERCIAL_AGENT_ENV_FILE"] = $ConfigPath
 $values["DB_HOST"] = $webapp["DB_HOST"]
 $values["DB_PORT"] = $webapp["DB_PORT"]
 $values["DB_NAME"] = $webapp["DB_NAME"]
 $values["DB_USER"] = $webapp["DB_USER"]
 $values["DB_PASSWORD"] = $webapp["DB_PASSWORD"]
 
-Write-EnvFile -Path $ConfigPath -Values $values
-if ($SkipTask) {
-    # Sin la tarea no hay una cuenta de servicio que lea el archivo: queda
-    # legible para quien lo escribe (mismo criterio que el instalador webapp).
-    Write-Host "Modo sin tarea: configuracion escrita sin proteger: $ConfigPath" -ForegroundColor Yellow
-} else {
-    Protect-ConfigFile -Path $ConfigPath
-}
-
-$logDir = Split-Path -Parent $values["FEMAG_COMMERCIAL_AGENT_LOG_FILE"]
-if (-not (Test-Path -LiteralPath $logDir)) {
-    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-}
-
 if (-not $SkipSchemaInit) {
     Write-Host "Preparando esquema del agente comercial..." -ForegroundColor Cyan
     $initEnvPath = ""
-    $previousAgentEnvFile = $env:FEMAG_COMMERCIAL_AGENT_ENV_FILE
     $previousEnvFile = $env:FEMAG_ENV_FILE
     try {
-        $env:FEMAG_COMMERCIAL_AGENT_ENV_FILE = $ConfigPath
-        $env:FEMAG_ENV_FILE = $ConfigPath
+        $env:FEMAG_ENV_FILE = $WebappEnvPath
         if (-not [string]::IsNullOrWhiteSpace($initDbUser)) {
             $initValues = [ordered]@{}
             foreach ($key in $values.Keys) {
@@ -212,12 +124,10 @@ if (-not $SkipSchemaInit) {
             $initValues["DB_PASSWORD"] = $initDbPassword
             $initEnvPath = Join-Path $env:TEMP ("femag-commercial-init-" + [guid]::NewGuid().ToString("N") + ".env")
             $initValues["FEMAG_ENV_FILE"] = $initEnvPath
-            $initValues["FEMAG_COMMERCIAL_AGENT_ENV_FILE"] = $initEnvPath
             Write-EnvFile -Path $initEnvPath -Values $initValues
             if (-not $SkipTask) {
                 Protect-ConfigFile -Path $initEnvPath
             }
-            $env:FEMAG_COMMERCIAL_AGENT_ENV_FILE = $initEnvPath
             $env:FEMAG_ENV_FILE = $initEnvPath
         }
         $initOutput = & $exe init-schema 2>&1
@@ -225,7 +135,6 @@ if (-not $SkipSchemaInit) {
             throw "No se pudo preparar el esquema del agente comercial. Detalle: $initOutput"
         }
     } finally {
-        $env:FEMAG_COMMERCIAL_AGENT_ENV_FILE = $previousAgentEnvFile
         $env:FEMAG_ENV_FILE = $previousEnvFile
         if ($initEnvPath -and (Test-Path -LiteralPath $initEnvPath)) {
             Remove-Item -LiteralPath $initEnvPath -Force
@@ -234,6 +143,9 @@ if (-not $SkipSchemaInit) {
 }
 
 if (-not $SkipTask) {
+    if ($WebappEnvPath -ne "C:\ProgramData\FEMAG\webapp.env") {
+        throw "La tarea requiere la conexion estandar de la webapp."
+    }
     $action = New-ScheduledTaskAction `
         -Execute $exe `
         -Argument "run" `
@@ -263,7 +175,7 @@ if (-not $SkipTask) {
 
 if ($RunNow) {
     Start-ScheduledTask -TaskName $TaskName
-    Write-Host "Tarea iniciada. Revise $($values['FEMAG_COMMERCIAL_AGENT_LOG_FILE'])." -ForegroundColor Yellow
+    Write-Host "Tarea iniciada. Revise C:\ProgramData\FEMAG\logs\commercial_agent.log." -ForegroundColor Yellow
 }
 
-Write-Host "Agente comercial instalado. Configuracion: $ConfigPath" -ForegroundColor Green
+Write-Host "Agente comercial instalado. Configure el agente en FEMAG." -ForegroundColor Green

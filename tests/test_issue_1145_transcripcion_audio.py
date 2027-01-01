@@ -431,7 +431,7 @@ def test_settings_transcripcion_apagada_por_defecto_y_parseo():
         build_transcription_provider,
     )
 
-    default = CommercialAgentSettings.from_env({})
+    default = CommercialAgentSettings.from_mapping({})
     assert default.transcribe_provider == "disabled"
     assert default.transcribe_model == "whisper-1"
     assert default.transcribe_base_url == "https://api.openai.com/v1"
@@ -442,15 +442,15 @@ def test_settings_transcripcion_apagada_por_defecto_y_parseo():
     assert default.transcribe_enabled is False
     assert isinstance(build_transcription_provider(default), DisabledTranscriptionProvider)
 
-    configured = CommercialAgentSettings.from_env(
+    configured = CommercialAgentSettings.from_mapping(
         {
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "OpenAI_Compatible",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL": "https://api.openai.test/v1/",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL": "whisper-1",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY": "clave-transcripcion",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_LANGUAGE": "es",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_TIMEOUT_SECONDS": "25",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MAX_MB": "8",
+            "transcribe_provider": "OpenAI_Compatible",
+            "transcribe_base_url": "https://api.openai.test/v1/",
+            "transcribe_model": "whisper-1",
+            "transcribe_api_key": "clave-transcripcion",
+            "transcribe_language": "es",
+            "transcribe_timeout_seconds": "25",
+            "transcribe_max_mb": "8",
         }
     )
     assert configured.transcribe_provider == "openai_compatible"
@@ -464,10 +464,10 @@ def test_settings_transcripcion_apagada_por_defecto_y_parseo():
     assert provider.model == "whisper-1"
 
     # Proveedor desconocido: aunque tenga clave, queda apagado.
-    unknown = CommercialAgentSettings.from_env(
+    unknown = CommercialAgentSettings.from_mapping(
         {
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "otro",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY": "clave",
+            "transcribe_provider": "otro",
+            "transcribe_api_key": "clave",
         }
     )
     assert isinstance(build_transcription_provider(unknown), DisabledTranscriptionProvider)
@@ -479,10 +479,10 @@ def test_settings_minimax_defaults_y_seleccion():
         build_transcription_provider,
     )
 
-    minimax = CommercialAgentSettings.from_env(
+    minimax = CommercialAgentSettings.from_mapping(
         {
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "MiniMax",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY": "clave-minimax",
+            "transcribe_provider": "MiniMax",
+            "transcribe_api_key": "clave-minimax",
         }
     )
     assert minimax.transcribe_provider == "minimax"
@@ -497,13 +497,13 @@ def test_settings_minimax_defaults_y_seleccion():
     assert provider.config.base_url == "https://api.minimax.io/v1"
     assert provider.config.language == "es"
 
-    custom = CommercialAgentSettings.from_env(
+    custom = CommercialAgentSettings.from_mapping(
         {
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "minimax",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL": "https://api.minimax.test/v1/",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL": "asr-2.0",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY": "clave-minimax",
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_LANGUAGE": "en",
+            "transcribe_provider": "minimax",
+            "transcribe_base_url": "https://api.minimax.test/v1/",
+            "transcribe_model": "asr-2.0",
+            "transcribe_api_key": "clave-minimax",
+            "transcribe_language": "en",
         }
     )
     custom_provider = build_transcription_provider(custom)
@@ -513,8 +513,8 @@ def test_settings_minimax_defaults_y_seleccion():
     assert custom_provider.config.language == "en"
 
     # Sin clave, aunque el proveedor sea minimax, queda apagado.
-    sin_clave = CommercialAgentSettings.from_env(
-        {"FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "minimax"}
+    sin_clave = CommercialAgentSettings.from_mapping(
+        {"transcribe_provider": "minimax"}
     )
     assert sin_clave.transcribe_enabled is False
     assert isinstance(

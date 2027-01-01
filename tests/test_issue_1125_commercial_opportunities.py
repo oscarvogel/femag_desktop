@@ -490,18 +490,17 @@ def test_cli_parser_settings_y_tabla_agentica(db, monkeypatch):
     assert args.client_id == 7
     assert args.as_of == date(2026, 10, 12)
     settings = _settings_from_args(args)
-    assert settings.frequency_min_orders == 4
-    assert settings.pending_order_min_age_days == 3
+    assert settings["frequency_min_orders"] == 4
+    assert settings["pending_order_min_age_days"] == 3
     with pytest.raises(SystemExit):
         parser.parse_args([])
 
     monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_FREQUENCY_MIN_ORDERS", "5")
     monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_FREQUENCY_OVERDUE_FACTOR", "2.5")
     monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_PENDING_MIN_AGE_DAYS", "9")
-    env_settings = CommercialOpportunitySettings.from_env()
-    assert env_settings.frequency_min_orders == 5
-    assert env_settings.frequency_overdue_factor == 2.5
-    assert env_settings.pending_order_min_age_days == 9
+    assert CommercialOpportunitySettings.from_db().frequency_min_orders == 3
+    from app.models.system import AppParameter
+    from app.services.commercial_configuration import KEY
 
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_FREQUENCY_MIN_ORDERS", "no-numero")
-    assert CommercialOpportunitySettings.from_env().frequency_min_orders == 3
+    AppParameter.create(key=KEY, value='{"thresholds":{"frequency_min_orders":6}}')
+    assert CommercialOpportunitySettings.from_db().frequency_min_orders == 6
