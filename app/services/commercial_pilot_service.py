@@ -12,9 +12,7 @@ agente comercial.
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timezone
-from pathlib import Path
 
 from app.config.database import database_proxy
 from app.models.base import utc_now
@@ -35,59 +33,6 @@ from app.services.commercial_agent_messaging import (
 from app.services.commercial_conversation_service import AUDIT_MODULE
 
 logger = logging.getLogger("femag.commercial_agent")
-
-DEFAULT_COMMERCIAL_AGENT_ENV_FILE = Path(
-    r"C:\ProgramData\FEMAG\commercial_agent.env"
-)
-
-
-def _configured_agent_env_path() -> Path:
-    configured = str(
-        os.environ.get("FEMAG_COMMERCIAL_AGENT_ENV_FILE") or ""
-    ).strip()
-    return Path(configured) if configured else DEFAULT_COMMERCIAL_AGENT_ENV_FILE
-
-
-def _load_agent_settings_for_status():
-    """Configuración real del agente: archivo del equipo o variables del proceso.
-
-    Si existe el env del agente se parsea sin mutar ``os.environ`` y con la
-    misma precedencia que ``load_dotenv(override=False)``: lo que ya está en
-    el proceso pisa al archivo.
-    """
-
-    path = _configured_agent_env_path()
-    file_values: dict | None = None
-    if path.is_file():
-        try:
-            from dotenv import dotenv_values
-
-            raw = dotenv_values(path)
-            if raw is not None:
-                file_values = {
-                    key: value for key, value in raw.items() if value is not None
-                }
-        except Exception:  # noqa: BLE001 - ilegible equivale a no leído
-            file_values = None
-    if file_values is not None:
-        merged = dict(file_values)
-        merged.update(os.environ)
-        return (
-            CommercialAgentSettings.from_env(merged),
-            "archivo",
-            str(path),
-        )
-    has_process_config = any(
-        name.startswith("FEMAG_COMMERCIAL_AGENT_")
-        and name != "FEMAG_COMMERCIAL_AGENT_ENV_FILE"
-        for name in os.environ
-    )
-    return (
-        CommercialAgentSettings.from_env(),
-        "proceso" if has_process_config else None,
-        None,
-    )
-
 
 def _iso(value) -> str | None:
     if value is None:
@@ -113,7 +58,7 @@ class CommercialPilotService:
     """Casos de uso de selección de pilotos y aprobación de salientes."""
 
     def __init__(self, settings: CommercialAgentSettings | None = None):
-        self.settings = settings or CommercialAgentSettings.from_env()
+        self.settings = settings
 
     # -- auditoría ------------------------------------------------------
 
@@ -526,7 +471,7 @@ class CommercialPilotService:
         note: str | None = None,
     ) -> dict:
         actor = actor or "humano"
-        messaging = CommercialMessagingService(CommercialAgentSettings.from_env())
+        messaging = CommercialMessagingService(CommercialAgentSettings.from_db())
         with database_proxy.atomic():
             return messaging.pause_conversation(
                 conversation_id=conversation_id, by=actor, note=note
@@ -536,7 +481,7 @@ class CommercialPilotService:
         self, conversation_id: int, actor: str = "humano"
     ) -> dict:
         actor = actor or "humano"
-        messaging = CommercialMessagingService(CommercialAgentSettings.from_env())
+        messaging = CommercialMessagingService(CommercialAgentSettings.from_db())
         with database_proxy.atomic():
             return messaging.resume_conversation(
                 conversation_id=conversation_id, by=actor
@@ -545,7 +490,12 @@ class CommercialPilotService:
     # -- estado ---------------------------------------------------------
 
     def status_summary(self) -> dict:
-        settings, config_source, config_path = _load_agent_settings_for_status()
+        if self.settings:
+            settings = self.settings
+        else:
+            from app.services.commercial_configuration import load_metadata
+
+            settings = load_metadata()
         active_ids = _active_pilot_ids()
         draft_count = 0
         pending_count = 0
@@ -586,6 +536,9 @@ class CommercialPilotService:
             "pilot_count": len(active_ids),
             "draft_count": draft_count,
             "pending_count": pending_count,
-            "config_source": config_source,
-            "config_path": config_path,
+            "config_source": "db",
+            "monthly_enabled": settings.monthly_enabled,
+            "ai_provider": settings.ai_provider,
+            "ai_model": settings.ai_model,
+            "config_path": None,
         }

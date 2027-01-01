@@ -1,5 +1,7 @@
 # #1125 — Etapa 1: detección de oportunidades comerciales (sin envío)
 
+> Desde #1151, las instrucciones de entorno de esta etapa quedan reemplazadas por la [configuración en base de datos](issue-1125-etapa3-agente-windows.md).
+
 Primer tramo del agente comercial proactivo (issue #1125). Es un proceso
 **headless** (sin PyQt) que detecta oportunidades con datos reales del ERP y
 las puede guardar en una bandeja propia del agente. **No envía mensajes, no

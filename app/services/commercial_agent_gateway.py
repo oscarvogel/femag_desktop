@@ -7,8 +7,7 @@ Adaptador mínimo sobre la API v1 del gateway (``oscarvogel/vogel_whatsapp_api``
 - lectura de entrantes por polling con ``GET /api/v1/admin/messages``
   (scope ``logs:read``), filtrando ``direction=inbound`` e ``isGroup=false``.
 
-El gateway se configura por entorno (``FEMAG_COMMERCIAL_AGENT_GATEWAY_*`` más
-``FEMAG_COMMERCIAL_AGENT_INSTANCE_ID``) y no depende de la configuración
+El gateway se configura en la base y es independiente de la configuración
 central de WhatsApp del puesto. Nunca se deriva un teléfono desde
 ``senderJid``/LID: el único campo válido es ``senderPhone``.
 """

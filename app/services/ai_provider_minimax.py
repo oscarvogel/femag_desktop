@@ -137,6 +137,8 @@ class MinimaxProvider:
             "thinking": {"type": "adaptive"},
             "stream": False,
         }
+        if self.name == "opencode":
+            payload = {key: payload[key] for key in ("model", "messages", "stream")}
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
@@ -177,7 +179,7 @@ class MinimaxProvider:
         if not isinstance(content, str) or not content.strip():
             reasoning = message.get("reasoning_content")
             marker = request.json_marker
-            if isinstance(reasoning, str) and marker and marker in reasoning:
+            if self.name == "minimax" and isinstance(reasoning, str) and marker and marker in reasoning:
                 content = reasoning
         finish_reason = (
             choice.get("finish_reason") if isinstance(choice, dict) else None
@@ -203,3 +205,9 @@ class MinimaxProvider:
             raw_usage=raw_usage,
             finish_reason=finish_reason if isinstance(finish_reason, str) else None,
         )
+
+
+class OpenCodeProvider(MinimaxProvider):
+    """OpenCode Console con modelos de Chat Completions."""
+
+    name = "opencode"

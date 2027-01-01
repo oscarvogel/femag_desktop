@@ -53,7 +53,7 @@ class CommercialAgendaService:
     """Consulta de la agenda y selección de vencimientos a recontactar."""
 
     def __init__(self, settings: CommercialAgentSettings | None = None):
-        self.settings = settings or CommercialAgentSettings.from_env()
+        self.settings = settings or CommercialAgentSettings.from_db()
 
     def due_conversations(
         self, *, now: datetime | None = None, limit: int | None = None

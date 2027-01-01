@@ -48,7 +48,9 @@ class CommercialOpportunity(BaseModel):
     REASON_VOLUME_DROP = "caida_volumen"
     REASON_OVERDUE = "recompra_vencida"
     REASON_PENDING_ORDER = "pedido_sin_seguimiento"
+    REASON_MONTHLY = "planificacion_mensual"
     REASONS = (
+        REASON_MONTHLY,
         REASON_NO_REBUY,
         REASON_VOLUME_DROP,
         REASON_OVERDUE,

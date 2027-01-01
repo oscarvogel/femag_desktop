@@ -167,7 +167,7 @@ class CommercialConversationService:
         settings: CommercialAgentSettings | None = None,
         context_service: CommercialContextService | None = None,
     ):
-        self.settings = settings or CommercialAgentSettings.from_env()
+        self.settings = settings or CommercialAgentSettings.from_db()
         self.context = context_service or CommercialContextService(self.settings)
 
     # -- identidad -----------------------------------------------------

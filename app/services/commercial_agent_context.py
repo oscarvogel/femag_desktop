@@ -16,7 +16,6 @@ igual que lo hace el circuito de órdenes/presupuestos.
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -103,9 +102,9 @@ class CommercialAgentSettings:
     # Envío controlado por WhatsApp (tramo B2). Por defecto apagado.
     send_mode: str = "off"
     allowlist: tuple[str, ...] = ()
-    # Origen de la allowlist: ``env`` (lista del env) o ``db`` (clientes
-    # seleccionados en la pantalla "Agente comercial" de FEMAG).
-    pilot_source: str = "env"
+    # Los pilotos de producción proceden de la base. Las simulaciones usan listas
+    # explícitas en memoria.
+    pilot_source: str = "db"
     # Con True (default) un borrador no se envía hasta que un humano lo aprueba
     # y pasa a ``pendiente``; con False se mantiene el envío automático.
     approval_required: bool = True
@@ -124,12 +123,17 @@ class CommercialAgentSettings:
     max_send_attempts: int = 3
     retry_backoff_seconds: int = 300
     max_retry_backoff_seconds: int = 3600
+    monthly_enabled: bool = False
     kill_switch: bool = False
 
     @classmethod
-    def from_env(cls, env=None) -> "CommercialAgentSettings":
-        values = os.environ if env is None else env
+    def from_db(cls):
+        from app.services.commercial_configuration import load_agent_settings
 
+        return load_agent_settings()
+
+    @classmethod
+    def from_mapping(cls, values) -> "CommercialAgentSettings":
         def text(name: str, default: str) -> str:
             raw = values.get(name)
             return str(raw).strip() if raw is not None and str(raw).strip() else default
@@ -169,13 +173,13 @@ class CommercialAgentSettings:
                     parsed.append(value)
             return tuple(sorted(parsed)) if parsed else default
 
-        provider = text("FEMAG_COMMERCIAL_AGENT_AI_PROVIDER", "minimax").lower()
-        api_key = text("FEMAG_COMMERCIAL_AGENT_AI_API_KEY", "")
+        provider = text("ai_provider", "minimax").lower()
+        api_key = text("ai_api_key", "")
         enabled = provider not in {"", "disabled", "none", "off"} and bool(api_key)
         transcribe_provider = text(
-            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER", "disabled"
+            "transcribe_provider", "disabled"
         ).lower()
-        transcribe_api_key = text("FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY", "")
+        transcribe_api_key = text("transcribe_api_key", "")
         transcribe_default_base = (
             "https://api.minimax.io/v1"
             if transcribe_provider == "minimax"
@@ -184,102 +188,100 @@ class CommercialAgentSettings:
         transcribe_default_model = (
             "asr-1.0" if transcribe_provider == "minimax" else "whisper-1"
         )
-        instance_id = text("FEMAG_COMMERCIAL_AGENT_INSTANCE_ID", "") or None
-        kill_switch = boolean("FEMAG_COMMERCIAL_AGENT_KILL_SWITCH")
-        raw_mode = text("FEMAG_COMMERCIAL_AGENT_SEND_MODE", "off").lower()
+        instance_id = text("instance_id", "") or None
+        kill_switch = boolean("kill_switch")
+        raw_mode = text("send_mode", "off").lower()
         send_mode = raw_mode if raw_mode in SEND_MODES else "off"
         if kill_switch:
             send_mode = "off"
-        raw_pilot_source = text("FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE", "env").lower()
-        pilot_source = raw_pilot_source if raw_pilot_source in {"env", "db"} else "env"
         approval_required = boolean(
-            "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED", True
+            "approval_required", True
         )
         max_retry = max(
-            1, integer("FEMAG_COMMERCIAL_AGENT_MAX_RETRY_BACKOFF_SECONDS", 3600)
+            1, integer("max_retry_backoff_seconds", 3600)
         )
         retry_base = max(
-            0, integer("FEMAG_COMMERCIAL_AGENT_RETRY_BACKOFF_SECONDS", 300)
+            0, integer("retry_backoff_seconds", 300)
         )
         return cls(
-            company_key=text("FEMAG_COMMERCIAL_AGENT_COMPANY_KEY", "femag"),
+            company_key=text("company_key", "femag"),
             instance_id=instance_id,
-            history_days=max(1, integer("FEMAG_COMMERCIAL_AGENT_CONTEXT_HISTORY_DAYS", 180)),
+            history_days=max(1, integer("context_history_days", 180)),
             max_context_products=max(
-                1, integer("FEMAG_COMMERCIAL_AGENT_MAX_CONTEXT_PRODUCTS", 5)
+                1, integer("max_context_products", 5)
             ),
             max_history_messages=max(
-                0, integer("FEMAG_COMMERCIAL_AGENT_MAX_HISTORY_MESSAGES", 10)
+                0, integer("max_history_messages", 10)
             ),
             ai_timeout_seconds=max(
-                1.0, number("FEMAG_COMMERCIAL_AGENT_AI_TIMEOUT_SECONDS", 30.0)
+                1.0, number("ai_timeout_seconds", 30.0)
             ),
             ai_provider=provider or "disabled",
-            ai_model=text("FEMAG_COMMERCIAL_AGENT_AI_MODEL", "MiniMax-M3.1-Flash"),
+            ai_model=text("ai_model", "MiniMax-M3.1-Flash"),
             ai_base_url=text(
-                "FEMAG_COMMERCIAL_AGENT_AI_BASE_URL", "https://api.minimax.io/v1"
+                "ai_base_url", "https://api.minimax.io/v1"
             ).rstrip("/"),
             ai_api_key=api_key,
             ai_enabled=enabled,
             transcribe_provider=transcribe_provider or "disabled",
             transcribe_model=text(
-                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL",
+                "transcribe_model",
                 transcribe_default_model,
             ),
             transcribe_base_url=text(
-                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL",
+                "transcribe_base_url",
                 transcribe_default_base,
             ).rstrip("/"),
             transcribe_api_key=transcribe_api_key,
             transcribe_language=text(
-                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_LANGUAGE", "es"
+                "transcribe_language", "es"
             ),
             transcribe_timeout_seconds=max(
                 1.0,
-                number("FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_TIMEOUT_SECONDS", 60.0),
+                number("transcribe_timeout_seconds", 60.0),
             ),
             transcribe_max_bytes=max(
-                1, integer("FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MAX_MB", 15)
+                1, integer("transcribe_max_mb", 15)
             )
             * 1024
             * 1024,
             send_mode=send_mode,
-            allowlist=items("FEMAG_COMMERCIAL_AGENT_ALLOWLIST"),
-            pilot_source=pilot_source,
+            allowlist=items("allowlist"),
+            pilot_source="db",
             approval_required=approval_required,
             gateway_base_url=text(
-                "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL", ""
+                "gateway_base_url", ""
             ).rstrip("/"),
-            gateway_api_key=text("FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY", ""),
+            gateway_api_key=text("gateway_api_key", ""),
             gateway_timeout_seconds=max(
-                1.0, number("FEMAG_COMMERCIAL_AGENT_GATEWAY_TIMEOUT_SECONDS", 15.0)
+                1.0, number("gateway_timeout_seconds", 15.0)
             ),
             gateway_poll_limit=max(
-                1, min(1000, integer("FEMAG_COMMERCIAL_AGENT_GATEWAY_POLL_LIMIT", 50))
+                1, min(1000, integer("gateway_poll_limit", 50))
             ),
             gateway_poll_max_pages=max(
-                1, integer("FEMAG_COMMERCIAL_AGENT_GATEWAY_POLL_MAX_PAGES", 3)
+                1, integer("gateway_poll_max_pages", 3)
             ),
             dispatch_limit=max(
-                1, integer("FEMAG_COMMERCIAL_AGENT_DISPATCH_LIMIT", 20)
+                1, integer("dispatch_limit", 20)
             ),
             schedule_weekdays=weekdays(
-                "FEMAG_COMMERCIAL_AGENT_SCHEDULE_WEEKDAYS", (1, 2, 3, 4, 5)
+                "schedule_weekdays", (1, 2, 3, 4, 5)
             ),
-            schedule_start=text("FEMAG_COMMERCIAL_AGENT_SCHEDULE_START", "09:00"),
-            schedule_end=text("FEMAG_COMMERCIAL_AGENT_SCHEDULE_END", "18:00"),
-            agenda_hour=text("FEMAG_COMMERCIAL_AGENT_AGENDA_HOUR", "09:00"),
+            schedule_start=text("schedule_start", "09:00"),
+            schedule_end=text("schedule_end", "18:00"),
+            agenda_hour=text("agenda_hour", "09:00"),
             max_outbound_per_day=max(
-                0, integer("FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_DAY", 20)
+                0, integer("max_outbound_per_day", 20)
             ),
             max_outbound_per_conversation_per_day=max(
                 0,
                 integer(
-                    "FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_CONVERSATION_PER_DAY", 2
+                    "max_outbound_per_conversation_per_day", 2
                 ),
             ),
             max_send_attempts=max(
-                1, integer("FEMAG_COMMERCIAL_AGENT_MAX_SEND_ATTEMPTS", 3)
+                1, integer("max_send_attempts", 3)
             ),
             retry_backoff_seconds=retry_base,
             max_retry_backoff_seconds=max_retry,
@@ -316,11 +318,12 @@ def build_ai_provider(settings: CommercialAgentSettings):
 
     if not settings.ai_enabled:
         return DisabledProvider()
-    if settings.ai_provider != "minimax":
+    if settings.ai_provider not in {"minimax", "opencode"}:
         return DisabledProvider()
-    from app.services.ai_provider_minimax import MinimaxConfig, MinimaxProvider
+    from app.services.ai_provider_minimax import MinimaxConfig, MinimaxProvider, OpenCodeProvider
 
-    return MinimaxProvider(
+    adapter = OpenCodeProvider if settings.ai_provider == "opencode" else MinimaxProvider
+    return adapter(
         MinimaxConfig(
             model=settings.ai_model,
             base_url=settings.ai_base_url,
@@ -378,7 +381,7 @@ class CommercialContextService:
     """Arma el contexto verificado de un cliente para el agente."""
 
     def __init__(self, settings: CommercialAgentSettings | None = None):
-        self.settings = settings or CommercialAgentSettings.from_env()
+        self.settings = settings or CommercialAgentSettings.from_db()
 
     def _recent_product_ids(self, client_id: int, *, as_of: date) -> list[int]:
         since = as_of - timedelta(days=self.settings.history_days)

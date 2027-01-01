@@ -13,7 +13,7 @@ Comandos del tramo B1 (motor conversacional, sin red saliente):
     python -m app.jobs.commercial_agent reply --conversation-id 3 --message "..."
 
 Comandos del tramo B2 (WhatsApp controlado; el envío real sólo con
-``FEMAG_COMMERCIAL_AGENT_SEND_MODE=pilot``, allowlist y gateway configurado):
+``pilot en BD``, allowlist y gateway configurado):
 
     python -m app.jobs.commercial_agent poll --dry-run
     python -m app.jobs.commercial_agent poll
@@ -45,12 +45,7 @@ como borrador en las tablas propias del agente; nunca envían a WhatsApp.
 ``poll --dry-run`` y ``send --dry-run`` no escriben ni llaman a la red de
 envío; ``send`` en modo ``off`` (el defecto) tampoco envía nada.
 
-La configuración de umbrales se lee de variables de entorno
-(``FEMAG_COMMERCIAL_AGENT_*`` y las de recompra gerencial) y se puede pisar
-por línea de comando. La de la IA usa ``FEMAG_COMMERCIAL_AGENT_AI_*``; la del
-gateway de WhatsApp, ``FEMAG_COMMERCIAL_AGENT_GATEWAY_*``; y la transcripción
-de notas de voz (#1145), ``FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_*`` (apagada por
-defecto: sin proveedor el agente responde un acuse corto sin IA).
+La configuración del agente se lee de la base de FEMAG.
 """
 
 from __future__ import annotations
@@ -70,31 +65,25 @@ from app.services.commercial_opportunity_service import (
     CommercialOpportunitySettings,
 )
 
-DEFAULT_ENV_FILE = Path(r"C:\ProgramData\FEMAG\commercial_agent.env")
+DEFAULT_ENV_FILE = Path(r"C:\ProgramData\FEMAG\webapp.env")
 logger = logging.getLogger(__name__)
 
 
 def _load_config() -> Path | None:
-    """Carga commercial_agent.env antes de leer la base y las variables del agente."""
-    configured = os.getenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", "").strip()
+    """Usa la conexión común del servidor. El agente se configura en BD."""
+    configured = os.getenv("FEMAG_ENV_FILE", "").strip()
+    if not configured and not getattr(sys, "frozen", False):
+        return None
     path = Path(configured) if configured else DEFAULT_ENV_FILE
     if not path.is_file():
-        if configured:
-            raise SystemExit(f"No existe el archivo de configuración {path}.")
-        return None
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(path, override=False)
-    except ImportError:
-        pass
-    os.environ.setdefault("FEMAG_ENV_FILE", str(path))
-    os.environ.setdefault("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(path))
+        raise SystemExit(f"No existe el archivo de conexión {path}.")
+    os.environ["FEMAG_ENV_FILE"] = str(path)
     return path
 
 
-def _configure_logging() -> None:
-    log_file = os.getenv("FEMAG_COMMERCIAL_AGENT_LOG_FILE", "").strip()
+def _configure_logging(log_file=None) -> None:
+    if not log_file and getattr(sys, "frozen", False):
+        log_file = DEFAULT_ENV_FILE.parent / "logs" / "commercial_agent.log"
     handlers = None
     if log_file:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
@@ -312,8 +301,8 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _settings_from_args(args) -> CommercialOpportunitySettings:
-    settings = CommercialOpportunitySettings.from_env()
+def _settings_from_args(args) -> dict:
+    # Resolver umbrales una vez conectada la base.
     overrides = {
         "min_drop_percent": getattr(args, "min_drop_percent", None),
         "min_lost_tonnes": getattr(args, "min_lost_tonnes", None),
@@ -325,7 +314,7 @@ def _settings_from_args(args) -> CommercialOpportunitySettings:
         ),
     }
     clean = {key: value for key, value in overrides.items() if value is not None}
-    return replace(settings, **clean) if clean else settings
+    return clean
 
 
 def _connect(*, write: bool):
@@ -348,6 +337,8 @@ def run_simulation(
     """Simulación reproducible sin modificar la base ni enviar mensajes."""
     database = _connect(write=False)
     try:
+        if isinstance(settings, dict):
+            settings = replace(CommercialOpportunitySettings.from_db(), **settings)
         return CommercialOpportunityService().detect(
             as_of=as_of, settings=settings, client_id=client_id
         )
@@ -365,6 +356,8 @@ def run_snapshot(
     database = _connect(write=True)
     try:
         service = CommercialOpportunityService()
+        if isinstance(settings, dict):
+            settings = replace(CommercialOpportunitySettings.from_db(), **settings)
         detection = service.detect(as_of=as_of, settings=settings)
         inbox = service.persist(
             detection["opportunities"], as_of=as_of, full_scan=True
@@ -456,7 +449,7 @@ def _messaging(settings=None):
     from app.services.commercial_agent_messaging import CommercialMessagingService
 
     return CommercialMessagingService(
-        settings or CommercialAgentSettings.from_env()
+        settings or CommercialAgentSettings.from_db()
     )
 
 
@@ -488,11 +481,13 @@ def run_send(
 
     from app.services.commercial_agent_context import CommercialAgentSettings
 
-    effective = settings or CommercialAgentSettings.from_env()
-    mode = "dry_run" if dry_run else effective.send_mode
-    write = bool(mode == "pilot" and not effective.kill_switch)
-    database = _connect(write=write)
+    database = _connect(write=False)
     try:
+        effective = settings or CommercialAgentSettings.from_db()
+        if not dry_run and effective.send_mode == "pilot" and not effective.kill_switch:
+            from app.config.schema import ensure_agent_schema
+
+            ensure_agent_schema(database)
         return _messaging(effective).dispatch_outbox(
             message_id=message_id, limit=limit, dry_run=dry_run
         )
@@ -514,10 +509,14 @@ def run_cycle(*, limit: int | None = None, dry_run: bool = False) -> dict:
     database = _connect(write=not dry_run)
     try:
         service = _messaging()
+        if service.settings.kill_switch:
+            return {"estado": "apagado"}
+        dry_run = dry_run or service.settings.send_mode == "dry_run"
         polled = service.poll_inbound(limit=limit, dry_run=dry_run)
         agenda = service.process_agenda(limit=limit, dry_run=dry_run)
+        monthly = service.process_monthly(limit=limit, dry_run=dry_run)
         sent = service.dispatch_outbox(limit=limit, dry_run=dry_run)
-        return {"poll": polled, "agenda": agenda, "send": sent}
+        return {"monthly": monthly, "poll": polled, "agenda": agenda, "send": sent}
     finally:
         database.close()
 

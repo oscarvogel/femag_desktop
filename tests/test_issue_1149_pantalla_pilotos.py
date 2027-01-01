@@ -120,7 +120,7 @@ def test_pagina_refresh_muestra_estado_pilotos_salientes_y_conversaciones(
         assert warnings == []
         assert "Pilotos activos: 1" in page.status_label.text()
         assert "Borradores: 1" in page.status_label.text()
-        assert "Modo de envío: pilot" in page.status_label.text()
+        assert "Modo de envío: off" in page.status_label.text()
         assert page.pilot_clients_table.rowCount() == 1
         assert page.outbox_table.rowCount() == 1
         assert page.conversations_table.rowCount() == 1
@@ -130,133 +130,21 @@ def test_pagina_refresh_muestra_estado_pilotos_salientes_y_conversaciones(
         page.deleteLater()
 
 
-def test_avisos_de_aprobacion_desactivada_y_pilot_source_env(
-    db, qapp, monkeypatch
-):
-    from PyQt5.QtWidgets import QMessageBox
+def test_estado_ignora_archivo_y_proceso(db, qapp, monkeypatch, tmp_path):
+    from app.models.system import AppParameter
+    from app.services.commercial_configuration import KEY
+    from app.ui.commercial_agent_pilot import CommercialAgentPilotPage, APPROVAL_WARNING
 
-    from app.ui.commercial_agent_pilot import (
-        APPROVAL_WARNING,
-        SOURCE_WARNING,
-        CommercialAgentPilotPage,
-    )
-
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE", "env")
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED", "false")
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda *args, **kwargs: None
-    )
-    user = _user(db, "admin_avisos")
-    page = CommercialAgentPilotPage(user=user)
+    path = tmp_path / "viejo.env"
+    path.write_text("FEMAG_COMMERCIAL_AGENT_SEND_MODE=pilot")
+    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(path))
+    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED", "true")
+    AppParameter.create(key=KEY, value='{"approval_required":false,"send_mode":"dry_run"}')
+    page = CommercialAgentPilotPage(user=_user(db, "admin_db"))
     try:
-        page.refresh()
+        assert "dry_run" in page.status_label.text()
         assert page.approval_warning.message == APPROVAL_WARNING
-        assert not page.approval_warning.isHidden()
-        assert page.source_warning.message == SOURCE_WARNING
-        assert not page.source_warning.isHidden()
-    finally:
-        page.deleteLater()
-
-
-def test_estado_lee_el_env_del_agente_si_esta_en_el_equipo(
-    db, qapp, monkeypatch, tmp_path
-):
-    from PyQt5.QtWidgets import QMessageBox
-
-    from app.services.commercial_pilot_service import CommercialPilotService
-    from app.ui.commercial_agent_pilot import CommercialAgentPilotPage
-
-    env_file = tmp_path / "commercial_agent.env"
-    env_file.write_text(
-        "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE=db\n"
-        "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED=true\n"
-        "FEMAG_COMMERCIAL_AGENT_SEND_MODE=pilot\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(env_file))
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda *args, **kwargs: None
-    )
-    user = _user(db, "admin_env_archivo")
-    page = CommercialAgentPilotPage(user=user)
-    try:
-        page.refresh()
-        summary = CommercialPilotService().status_summary()
-        assert summary["config_source"] == "archivo"
-        assert summary["config_path"] == str(env_file)
-        assert summary["pilot_source"] == "db"
-        assert summary["approval_required"] is True
-        assert summary["send_mode"] == "pilot"
-        assert str(env_file) in page.status_label.text()
-        assert "Origen allowlist: db" in page.status_label.text()
-        assert page.approval_warning.isHidden()
-        assert page.source_warning.isHidden()
-    finally:
-        page.deleteLater()
-
-
-def test_variable_del_proceso_pisa_al_archivo_del_agente(
-    db, qapp, monkeypatch, tmp_path
-):
-    from PyQt5.QtWidgets import QMessageBox
-
-    from app.services.commercial_pilot_service import CommercialPilotService
-    from app.ui.commercial_agent_pilot import (
-        APPROVAL_WARNING,
-        CommercialAgentPilotPage,
-    )
-
-    env_file = tmp_path / "commercial_agent.env"
-    env_file.write_text(
-        "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE=db\n"
-        "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED=true\n"
-        "FEMAG_COMMERCIAL_AGENT_SEND_MODE=pilot\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_ENV_FILE", str(env_file))
-    monkeypatch.setenv("FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED", "false")
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda *args, **kwargs: None
-    )
-    user = _user(db, "admin_env_override")
-    page = CommercialAgentPilotPage(user=user)
-    try:
-        page.refresh()
-        summary = CommercialPilotService().status_summary()
-        assert summary["config_source"] == "archivo"
-        assert summary["approval_required"] is False
-        assert "Aprobación manual: no" in page.status_label.text()
-        assert page.approval_warning.message == APPROVAL_WARNING
-        assert not page.approval_warning.isHidden()
-    finally:
-        page.deleteLater()
-
-
-def test_sin_archivo_ni_variables_el_estado_avisa_no_disponible(
-    db, qapp, monkeypatch
-):
-    from PyQt5.QtWidgets import QMessageBox
-
-    from app.services.commercial_pilot_service import CommercialPilotService
-    from app.ui.commercial_agent_pilot import CommercialAgentPilotPage
-
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda *args, **kwargs: None
-    )
-    user = _user(db, "admin_sin_config")
-    page = CommercialAgentPilotPage(user=user)
-    try:
-        page.refresh()
-        summary = CommercialPilotService().status_summary()
-        assert summary["config_source"] is None
-        assert summary["config_path"] is None
-        text = page.status_label.text()
-        assert "no disponible en este equipo" in text
-        assert "Pilotos activos: 0 · Borradores: 0 · Pendientes: 0" in text
-        assert page.approval_warning.isHidden()
-        assert page.source_warning.isHidden()
-        assert page.approval_warning.message == ""
-        assert page.source_warning.message == ""
+        assert page.service.status_summary()["config_source"] == "db"
     finally:
         page.deleteLater()
 

@@ -30,7 +30,6 @@ Reglas de detección (Tramo A de #1125):
 
 from __future__ import annotations
 
-import os
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 
@@ -49,26 +48,6 @@ from app.services.audit_service import AuditService
 
 AUDIT_MODULE = "Agente comercial"
 DEFAULT_ACTOR = "agente_comercial"
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or not str(raw).strip():
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None or not str(raw).strip():
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
 
 
 def _as_date(value) -> date | None:
@@ -109,13 +88,7 @@ def _period_info(period: ReportPeriod) -> dict:
 
 @dataclass(frozen=True)
 class CommercialOpportunitySettings:
-    """Umbrales configurables del detector.
-
-    ``min_drop_percent`` y ``min_lost_tonnes`` comparten las variables del
-    resumen gerencial diario (``FEMAG_MANAGERIAL_REPURCHASE_MIN_DROP_PCT`` y
-    ``FEMAG_MANAGERIAL_REPURCHASE_MIN_LOST_TN``) para no tener dos criterios
-    distintos de caída. El resto usa variables ``FEMAG_COMMERCIAL_AGENT_*``.
-    """
+    """Umbrales del detector guardados en parámetros de FEMAG."""
 
     min_drop_percent: float = 15.0
     min_lost_tonnes: float = 1.0
@@ -145,33 +118,10 @@ class CommercialOpportunitySettings:
             raise ValueError("pending_order_min_age_days no puede ser negativo.")
 
     @classmethod
-    def from_env(cls) -> "CommercialOpportunitySettings":
-        return cls(
-            min_drop_percent=_env_float(
-                "FEMAG_MANAGERIAL_REPURCHASE_MIN_DROP_PCT", 15.0
-            ),
-            min_lost_tonnes=_env_float(
-                "FEMAG_MANAGERIAL_REPURCHASE_MIN_LOST_TN", 1.0
-            ),
-            min_previous_tonnes=_env_float(
-                "FEMAG_COMMERCIAL_AGENT_MIN_PREVIOUS_TN", 1.0
-            ),
-            frequency_lookback_days=_env_int(
-                "FEMAG_COMMERCIAL_AGENT_FREQUENCY_LOOKBACK_DAYS", 365
-            ),
-            frequency_min_orders=_env_int(
-                "FEMAG_COMMERCIAL_AGENT_FREQUENCY_MIN_ORDERS", 3
-            ),
-            frequency_min_span_days=_env_int(
-                "FEMAG_COMMERCIAL_AGENT_FREQUENCY_MIN_SPAN_DAYS", 30
-            ),
-            frequency_overdue_factor=_env_float(
-                "FEMAG_COMMERCIAL_AGENT_FREQUENCY_OVERDUE_FACTOR", 1.5
-            ),
-            pending_order_min_age_days=_env_int(
-                "FEMAG_COMMERCIAL_AGENT_PENDING_MIN_AGE_DAYS", 7
-            ),
-        )
+    def from_db(cls):
+        from app.services.commercial_configuration import load_values
+
+        return cls(**load_values().get("thresholds", {}))
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -407,7 +357,7 @@ class CommercialOpportunityService:
         que explica la oportunidad) y los parámetros usados.
         """
         as_of = as_of or date.today()
-        settings = settings or CommercialOpportunitySettings.from_env()
+        settings = settings or CommercialOpportunitySettings.from_db()
         current, previous = self.analysis_period(as_of)
         result: dict = {
             "as_of": as_of.isoformat(),
@@ -792,7 +742,8 @@ class CommercialOpportunityService:
         if full_scan:
             for row in (
                 CommercialOpportunity.select().where(
-                    CommercialOpportunity.status == CommercialOpportunity.STATUS_NEW
+                    (CommercialOpportunity.status == CommercialOpportunity.STATUS_NEW)
+                    & (CommercialOpportunity.reason != CommercialOpportunity.REASON_MONTHLY)
                 )
             ):
                 if row.opportunity_key in seen:

@@ -3,7 +3,7 @@
 Reglas de seguridad:
 
 - El envío real sólo ocurre en modo ``pilot``; por defecto queda ``off`` y
-  ``FEMAG_COMMERCIAL_AGENT_KILL_SWITCH`` también lo apaga.
+  ``kill_switch`` también lo apaga.
 - En ``pilot`` se exige una allowlist no vacía y el teléfono del cliente debe
   estar en ella (comparación por dígitos normalizados).
 - Sólo se envía dentro del horario configurado (día y hora de Argentina) y
@@ -33,6 +33,7 @@ from app.models.commercial_agent import (
     CommercialGatewayCheckpoint,
     CommercialMessage,
     CommercialPilotClient,
+    CommercialOpportunity,
     CommercialSignal,
 )
 from app.models.masters import Client
@@ -239,7 +240,7 @@ class CommercialMessagingService:
         ai_provider=None,
         transcription_provider=None,
     ):
-        self.settings = settings or CommercialAgentSettings.from_env()
+        self.settings = settings or CommercialAgentSettings.from_db()
         self.gateway = gateway or CommercialAgentGateway(self.settings)
         self.conversations = conversation_service or CommercialConversationService(
             self.settings
@@ -276,7 +277,7 @@ class CommercialMessagingService:
         return mode if mode in SEND_MODES else "off"
 
     def _allowlist(self) -> tuple[str, ...]:
-        if self.settings.pilot_source == "db":
+        if self.settings.pilot_source != "memory":
             return pilot_allowlist_from_db()
         entries: list[str] = []
         for raw in self.settings.allowlist:
@@ -428,6 +429,15 @@ class CommercialMessagingService:
                 now=now,
                 allowlist=allowlist,
             )
+            if allowed and (message.payload or {}).get("objetivo") == CommercialOpportunity.REASON_MONTHLY:
+                from app.services.commercial_monthly import eligible
+
+                today = argentina_now(now).date()
+                if not (self.settings.monthly_enabled and client and eligible(client, today)
+                        and message.payload.get("periodo") == today.strftime("%Y-%m")
+                        and conversation.conversation_key == self.conversations.conversation_key(client.id)
+                        and normalize_phone(phone) == message.payload.get("telefono")):
+                    allowed, reason = False, "planificacion_no_vigente"
             if not allowed:
                 result["omitidos"].append(
                     {
@@ -517,6 +527,11 @@ class CommercialMessagingService:
         message.payload = payload
         message.save()
 
+        if payload.get("objetivo") == CommercialOpportunity.REASON_MONTHLY:
+            CommercialOpportunity.update(status=CommercialOpportunity.STATUS_CONTACTED).where(
+                (CommercialOpportunity.opportunity_key == message.dedupe_key)
+                & (CommercialOpportunity.status == CommercialOpportunity.STATUS_NEW)
+            ).execute()
         conversation.last_outbound_at = now
         if conversation.status == CommercialConversation.STATUS_DRAFT:
             conversation.status = CommercialConversation.STATUS_OPEN
@@ -587,6 +602,12 @@ class CommercialMessagingService:
         }
 
     # -- agenda de seguimientos -----------------------------------------
+
+    def process_monthly(self, *, now=None, limit=None, dry_run=False):
+        """Prepara consultas, nunca despacha directamente."""
+        from app.services.commercial_monthly import plan_month
+
+        return plan_month(self, argentina_now(now).date(), limit=limit, dry_run=dry_run)
 
     def process_agenda(
         self,

@@ -33,11 +33,6 @@ APPROVAL_WARNING = (
     "Aprobación manual desactivada: los borradores se envían solos en la "
     "próxima corrida."
 )
-SOURCE_WARNING = (
-    "La allowlist sale del env (PILOT_SOURCE=env): la selección de pilotos "
-    "no filtra el envío."
-)
-
 
 def _format_datetime(value) -> str:
     if not value:
@@ -105,7 +100,12 @@ class CommercialAgentPilotPage(QWidget):
         self.permission_label.setObjectName("pilotPermissionLabel")
         self.permission_label.setWordWrap(True)
         self.permission_label.setStyleSheet("color:#b91c1c;font-weight:600;")
-        status_layout.addWidget(self.status_label)
+        self.settings_button = QPushButton("Configurar agente…")
+        self.settings_button.clicked.connect(self._configure)
+        bar = QHBoxLayout()
+        bar.addWidget(self.status_label, 1)
+        bar.addWidget(self.settings_button)
+        status_layout.addLayout(bar)
         status_layout.addWidget(self.approval_warning)
         status_layout.addWidget(self.source_warning)
         status_layout.addWidget(self.permission_label)
@@ -268,6 +268,7 @@ class CommercialAgentPilotPage(QWidget):
     # -- permisos y carga ----------------------------------------------
 
     def _compute_permissions(self) -> None:
+        self.settings_button.setEnabled(False)
         permissions = PermissionService()
         active = bool(
             self.user is not None and getattr(self.user, "active", False)
@@ -284,6 +285,16 @@ class CommercialAgentPilotPage(QWidget):
                 self.user, "Inicio", "modificar", "Pendientes"
             )
         )
+
+        self.settings_button.setEnabled(self._can_modify)
+
+    def _configure(self):
+        if not self._can_modify:
+            return
+        from app.ui.commercial_settings import CommercialSettingsDialog
+
+        if CommercialSettingsDialog(self.user, self).exec_():
+            self.refresh()
 
     def refresh(self) -> None:
         self._refresh(show_errors=True)
@@ -377,24 +388,9 @@ class CommercialAgentPilotPage(QWidget):
     # -- render ---------------------------------------------------------
 
     def _render_status(self, summary: dict) -> None:
-        config_source = summary.get("config_source")
-        if config_source is None:
-            self.status_label.setText(
-                "Configuración del agente: no disponible en este equipo (el "
-                "agente lee commercial_agent.env en el servidor donde corre la "
-                "tarea). "
-                f"Pilotos activos: {summary.get('pilot_count', 0)} · "
-                f"Borradores: {summary.get('draft_count', 0)} · "
-                f"Pendientes: {summary.get('pending_count', 0)}"
-            )
-            self.approval_warning.clear_message()
-            self.source_warning.clear_message()
-            return
-
-        if config_source == "archivo":
-            prefix = f"Configuración: {summary.get('config_path')} · "
-        else:
-            prefix = "Configuración: variables de este proceso · "
+        monthly = "activa" if summary.get("monthly_enabled") else "inactiva"
+        prefix = (f"Base de datos · Consulta mensual {monthly} · "
+                  f"IA {summary.get('ai_provider')} {summary.get('ai_model')} · ")
         approval = "sí" if summary.get("approval_required") else "no"
         gateway = (
             "configurado" if summary.get("gateway_configured") else "no configurado"
@@ -403,7 +399,7 @@ class CommercialAgentPilotPage(QWidget):
         self.status_label.setText(
             prefix
             + f"Modo de envío: {summary.get('send_mode', 'off')} · "
-            f"Origen allowlist: {summary.get('pilot_source', 'env')} · "
+            f"Origen allowlist: {summary.get('pilot_source', 'db')} · "
             f"Aprobación manual: {approval} · Gateway: {gateway} · "
             f"Pilotos activos: {summary.get('pilot_count', 0)} · "
             f"Borradores: {summary.get('draft_count', 0)} · "
@@ -415,11 +411,6 @@ class CommercialAgentPilotPage(QWidget):
             self.approval_warning.show_warning(APPROVAL_WARNING)
         else:
             self.approval_warning.clear_message()
-        show_source = summary.get("pilot_source") != "db"
-        if show_source:
-            self.source_warning.show_warning(SOURCE_WARNING)
-        else:
-            self.source_warning.clear_message()
 
     def _render_candidates(self) -> None:
         rows = [

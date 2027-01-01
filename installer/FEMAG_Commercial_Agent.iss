@@ -1,10 +1,6 @@
 ; Instalador del agente comercial de FEMAG (#1125).
 ;
-; Requiere la webapp del servidor con su webapp.env. La configuracion del
-; agente (commercial_agent.env, ver commercial_agent.env.example) se copia
-; junto al instalador o se pasa con:
-;   FEMAG_Commercial_Agent_Setup.exe /AGENTENV=C:\ruta\commercial_agent.env
-;
+; Usa la conexion de la webapp y los parametros de FEMAG.
 ; El instalador pide una vez un usuario MySQL administrador para crear las
 ; tablas propias del agente si el usuario de la webapp no tiene permiso DDL.
 ; No ejecuta ningun ciclo ni envio: la tarea programada queda registrada y el
@@ -45,13 +41,12 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Files]
 Source: "..\dist\FEMAG Commercial Agent\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\scripts\instalar_commercial_agent.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "commercial_agent.env.example"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Desinstalar FEMAG Commercial Agent"; Filename: "{uninstallexe}"
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\instalar_commercial_agent.ps1"" -InstallRoot ""{app}"" -ConfigPath ""{commonappdata}\FEMAG\commercial_agent.env"" -WebappEnvPath ""{commonappdata}\FEMAG\webapp.env"" -ParamsFile ""{tmp}\femag-commercial-params.txt"""; StatusMsg: "Instalando el agente comercial y registrando la tarea programada..."; Flags: waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\instalar_commercial_agent.ps1"" -InstallRoot ""{app}"" -WebappEnvPath ""{commonappdata}\FEMAG\webapp.env"" -ParamsFile ""{tmp}\femag-commercial-params.txt"""; StatusMsg: "Instalando el agente comercial y registrando la tarea programada..."; Flags: waituntilterminated
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Unregister-ScheduledTask -TaskName 'FEMAG Commercial Agent' -Confirm:`$false -ErrorAction SilentlyContinue"""; Flags: runhidden waituntilterminated; RunOnceId: "FEMAGCommercialAgentCleanup"
@@ -77,43 +72,10 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  AgentEnvParam: String;
-  SourceEnv: String;
-  Target: String;
   Lines: TArrayOfString;
 begin
   Result := '';
   NeedsRestart := False;
-  Target := ExpandConstant('{commonappdata}\FEMAG\commercial_agent.env');
-  AgentEnvParam := ExpandConstant('{param:AGENTENV|}');
-
-  if AgentEnvParam <> '' then
-    SourceEnv := AgentEnvParam
-  else if FileExists(ExpandConstant('{src}\commercial_agent.env')) then
-    SourceEnv := ExpandConstant('{src}\commercial_agent.env')
-  else
-    SourceEnv := '';
-
-  if SourceEnv <> '' then
-  begin
-    if not FileExists(SourceEnv) then
-    begin
-      Result := 'No existe el archivo de configuracion: ' + SourceEnv;
-      exit;
-    end;
-    ForceDirectories(ExtractFileDir(Target));
-    if not CopyFile(SourceEnv, Target, False) then
-    begin
-      Result := 'No se pudo copiar ' + SourceEnv + ' a ' + Target;
-      exit;
-    end;
-  end;
-
-  if not FileExists(Target) then
-  begin
-    Result := 'Falta ' + Target + '. Copie commercial_agent.env junto al instalador.';
-    exit;
-  end;
   if not FileExists(ExpandConstant('{commonappdata}\FEMAG\webapp.env')) then
   begin
     Result := 'Falta C:\ProgramData\FEMAG\webapp.env. Instale primero el servidor de la webapp.';

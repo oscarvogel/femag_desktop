@@ -102,6 +102,7 @@ def _settings(**overrides):
         max_retry_backoff_seconds=3600,
     )
     base.update(overrides)
+    base.setdefault("pilot_source", "memory")
     return CommercialAgentSettings(**base)
 
 
@@ -241,7 +242,7 @@ def _messaging(settings, *, gateway=None, ai_provider=None, transcription_provid
 def test_settings_por_defecto_apagado():
     from app.services.commercial_agent_context import CommercialAgentSettings
 
-    settings = CommercialAgentSettings.from_env({})
+    settings = CommercialAgentSettings.from_mapping({})
     assert settings.send_mode == "off"
     assert settings.allowlist == ()
     assert settings.kill_switch is False
@@ -254,18 +255,18 @@ def test_settings_parsea_pilot_allowlist_gateway_y_horario():
     from app.services.commercial_agent_context import CommercialAgentSettings
 
     env = {
-        "FEMAG_COMMERCIAL_AGENT_INSTANCE_ID": "dante",
-        "FEMAG_COMMERCIAL_AGENT_SEND_MODE": "PILOT",
-        "FEMAG_COMMERCIAL_AGENT_ALLOWLIST": "+5493764000001, 5493764000002;5493764000003",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL": "https://gw.example/api/",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY": "k",
-        "FEMAG_COMMERCIAL_AGENT_SCHEDULE_WEEKDAYS": "1,3,5,9,x",
-        "FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_DAY": "7",
-        "FEMAG_COMMERCIAL_AGENT_MAX_OUTBOUND_PER_CONVERSATION_PER_DAY": "1",
-        "FEMAG_COMMERCIAL_AGENT_GATEWAY_POLL_LIMIT": "5000",
-        "FEMAG_COMMERCIAL_AGENT_RETRY_BACKOFF_SECONDS": "30",
+        "instance_id": "dante",
+        "send_mode": "PILOT",
+        "allowlist": "+5493764000001, 5493764000002;5493764000003",
+        "gateway_base_url": "https://gw.example/api/",
+        "gateway_api_key": "k",
+        "schedule_weekdays": "1,3,5,9,x",
+        "max_outbound_per_day": "7",
+        "max_outbound_per_conversation_per_day": "1",
+        "gateway_poll_limit": "5000",
+        "retry_backoff_seconds": "30",
     }
-    settings = CommercialAgentSettings.from_env(env)
+    settings = CommercialAgentSettings.from_mapping(env)
     assert settings.send_mode == "pilot"
     assert settings.allowlist == (
         "+5493764000001",
@@ -285,19 +286,19 @@ def test_settings_parsea_pilot_allowlist_gateway_y_horario():
 def test_settings_modo_invalido_y_kill_switch_apagan():
     from app.services.commercial_agent_context import CommercialAgentSettings
 
-    invalid = CommercialAgentSettings.from_env(
-        {"FEMAG_COMMERCIAL_AGENT_SEND_MODE": "produccion"}
+    invalid = CommercialAgentSettings.from_mapping(
+        {"send_mode": "produccion"}
     )
     assert invalid.send_mode == "off"
 
-    killed = CommercialAgentSettings.from_env(
+    killed = CommercialAgentSettings.from_mapping(
         {
-            "FEMAG_COMMERCIAL_AGENT_SEND_MODE": "pilot",
-            "FEMAG_COMMERCIAL_AGENT_KILL_SWITCH": "1",
-            "FEMAG_COMMERCIAL_AGENT_INSTANCE_ID": "test",
-            "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL": "https://gw.test",
-            "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY": "k",
-            "FEMAG_COMMERCIAL_AGENT_ALLOWLIST": "5493764000001",
+            "send_mode": "pilot",
+            "kill_switch": "1",
+            "instance_id": "test",
+            "gateway_base_url": "https://gw.test",
+            "gateway_api_key": "k",
+            "allowlist": "5493764000001",
         }
     )
     assert killed.kill_switch is True
