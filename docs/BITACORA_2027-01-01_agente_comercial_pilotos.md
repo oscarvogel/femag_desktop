@@ -104,6 +104,25 @@
   `test_list_outbox_y_list_conversations_solo_de_pilotos_activos`:
   **1 passed in 0.77s**.
 
+## Ronda 4 — avisos de la pantalla con FormFeedback
+
+- **Causa**: `tests/test_form_feedback.py`
+  (`test_ui_has_no_direct_qlabel_assignments_for_operational_feedback`, regla
+  #296) fallaba porque `approval_warning` y `source_warning` de
+  `app/ui/commercial_agent_pilot.py` se construían con `QLabel`; los nombres
+  con “warning” deben usar `FormFeedback`.
+- **Corrección**: ambos avisos pasaron a
+  `FormFeedback("pilotApprovalWarningLabel")` y
+  `FormFeedback("pilotSourceWarningLabel")`, mostrando con `show_warning(...)`
+  y limpiando con `clear_message()`. Se ajustaron las aserciones del test de
+  pantalla a `.message`. Sin cambios en la lógica del servicio.
+- **Resultados**:
+  - `pytest tests/test_form_feedback.py -q`: **5 passed in 2.58s**.
+  - `pytest tests/test_form_feedback.py tests/test_issue_1149_pantalla_pilotos.py -q`:
+    **14 passed in 24.98s**.
+  - `pytest tests/test_issue_1149_pilotos_agente_comercial.py -q`:
+    **25 passed in 3.21s**.
+
 ## Bugs e inconvenientes encontrados
 
 - Los tests existentes de la etapa 2 (`whatsapp_controlado` y

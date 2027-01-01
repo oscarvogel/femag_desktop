@@ -150,9 +150,9 @@ def test_avisos_de_aprobacion_desactivada_y_pilot_source_env(
     page = CommercialAgentPilotPage(user=user)
     try:
         page.refresh()
-        assert page.approval_warning.text() == APPROVAL_WARNING
+        assert page.approval_warning.message == APPROVAL_WARNING
         assert not page.approval_warning.isHidden()
-        assert page.source_warning.text() == SOURCE_WARNING
+        assert page.source_warning.message == SOURCE_WARNING
         assert not page.source_warning.isHidden()
     finally:
         page.deleteLater()
@@ -226,7 +226,7 @@ def test_variable_del_proceso_pisa_al_archivo_del_agente(
         assert summary["config_source"] == "archivo"
         assert summary["approval_required"] is False
         assert "Aprobación manual: no" in page.status_label.text()
-        assert page.approval_warning.text() == APPROVAL_WARNING
+        assert page.approval_warning.message == APPROVAL_WARNING
         assert not page.approval_warning.isHidden()
     finally:
         page.deleteLater()
@@ -255,8 +255,8 @@ def test_sin_archivo_ni_variables_el_estado_avisa_no_disponible(
         assert "Pilotos activos: 0 · Borradores: 0 · Pendientes: 0" in text
         assert page.approval_warning.isHidden()
         assert page.source_warning.isHidden()
-        assert page.approval_warning.text() == ""
-        assert page.source_warning.text() == ""
+        assert page.approval_warning.message == ""
+        assert page.source_warning.message == ""
     finally:
         page.deleteLater()
 

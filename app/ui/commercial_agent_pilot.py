@@ -26,6 +26,7 @@ from PyQt5.QtWidgets import (
 
 from app.services.commercial_pilot_service import CommercialPilotService
 from app.services.permission_service import PermissionService
+from app.ui.form_feedback import FormFeedback
 from app.utils.datetime_utils import as_datetime, utc_datetime_to_local
 
 APPROVAL_WARNING = (
@@ -98,14 +99,8 @@ class CommercialAgentPilotPage(QWidget):
         self.status_label = QLabel("")
         self.status_label.setObjectName("pilotStatusLabel")
         self.status_label.setWordWrap(True)
-        self.approval_warning = QLabel("")
-        self.approval_warning.setObjectName("pilotApprovalWarningLabel")
-        self.approval_warning.setWordWrap(True)
-        self.approval_warning.setStyleSheet("color:#b45309;font-weight:600;")
-        self.source_warning = QLabel("")
-        self.source_warning.setObjectName("pilotSourceWarningLabel")
-        self.source_warning.setWordWrap(True)
-        self.source_warning.setStyleSheet("color:#b45309;font-weight:600;")
+        self.approval_warning = FormFeedback("pilotApprovalWarningLabel")
+        self.source_warning = FormFeedback("pilotSourceWarningLabel")
         self.permission_label = QLabel("")
         self.permission_label.setObjectName("pilotPermissionLabel")
         self.permission_label.setWordWrap(True)
@@ -320,10 +315,8 @@ class CommercialAgentPilotPage(QWidget):
             )
             self.permission_label.setVisible(True)
             self.status_label.setText("")
-            self.approval_warning.setText("")
-            self.approval_warning.setVisible(False)
-            self.source_warning.setText("")
-            self.source_warning.setVisible(False)
+            self.approval_warning.clear_message()
+            self.source_warning.clear_message()
             self._candidates = []
             self._outbox = []
             self._conversations = []
@@ -394,10 +387,8 @@ class CommercialAgentPilotPage(QWidget):
                 f"Borradores: {summary.get('draft_count', 0)} · "
                 f"Pendientes: {summary.get('pending_count', 0)}"
             )
-            self.approval_warning.setText("")
-            self.approval_warning.setVisible(False)
-            self.source_warning.setText("")
-            self.source_warning.setVisible(False)
+            self.approval_warning.clear_message()
+            self.source_warning.clear_message()
             return
 
         if config_source == "archivo":
@@ -420,11 +411,15 @@ class CommercialAgentPilotPage(QWidget):
             f"{kill_switch}"
         )
         show_approval = not bool(summary.get("approval_required"))
-        self.approval_warning.setText(APPROVAL_WARNING if show_approval else "")
-        self.approval_warning.setVisible(show_approval)
+        if show_approval:
+            self.approval_warning.show_warning(APPROVAL_WARNING)
+        else:
+            self.approval_warning.clear_message()
         show_source = summary.get("pilot_source") != "db"
-        self.source_warning.setText(SOURCE_WARNING if show_source else "")
-        self.source_warning.setVisible(show_source)
+        if show_source:
+            self.source_warning.show_warning(SOURCE_WARNING)
+        else:
+            self.source_warning.clear_message()
 
     def _render_candidates(self) -> None:
         rows = [
