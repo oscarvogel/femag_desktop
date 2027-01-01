@@ -509,6 +509,48 @@ archivo vacío y 404).
   recontacto por el outbox en `pilot` y `--dry-run` no llama a la IA; parser
   del comando `agenda`.
 
+## Piloto por selección y aprobación humana (#1149)
+
+El piloto puede alimentarse desde la pantalla **Informes > Agente comercial**
+de FEMAG Desktop en lugar de la lista de teléfonos del env, y los salientes
+pueden exigir aprobación humana antes de enviarse.
+
+Variables nuevas de `CommercialAgentSettings.from_env()`:
+
+| Variable | Default | Descripción |
+| --- | --- | --- |
+| `FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE` | `env` | `env` usa `FEMAG_COMMERCIAL_AGENT_ALLOWLIST`; `db` usa los clientes con fila activa en `commercial_pilot_client`. Cualquier otro valor cae a `env`. |
+| `FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED` | `true` | Con `true` sólo se despachan mensajes en estado `pendiente` (aprobados); un `borrador` no se envía. Con `false` se mantiene el envío automático de borradores. |
+
+Tabla propia del agente `commercial_pilot_client` (en `AGENT_MODELS`):
+selección de clientes piloto por `client_id` único, con `client_name`,
+`status` (`activo`/`baja`), `added_by`, `removed_by` y `removed_at`. La
+allowlist en modo `db` se calcula con la regla única de teléfono WhatsApp
+(`_send_phone`) y `normalize_phone`, sin duplicados; los clientes inactivos se
+omiten sin borrar su fila de piloto. Si no hay pilotos activos queda vacía y
+el envío falla cerrado (`allowlist_vacia`).
+
+Estados del saliente: `borrador` (redactado, sin aprobar), `pendiente`
+(aprobado, listo para la próxima corrida de `run`/`send`), `descartado`
+(descartado por un humano; nunca se envía) y los estados de entrega
+existentes. Aprobar un borrador lo deja en `pendiente`; descartar un borrador
+o pendiente lo deja en `descartado` y, si era el primer contacto de una
+conversación en `borrador`, cierra la conversación con
+`closed_reason = "borrador_descartado"`. La pantalla y la CLI comparten el
+servicio `CommercialPilotService` (auditoría en módulo `Agente comercial`).
+
+Con `APPROVAL_REQUIRED=true`, un `send --message-id N` sobre un saliente en
+`borrador` no queda mudo: se omite con motivo `requiere_aprobacion` en
+`omitidos` y no se envía.
+
+El estado de la pantalla lee la configuración real del agente: si existe el
+env del agente en el equipo (`FEMAG_COMMERCIAL_AGENT_ENV_FILE` o
+`C:\ProgramData\FEMAG\commercial_agent.env`) lo parsea sin mutar el proceso,
+con las variables del proceso pisando al archivo; si no existe y hay
+variables `FEMAG_COMMERCIAL_AGENT_*` en el proceso usa esas; si no hay
+ninguna, avisa que la configuración está en el servidor donde corre la tarea y
+oculta los avisos de envío.
+
 ## Fuera de alcance de la etapa 2
 
 Sin servicio Windows, sin scheduler productivo y sin envío real a clientes:

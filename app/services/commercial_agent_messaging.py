@@ -32,6 +32,7 @@ from app.models.commercial_agent import (
     CommercialConversation,
     CommercialGatewayCheckpoint,
     CommercialMessage,
+    CommercialPilotClient,
     CommercialSignal,
 )
 from app.models.masters import Client
@@ -110,6 +111,25 @@ def _send_phone(client: Client | None) -> str:
         phone=getattr(client, "phone", None),
     )
     return contact.numero if contact.enviable else ""
+
+
+def pilot_allowlist_from_db() -> tuple[str, ...]:
+    """Teléfonos normalizados de los clientes seleccionados como piloto."""
+
+    entries: list[str] = []
+    rows = (
+        CommercialPilotClient.select()
+        .where(CommercialPilotClient.status == CommercialPilotClient.STATUS_ACTIVE)
+        .order_by(CommercialPilotClient.id)
+    )
+    for row in rows:
+        client = Client.get_or_none(Client.id == row.client_id)
+        if client is None or not client.active:
+            continue
+        digits = normalize_phone(_send_phone(client))
+        if digits and digits not in entries:
+            entries.append(digits)
+    return tuple(entries)
 
 
 def _as_utc(value: datetime | str | None) -> datetime | None:
@@ -256,6 +276,8 @@ class CommercialMessagingService:
         return mode if mode in SEND_MODES else "off"
 
     def _allowlist(self) -> tuple[str, ...]:
+        if self.settings.pilot_source == "db":
+            return pilot_allowlist_from_db()
         entries: list[str] = []
         for raw in self.settings.allowlist:
             digits = normalize_phone(raw)
@@ -325,9 +347,14 @@ class CommercialMessagingService:
     def _outbox_candidates(
         self, *, now: datetime, message_id: int | None, limit: int | None
     ) -> list[CommercialMessage]:
+        statuses = (
+            (CommercialMessage.STATUS_PENDING,)
+            if self.settings.approval_required
+            else DISPATCHABLE_STATUSES
+        )
         query = CommercialMessage.select().where(
             (CommercialMessage.direction == OUTBOUND)
-            & (CommercialMessage.status.in_(DISPATCHABLE_STATUSES))
+            & (CommercialMessage.status.in_(statuses))
             & (
                 CommercialMessage.next_retry_at.is_null(True)
                 | (CommercialMessage.next_retry_at <= now)
@@ -371,6 +398,23 @@ class CommercialMessagingService:
         if not allowlist:
             result["estado"] = "allowlist_vacia"
             return result
+
+        if self.settings.approval_required and message_id is not None:
+            draft = CommercialMessage.get_or_none(
+                CommercialMessage.id == message_id
+            )
+            if (
+                draft is not None
+                and draft.direction == OUTBOUND
+                and draft.status == CommercialMessage.STATUS_DRAFT
+            ):
+                result["omitidos"].append(
+                    {
+                        "mensaje_id": draft.id,
+                        "conversacion_id": draft.conversation_id,
+                        "motivo": "requiere_aprobacion",
+                    }
+                )
 
         for message in self._outbox_candidates(
             now=now, message_id=message_id, limit=limit

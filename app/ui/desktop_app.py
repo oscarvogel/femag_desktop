@@ -142,6 +142,7 @@ from app.ui.aviso_dropdown import AvisoDropdown
 from app.ui.aviso_center import AvisoCenterPage
 from app.ui.audit_history_dialog import LoadOrderHistoryDialog
 from app.ui.audit_query_page import AuditQueryPage
+from app.ui.commercial_agent_pilot import CommercialAgentPilotPage
 from app.ui.audit_reason_dialog import AuditReasonDialog
 from app.ui.load_order_annul_dialog import LoadOrderAnnulDialog
 from app.ui.load_order_ledger_repair_dialog import LoadOrderLedgerRepairDialog
@@ -664,6 +665,13 @@ class FemagDesktopWindow(QMainWindow):
         )
         self._add_page("user_management", UserManagementPage(user=self.user, parent=self))
         self._add_page("audit_query", AuditQueryPage(parent=self))
+        self._add_page(
+            "commercial_agent_pilot",
+            _scrollable_page(
+                CommercialAgentPilotPage(user=self.user, parent=self),
+                "commercialAgentPilotScrollArea",
+            ),
+        )
         self._add_page(
             "avisos",
             AvisoCenterPage(

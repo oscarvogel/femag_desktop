@@ -57,8 +57,11 @@ El job ahora:
    - verifica que exista `C:\ProgramData\FEMAG\webapp.env` y toma de ahí
      `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`;
    - valida la configuración del agente: `INSTANCE_ID`, gateway HTTPS + clave,
-     clave de IA y allowlist no vacía; `SEND_MODE` solo `off`, `dry_run` o
-     `pilot` (si falta, queda `off`);
+     clave de IA, `PILOT_SOURCE` (`env` o `db`) y `APPROVAL_REQUIRED` (`true` o
+     `false`); la allowlist es obligatoria y no vacía salvo con
+     `PILOT_SOURCE=db`, donde puede quedar vacía porque sale de los clientes
+     seleccionados en la pantalla; `SEND_MODE` solo `off`, `dry_run` o `pilot`
+     (si falta, queda `off`);
    - escribe `C:\ProgramData\FEMAG\commercial_agent.env` (UTF-8 sin BOM) y lo
      protege con `icacls` (solo SYSTEM lectura, Administradores control total);
    - ejecuta `FEMAG Commercial Agent.exe init-schema` con el usuario MySQL
@@ -89,7 +92,9 @@ instalador:
 | `FEMAG_COMMERCIAL_AGENT_AI_PROVIDER` / `_AI_API_KEY` / `_AI_MODEL` | Proveedor de IA (`minimax` por defecto) y clave obligatoria. |
 | `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_*` | Opcionales para transcribir notas de voz (`disabled` por defecto; `openai_compatible` o `minimax`; ver etapa 2, #1145/#1147). |
 | `FEMAG_COMMERCIAL_AGENT_SEND_MODE` | `off` por defecto; `dry_run` o `pilot` solo si se pide. |
-| `FEMAG_COMMERCIAL_AGENT_ALLOWLIST` | Números autorizados; obligatoria y no vacía. |
+| `FEMAG_COMMERCIAL_AGENT_ALLOWLIST` | Números autorizados; obligatoria y no vacía con `PILOT_SOURCE=env`; con `db` puede quedar vacía (la allowlist sale de la selección de pilotos). |
+| `FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE` | `env` por defecto (usa la allowlist del env); `db` usa los clientes seleccionados en la pantalla "Agente comercial" de FEMAG (#1149). |
+| `FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED` | `true` por defecto: los borradores no se envían hasta que un humano los apruebe; `false` = envío automático (#1149). |
 | `FEMAG_COMMERCIAL_AGENT_LOG_FILE` | `C:\ProgramData\FEMAG\logs\commercial_agent.log` por defecto. |
 | `FEMAG_ENV_FILE`, `FEMAG_COMMERCIAL_AGENT_ENV_FILE` | Apuntan al env instalado. |
 | `FEMAG_DB_ENGINE`, `FEMAG_SECURE_CONFIG`, `FEMAG_DEMO`, `APP_ENV` | Forzados a `mysql`, `0`, `0`, `production`. |

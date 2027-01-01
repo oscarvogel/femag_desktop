@@ -26,6 +26,16 @@ Comandos del tramo B2 (WhatsApp controlado; el envío real sólo con
     python -m app.jobs.commercial_agent escalations
     python -m app.jobs.commercial_agent metrics --days 30
 
+Comandos de pilotos y aprobación humana (#1149):
+
+    python -m app.jobs.commercial_agent pilot-list
+    python -m app.jobs.commercial_agent pilot-add --client-id 123 --by "Dante"
+    python -m app.jobs.commercial_agent pilot-remove --client-id 123 --by "Dante"
+    python -m app.jobs.commercial_agent pilot-status
+    python -m app.jobs.commercial_agent drafts --limit 100
+    python -m app.jobs.commercial_agent approve --message-id 7 --by "Dante"
+    python -m app.jobs.commercial_agent discard --message-id 7 --by "Dante"
+
 ``simulate``, ``draft`` y ``reply`` sin ``--save`` son simulaciones manuales y
 reproducibles: sólo leen datos, no escriben en la base ni envían mensajes.
 ``snapshot`` actualiza la bandeja persistente (tabla propia
@@ -247,6 +257,52 @@ def build_parser() -> argparse.ArgumentParser:
     agenda.add_argument("--days", type=int, default=None)
     agenda.add_argument("--only-open", action="store_true")
     agenda.add_argument("--limit", type=int, default=200)
+
+    pilot_list = subparsers.add_parser(
+        "pilot-list",
+        help="Lista los clientes seleccionados para el piloto del agente.",
+    )
+    pilot_list.set_defaults()
+
+    pilot_add = subparsers.add_parser(
+        "pilot-add",
+        help="Agrega un cliente a la selección del piloto.",
+    )
+    pilot_add.add_argument("--client-id", type=int, required=True)
+    pilot_add.add_argument("--by", default="humano")
+
+    pilot_remove = subparsers.add_parser(
+        "pilot-remove",
+        help="Quita un cliente de la selección del piloto.",
+    )
+    pilot_remove.add_argument("--client-id", type=int, required=True)
+    pilot_remove.add_argument("--by", default="humano")
+
+    pilot_status = subparsers.add_parser(
+        "pilot-status",
+        help="Resumen de configuración y conteos del piloto.",
+    )
+    pilot_status.set_defaults()
+
+    drafts = subparsers.add_parser(
+        "drafts",
+        help="Lista los salientes en borrador o pendientes de clientes piloto.",
+    )
+    drafts.add_argument("--limit", type=int, default=100)
+
+    approve = subparsers.add_parser(
+        "approve",
+        help="Aprueba un saliente en borrador para la próxima corrida.",
+    )
+    approve.add_argument("--message-id", type=int, required=True)
+    approve.add_argument("--by", default="humano")
+
+    discard = subparsers.add_parser(
+        "discard",
+        help="Descarta un saliente en borrador o pendiente.",
+    )
+    discard.add_argument("--message-id", type=int, required=True)
+    discard.add_argument("--by", default="humano")
 
     subparsers.add_parser(
         "init-schema",
@@ -529,6 +585,68 @@ def run_metrics(*, days: int = 30) -> dict:
         database.close()
 
 
+def _pilot_service():
+    from app.services.commercial_pilot_service import CommercialPilotService
+
+    return CommercialPilotService()
+
+
+def run_pilot_list() -> list[dict]:
+    database = _connect(write=False)
+    try:
+        return _pilot_service().list_pilot_clients()
+    finally:
+        database.close()
+
+
+def run_pilot_add(*, client_id: int, by: str = "humano") -> dict:
+    database = _connect(write=True)
+    try:
+        return _pilot_service().add_client(client_id, actor=by)
+    finally:
+        database.close()
+
+
+def run_pilot_remove(*, client_id: int, by: str = "humano") -> dict:
+    database = _connect(write=True)
+    try:
+        return _pilot_service().remove_client(client_id, actor=by)
+    finally:
+        database.close()
+
+
+def run_pilot_status() -> dict:
+    database = _connect(write=False)
+    try:
+        return _pilot_service().status_summary()
+    finally:
+        database.close()
+
+
+def run_drafts(*, limit: int = 100) -> list[dict]:
+    database = _connect(write=False)
+    try:
+        return _pilot_service().list_outbox(limit=limit)
+    finally:
+        database.close()
+
+
+def run_approve(*, message_id: int, by: str = "humano") -> dict:
+    database = _connect(write=True)
+    try:
+        return _pilot_service().approve_message(message_id, actor=by)
+    finally:
+        database.close()
+
+
+def run_discard(*, message_id: int, by: str = "humano") -> dict:
+    database = _connect(write=True)
+    try:
+        return _pilot_service().discard_message(message_id, actor=by)
+    finally:
+        database.close()
+
+
 def run_init_schema() -> dict:
     """Crea las tablas propias del agente con la conexión de escritura."""
     database = _connect(write=True)
@@ -633,6 +751,48 @@ def _run_command(args) -> int:
             only_open=args.only_open,
             limit=args.limit,
         )
+    elif args.command == "pilot-list":
+        payload = run_pilot_list()
+    elif args.command == "pilot-add":
+        try:
+            payload = run_pilot_add(
+                client_id=args.client_id,
+                by=args.by,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
+    elif args.command == "pilot-remove":
+        try:
+            payload = run_pilot_remove(
+                client_id=args.client_id,
+                by=args.by,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
+    elif args.command == "pilot-status":
+        payload = run_pilot_status()
+    elif args.command == "drafts":
+        payload = run_drafts(limit=args.limit)
+    elif args.command == "approve":
+        try:
+            payload = run_approve(
+                message_id=args.message_id,
+                by=args.by,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
+    elif args.command == "discard":
+        try:
+            payload = run_discard(
+                message_id=args.message_id,
+                by=args.by,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            return 1
     elif args.command == "init-schema":
         payload = run_init_schema()
     else:

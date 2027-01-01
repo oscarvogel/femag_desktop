@@ -156,6 +156,11 @@ def build_sidebar_tree_spec(user: User, *, active_route: str = "dashboard") -> S
     )
     if repurchase_followup.action_key is not None:
         informes_children.append(repurchase_followup)
+    commercial_agent = approved_item(
+        "Agente comercial", "Pendientes", route_key="commercial_agent_pilot"
+    )
+    if commercial_agent.action_key is not None:
+        informes_children.append(commercial_agent)
     informes_children.append(
         approved_item("Centro de avisos", "Avisos", route_key="avisos")
     )

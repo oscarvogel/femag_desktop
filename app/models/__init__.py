@@ -4,6 +4,7 @@ from app.models.commercial_agent import (
     CommercialGatewayCheckpoint,
     CommercialMessage,
     CommercialOpportunity,
+    CommercialPilotClient,
     CommercialSignal,
 )
 from app.models.audit import AuditLog
@@ -178,4 +179,5 @@ AGENT_MODELS = [
     CommercialMessage,
     CommercialSignal,
     CommercialGatewayCheckpoint,
+    CommercialPilotClient,
 ]

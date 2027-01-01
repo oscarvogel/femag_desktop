@@ -114,13 +114,32 @@ if (-not [string]::IsNullOrWhiteSpace($sourcePath)) {
     $agentValues = Read-EnvFile -Path $sourcePath
 }
 
-foreach ($required in @(
+$pilotSource = "env"
+if ($agentValues.Contains("FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE") -and -not [string]::IsNullOrWhiteSpace($agentValues["FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE"])) {
+    $pilotSource = $agentValues["FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE"].Trim().ToLowerInvariant()
+}
+if (@("env", "db") -notcontains $pilotSource) {
+    throw "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE invalido: '$pilotSource'. Use env o db."
+}
+
+$approvalRequired = "true"
+if ($agentValues.Contains("FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED") -and -not [string]::IsNullOrWhiteSpace($agentValues["FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED"])) {
+    $approvalRequired = $agentValues["FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED"].Trim().ToLowerInvariant()
+}
+if (@("true", "false") -notcontains $approvalRequired) {
+    throw "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED invalido: '$approvalRequired'. Use true o false."
+}
+
+$requiredKeys = @(
     "FEMAG_COMMERCIAL_AGENT_INSTANCE_ID",
     "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL",
     "FEMAG_COMMERCIAL_AGENT_GATEWAY_API_KEY",
-    "FEMAG_COMMERCIAL_AGENT_AI_API_KEY",
-    "FEMAG_COMMERCIAL_AGENT_ALLOWLIST"
-)) {
+    "FEMAG_COMMERCIAL_AGENT_AI_API_KEY"
+)
+if ($pilotSource -eq "env") {
+    $requiredKeys += "FEMAG_COMMERCIAL_AGENT_ALLOWLIST"
+}
+foreach ($required in $requiredKeys) {
     if (-not $agentValues.Contains($required) -or [string]::IsNullOrWhiteSpace($agentValues[$required])) {
         throw "Falta $required en la configuracion del agente ($sourcePath)."
     }
@@ -145,6 +164,8 @@ foreach ($key in $agentValues.Keys) {
 }
 $values["FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL"] = $gatewayUrl.TrimEnd("/")
 $values["FEMAG_COMMERCIAL_AGENT_SEND_MODE"] = $sendMode
+$values["FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE"] = $pilotSource
+$values["FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED"] = $approvalRequired
 if (-not $values.Contains("FEMAG_COMMERCIAL_AGENT_LOG_FILE") -or [string]::IsNullOrWhiteSpace($values["FEMAG_COMMERCIAL_AGENT_LOG_FILE"])) {
     $values["FEMAG_COMMERCIAL_AGENT_LOG_FILE"] = "C:\ProgramData\FEMAG\logs\commercial_agent.log"
 }

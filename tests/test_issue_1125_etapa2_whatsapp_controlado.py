@@ -85,6 +85,7 @@ def _settings(**overrides):
         ai_timeout_seconds=5.0,
         send_mode="pilot",
         allowlist=("5493764000001",),
+        approval_required=False,
         gateway_base_url="https://gateway.test",
         gateway_api_key="secret-test",
         gateway_timeout_seconds=5.0,
