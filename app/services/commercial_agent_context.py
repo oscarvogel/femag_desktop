@@ -90,6 +90,16 @@ class CommercialAgentSettings:
     ai_api_key: str = ""
     ai_enabled: bool = False
 
+    # Transcripción de notas de voz entrantes (#1145). Apagada por defecto:
+    # sin proveedor configurado el agente responde un acuse corto sin IA.
+    transcribe_provider: str = "disabled"
+    transcribe_model: str = "whisper-1"
+    transcribe_base_url: str = "https://api.openai.com/v1"
+    transcribe_api_key: str = ""
+    transcribe_language: str = "es"
+    transcribe_timeout_seconds: float = 60.0
+    transcribe_max_bytes: int = 15 * 1024 * 1024
+
     # Envío controlado por WhatsApp (tramo B2). Por defecto apagado.
     send_mode: str = "off"
     allowlist: tuple[str, ...] = ()
@@ -156,6 +166,10 @@ class CommercialAgentSettings:
         provider = text("FEMAG_COMMERCIAL_AGENT_AI_PROVIDER", "minimax").lower()
         api_key = text("FEMAG_COMMERCIAL_AGENT_AI_API_KEY", "")
         enabled = provider not in {"", "disabled", "none", "off"} and bool(api_key)
+        transcribe_provider = text(
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER", "disabled"
+        ).lower()
+        transcribe_api_key = text("FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY", "")
         instance_id = text("FEMAG_COMMERCIAL_AGENT_INSTANCE_ID", "") or None
         kill_switch = boolean("FEMAG_COMMERCIAL_AGENT_KILL_SWITCH")
         raw_mode = text("FEMAG_COMMERCIAL_AGENT_SEND_MODE", "off").lower()
@@ -188,6 +202,27 @@ class CommercialAgentSettings:
             ).rstrip("/"),
             ai_api_key=api_key,
             ai_enabled=enabled,
+            transcribe_provider=transcribe_provider or "disabled",
+            transcribe_model=text(
+                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL", "whisper-1"
+            ),
+            transcribe_base_url=text(
+                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL",
+                "https://api.openai.com/v1",
+            ).rstrip("/"),
+            transcribe_api_key=transcribe_api_key,
+            transcribe_language=text(
+                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_LANGUAGE", "es"
+            ),
+            transcribe_timeout_seconds=max(
+                1.0,
+                number("FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_TIMEOUT_SECONDS", 60.0),
+            ),
+            transcribe_max_bytes=max(
+                1, integer("FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MAX_MB", 15)
+            )
+            * 1024
+            * 1024,
             send_mode=send_mode,
             allowlist=items("FEMAG_COMMERCIAL_AGENT_ALLOWLIST"),
             gateway_base_url=text(
@@ -242,6 +277,15 @@ class CommercialAgentSettings:
             and not self.kill_switch
         )
 
+    @property
+    def transcribe_enabled(self) -> bool:
+        """Verdadero solo si hay proveedor de transcripción y clave."""
+
+        return (
+            self.transcribe_provider not in {"", "disabled", "none", "off"}
+            and bool(self.transcribe_api_key)
+        )
+
 
 def build_ai_provider(settings: CommercialAgentSettings):
     """Proveedor de IA según la configuración; apagado si falta la clave."""
@@ -259,6 +303,29 @@ def build_ai_provider(settings: CommercialAgentSettings):
             model=settings.ai_model,
             base_url=settings.ai_base_url,
             api_key=settings.ai_api_key,
+        )
+    )
+
+
+def build_transcription_provider(settings: CommercialAgentSettings):
+    """Proveedor de transcripción según la configuración; apagado si falta clave."""
+
+    from app.services.audio_transcription import (
+        DisabledTranscriptionProvider,
+        OpenAICompatibleTranscriptionProvider,
+        TranscriptionConfig,
+    )
+
+    if not settings.transcribe_enabled:
+        return DisabledTranscriptionProvider()
+    if settings.transcribe_provider != "openai_compatible":
+        return DisabledTranscriptionProvider()
+    return OpenAICompatibleTranscriptionProvider(
+        TranscriptionConfig(
+            model=settings.transcribe_model,
+            base_url=settings.transcribe_base_url,
+            api_key=settings.transcribe_api_key,
+            language=settings.transcribe_language,
         )
     )
 

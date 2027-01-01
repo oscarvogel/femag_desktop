@@ -158,13 +158,32 @@ class FakeGateway:
 
     configured = True
 
-    def __init__(self, *, send_results=None, inbound_pages=None, get_results=None):
+    def __init__(
+        self, *, send_results=None, inbound_pages=None, get_results=None, media=None
+    ):
         self.sent: list[dict] = []
         self.list_calls: list[dict] = []
         self.get_calls: list[str] = []
+        self.download_calls: list[str] = []
         self.send_results = list(send_results or [])
         self.inbound_pages = list(inbound_pages or [])
         self.get_results = dict(get_results or {})
+        self.media = dict(media or {})
+
+    def download_media(self, message_id):
+        """Descarga simulada: ``media[id]`` es ``(bytes, content_type)`` o excepción."""
+
+        from app.services.whatsapp_api_client import WhatsAppApiError
+
+        self.download_calls.append(message_id)
+        entry = self.media.get(message_id)
+        if isinstance(entry, Exception):
+            raise entry
+        if entry is None:
+            raise WhatsAppApiError(
+                "Multimedia persistida inexistente.", status_code=404
+            )
+        return entry
 
     def send_text(self, *, phone, message, external_ref=None):
         self.sent.append(
@@ -202,13 +221,14 @@ class FakeGateway:
         return dict(result or {})
 
 
-def _messaging(settings, *, gateway=None, ai_provider=None):
+def _messaging(settings, *, gateway=None, ai_provider=None, transcription_provider=None):
     from app.services.commercial_agent_messaging import CommercialMessagingService
 
     return CommercialMessagingService(
         settings,
         gateway=gateway or FakeGateway(),
         ai_provider=ai_provider,
+        transcription_provider=transcription_provider,
     )
 
 
@@ -714,6 +734,54 @@ def _inbound(
     return payload
 
 
+def _audio_inbound(
+    item_id="GW-PTT-1",
+    *,
+    created_at="2026-12-29T15:05:00.000Z",
+    **extra,
+):
+    """Audio/PTT como lo serializa el gateway: media sin campo ``message``."""
+
+    item = _inbound(
+        item_id,
+        created_at=created_at,
+        type="media",
+        mediaType="audio",
+        mimeType="audio/ogg",
+        status="received",
+        **extra,
+    )
+    item.pop("message", None)
+    return item
+
+
+def _media_inbound(
+    item_id,
+    *,
+    media_type="image",
+    mime_type="image/jpeg",
+    caption=None,
+    created_at="2026-12-29T15:05:00.000Z",
+    **extra,
+):
+    """Imagen/documento entrante sin ``message``; el texto va en ``caption``."""
+
+    item = _inbound(
+        item_id,
+        text="",
+        created_at=created_at,
+        type="media",
+        mediaType=media_type,
+        mimeType=mime_type,
+        status="received",
+    )
+    item.pop("message", None)
+    if caption is not None:
+        item["caption"] = caption
+    item.update(extra)
+    return item
+
+
 def test_poll_procesa_entrante_de_conversacion_abierta(db):
     from app.models.commercial_agent import (
         CommercialGatewayCheckpoint,
@@ -957,6 +1025,415 @@ def test_poll_error_del_gateway_no_escribe_checkpoint(db):
 # ---------------------------------------------------------------------------
 # Estado de envíos
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Notas de voz y multimedia entrante (#1145)
+# ---------------------------------------------------------------------------
+
+
+def test_poll_audio_se_transcribe_y_responde(db):
+    from app.models.commercial_agent import (
+        CommercialGatewayCheckpoint,
+        CommercialMessage,
+    )
+    from test_issue_1145_transcripcion_audio import FakeTranscriptionProvider
+
+    client = _mkclient()
+    conversation = _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[([_audio_inbound("GW-PTT-1")], {"hasMore": False})],
+        media={"GW-PTT-1": (b"OggS-audio", "audio/ogg")},
+    )
+    transcription = FakeTranscriptionProvider(["¿Me pasás el precio de la bolsa?"])
+    provider = _provider(_reply())
+    service = _messaging(
+        _settings(
+            transcribe_provider="openai_compatible",
+            transcribe_api_key="clave-transcripcion",
+        ),
+        gateway=gateway,
+        ai_provider=provider,
+        transcription_provider=transcription,
+    )
+
+    result = service.poll_inbound(now=NOW)
+
+    assert result["estado"] == "ok"
+    assert result["leidos"] == 1
+    assert result["procesados"] == 1
+    assert result["respuestas"] == 1
+    assert result["acuses_audio"] == 0
+    assert result["omitidos"] == []
+    assert result["errores"] == []
+    assert gateway.download_calls == ["GW-PTT-1"]
+    assert transcription.calls == 1
+    assert transcription.audios[0]["mimetype"] == "audio/ogg"
+    assert provider.calls == 1
+    assert "¿Me pasás el precio de la bolsa?" in str(provider.requests[0].messages)
+
+    inbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.dedupe_key == "gw:GW-PTT-1")
+        .first()
+    )
+    assert inbound is not None
+    assert inbound.direction == "inbound"
+    assert inbound.role == "cliente"
+    assert inbound.body == "¿Me pasás el precio de la bolsa?"
+    assert inbound.payload["tipo"] == "audio"
+    assert inbound.payload["media_type"] == "audio"
+    assert inbound.payload["mime_type"] == "audio/ogg"
+    assert inbound.payload["transcripcion"]["proveedor"] == "fake-transcription"
+    assert inbound.payload["transcripcion"]["modelo"] == "whisper-fake"
+    outbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.direction == "outbound")
+        .first()
+    )
+    assert outbound is not None
+    assert outbound.status == "borrador"
+    assert outbound.seq > inbound.seq
+    assert outbound.body == (
+        "Hola, soy la asistente comercial de Gabriela en FEMAG. "
+        "¿Le paso el precio vigente?"
+    )
+    conversation = conversation.__class__.get_by_id(conversation.id)
+    assert conversation.last_inbound_at is not None
+    checkpoint = CommercialGatewayCheckpoint.get_or_none()
+    assert checkpoint is not None
+    assert checkpoint.last_message_id == "GW-PTT-1"
+
+    # Segundo poll con el mismo audio: deduplica sin volver a transcribir.
+    second = service.poll_inbound(now=NOW)
+    assert second["duplicados"] == 1
+    assert transcription.calls == 1
+    assert provider.calls == 1
+    assert CommercialMessage.select().count() == 2
+
+
+def test_poll_audio_sin_transcripcion_configurada_responde_acuse(db):
+    from app.models.commercial_agent import CommercialMessage
+    from app.services.commercial_conversation_service import (
+        AUDIO_ACK_TEXT,
+        AUDIO_UNTRANSCRIBED_BODY,
+    )
+
+    client = _mkclient()
+    conversation = _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[([_audio_inbound("GW-PTT-2")], {"hasMore": False})]
+    )
+    provider = _provider()
+    service = _messaging(_settings(), gateway=gateway, ai_provider=provider)
+
+    result = service.poll_inbound(now=NOW)
+
+    assert result["procesados"] == 1
+    assert result["acuses_audio"] == 1
+    assert result["respuestas"] == 0
+    assert result["errores"] == []
+    assert result["omitidos"] == []
+    assert provider.calls == 0
+    assert gateway.download_calls == []
+    inbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.dedupe_key == "gw:GW-PTT-2")
+        .first()
+    )
+    assert inbound is not None
+    assert inbound.body == AUDIO_UNTRANSCRIBED_BODY
+    assert inbound.payload["tipo"] == "audio"
+    assert inbound.payload["media_type"] == "audio"
+    assert inbound.payload["transcripcion"]["estado"] == "deshabilitada"
+    assert inbound.payload["transcripcion"]["error"] is None
+    outbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.direction == "outbound")
+        .first()
+    )
+    assert outbound is not None
+    assert outbound.body == AUDIO_ACK_TEXT
+    assert outbound.status == "borrador"
+    assert outbound.payload["objetivo"] == "acuse_audio"
+    assert outbound.payload["motivo"] == "transcripcion_deshabilitada"
+    assert outbound.seq > inbound.seq
+    conversation = conversation.__class__.get_by_id(conversation.id)
+    assert conversation.last_inbound_at is not None
+
+    # El acuse sale por el outbox en pilot respetando allowlist.
+    dispatched = service.dispatch_outbox(now=NOW)
+    assert dispatched["enviados"] == 1
+    assert gateway.sent[0]["phone"] == "5493764000001"
+    assert gateway.sent[0]["message"] == AUDIO_ACK_TEXT
+
+
+def test_poll_audio_repetido_solo_un_acuse_por_dia(db):
+    from app.models.commercial_agent import CommercialMessage
+    from app.services.commercial_conversation_service import AUDIO_ACK_TEXT
+
+    client = _mkclient()
+    _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[
+            (
+                [
+                    _audio_inbound("GW-PTT-3", created_at="2026-12-29T15:05:00.000Z"),
+                    _audio_inbound("GW-PTT-4", created_at="2026-12-29T15:06:00.000Z"),
+                ],
+                {"hasMore": False},
+            )
+        ]
+    )
+    service = _messaging(_settings(), gateway=gateway, ai_provider=_provider())
+
+    result = service.poll_inbound(now=NOW)
+
+    assert result["acuses_audio"] == 1
+    assert result["procesados"] == 1
+    motivos = {item["id"]: item["motivo"] for item in result["omitidos"]}
+    assert motivos == {"GW-PTT-4": "acuse_audio_ya_creado"}
+    inbounds = list(
+        CommercialMessage.select()
+        .where(CommercialMessage.direction == "inbound")
+        .order_by(CommercialMessage.seq)
+    )
+    assert [row.gateway_message_id for row in inbounds] == [
+        "GW-PTT-3",
+        "GW-PTT-4",
+    ]
+    outbounds = list(
+        CommercialMessage.select().where(
+            CommercialMessage.direction == "outbound"
+        )
+    )
+    assert len(outbounds) == 1
+    assert outbounds[0].body == AUDIO_ACK_TEXT
+
+
+def test_poll_audio_transcripcion_caida_responde_acuse_y_registra_error(db):
+    from app.models.commercial_agent import CommercialMessage
+    from app.services.audio_transcription import TranscriptionConnectionError
+    from test_issue_1145_transcripcion_audio import FakeTranscriptionProvider
+
+    client = _mkclient()
+    _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[([_audio_inbound("GW-PTT-5")], {"hasMore": False})],
+        media={"GW-PTT-5": (b"OggS-audio", "audio/ogg")},
+    )
+    transcription = FakeTranscriptionProvider(
+        [TranscriptionConnectionError("sin red")]
+    )
+    provider = _provider()
+    service = _messaging(
+        _settings(
+            transcribe_provider="openai_compatible",
+            transcribe_api_key="clave",
+        ),
+        gateway=gateway,
+        ai_provider=provider,
+        transcription_provider=transcription,
+    )
+
+    result = service.poll_inbound(now=NOW)
+
+    assert result["acuses_audio"] == 1
+    assert result["respuestas"] == 0
+    assert provider.calls == 0
+    assert transcription.calls == 1
+    assert result["errores"][0]["error"] == "transcripcion_fallida"
+    assert result["errores"][0]["detalle"] == "sin_conexion"
+    inbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.dedupe_key == "gw:GW-PTT-5")
+        .first()
+    )
+    assert inbound.payload["transcripcion"]["estado"] == "error"
+    assert inbound.payload["transcripcion"]["error"] == "sin_conexion"
+    outbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.direction == "outbound")
+        .first()
+    )
+    assert outbound is not None
+    assert outbound.payload["objetivo"] == "acuse_audio"
+    assert outbound.payload["motivo"] == "transcripcion_fallida:sin_conexion"
+
+
+def test_poll_audio_descarga_media_fallida_responde_acuse(db):
+    from app.models.commercial_agent import CommercialMessage
+    from app.services.whatsapp_api_client import WhatsAppApiError
+    from test_issue_1145_transcripcion_audio import FakeTranscriptionProvider
+
+    client = _mkclient()
+    _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[([_audio_inbound("GW-PTT-6")], {"hasMore": False})],
+        media={
+            "GW-PTT-6": WhatsAppApiError(
+                "Multimedia persistida inexistente.", status_code=404
+            )
+        },
+    )
+    transcription = FakeTranscriptionProvider(["no se debe transcribir"])
+    service = _messaging(
+        _settings(
+            transcribe_provider="openai_compatible",
+            transcribe_api_key="clave",
+        ),
+        gateway=gateway,
+        ai_provider=_provider(),
+        transcription_provider=transcription,
+    )
+
+    result = service.poll_inbound(now=NOW)
+
+    assert result["acuses_audio"] == 1
+    assert transcription.calls == 0
+    assert result["errores"][0]["error"] == "transcripcion_fallida"
+    assert result["errores"][0]["detalle"].startswith("descarga:")
+    outbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.direction == "outbound")
+        .first()
+    )
+    assert outbound is not None
+    assert outbound.payload["motivo"].startswith("transcripcion_fallida:descarga:")
+
+
+def test_poll_audio_conversacion_bloqueada_no_transcribe_ni_responde(db):
+    from app.models.commercial_agent import CommercialMessage
+    from test_issue_1145_transcripcion_audio import FakeTranscriptionProvider
+
+    client = _mkclient()
+    _mkconversation(client, status="pausada_humano")
+    gateway = FakeGateway(
+        inbound_pages=[([_audio_inbound("GW-PTT-7")], {"hasMore": False})],
+        media={"GW-PTT-7": (b"OggS-audio", "audio/ogg")},
+    )
+    transcription = FakeTranscriptionProvider()
+    provider = _provider()
+    service = _messaging(
+        _settings(
+            transcribe_provider="openai_compatible",
+            transcribe_api_key="clave",
+        ),
+        gateway=gateway,
+        ai_provider=provider,
+        transcription_provider=transcription,
+    )
+
+    result = service.poll_inbound(now=NOW)
+
+    motivos = {item["id"]: item["motivo"] for item in result["omitidos"]}
+    assert motivos["GW-PTT-7"] == "conversacion_pausada_humano"
+    assert transcription.calls == 0
+    assert gateway.download_calls == []
+    assert provider.calls == 0
+    assert CommercialMessage.select().count() == 0
+
+
+def test_poll_audio_dry_run_no_descarga_ni_transcribe(db):
+    from app.models.commercial_agent import (
+        CommercialGatewayCheckpoint,
+        CommercialMessage,
+    )
+    from test_issue_1145_transcripcion_audio import FakeTranscriptionProvider
+
+    client = _mkclient()
+    _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[([_audio_inbound("GW-PTT-8")], {"hasMore": False})],
+        media={"GW-PTT-8": (b"OggS-audio", "audio/ogg")},
+    )
+    transcription = FakeTranscriptionProvider()
+    service = _messaging(
+        _settings(
+            transcribe_provider="openai_compatible",
+            transcribe_api_key="clave",
+        ),
+        gateway=gateway,
+        ai_provider=_provider(),
+        transcription_provider=transcription,
+    )
+
+    result = service.poll_inbound(now=NOW, dry_run=True)
+
+    assert result["modo"] == "simulacion"
+    assert result["procesaria"][0]["id"] == "GW-PTT-8"
+    assert result["procesaria"][0]["tipo"] == "audio"
+    assert transcription.calls == 0
+    assert gateway.download_calls == []
+    assert CommercialMessage.select().count() == 0
+    assert CommercialGatewayCheckpoint.select().count() == 0
+
+
+def test_poll_imagen_con_caption_se_procesa_como_texto(db):
+    from app.models.commercial_agent import CommercialMessage
+
+    client = _mkclient()
+    _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[
+            (
+                [
+                    _media_inbound(
+                        "GW-IMG-1",
+                        media_type="image",
+                        mime_type="image/jpeg",
+                        caption="¿Me pasás el precio de la bolsa?",
+                    )
+                ],
+                {"hasMore": False},
+            )
+        ]
+    )
+    provider = _provider(_reply())
+    service = _messaging(_settings(), gateway=gateway, ai_provider=provider)
+
+    result = service.poll_inbound(now=NOW)
+
+    assert result["respuestas"] == 1
+    assert result["acuses_audio"] == 0
+    assert result["omitidos"] == []
+    assert provider.calls == 1
+    assert "¿Me pasás el precio de la bolsa?" in str(provider.requests[0].messages)
+    inbound = (
+        CommercialMessage.select()
+        .where(CommercialMessage.dedupe_key == "gw:GW-IMG-1")
+        .first()
+    )
+    assert inbound is not None
+    assert inbound.body == "¿Me pasás el precio de la bolsa?"
+    assert inbound.payload == {
+        "tipo": "multimedia",
+        "media_type": "image",
+        "origen_texto": "caption",
+    }
+
+
+def test_poll_imagen_sin_caption_se_omite_como_multimedia_sin_texto(db):
+    from app.models.commercial_agent import CommercialMessage
+
+    client = _mkclient()
+    _mkconversation(client, status="abierta")
+    gateway = FakeGateway(
+        inbound_pages=[
+            ([_media_inbound("GW-IMG-2", media_type="image")], {"hasMore": False})
+        ]
+    )
+    provider = _provider()
+    service = _messaging(_settings(), gateway=gateway, ai_provider=provider)
+
+    result = service.poll_inbound(now=NOW)
+
+    assert result["procesados"] == 0
+    assert provider.calls == 0
+    assert result["omitidos"] == [
+        {"id": "GW-IMG-2", "motivo": "multimedia_sin_texto", "media_type": "image"}
+    ]
+    assert CommercialMessage.select().count() == 0
 
 
 def test_sync_status_actualiza_entregado_y_fallido(db):

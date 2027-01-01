@@ -40,6 +40,7 @@ from app.services.commercial_agent_context import (
     SEND_MODES,
     CommercialAgentSettings,
     argentina_now,
+    build_transcription_provider,
 )
 from app.services.commercial_agent_gateway import CommercialAgentGateway
 from app.services.commercial_conversation_service import (
@@ -216,6 +217,7 @@ class CommercialMessagingService:
         gateway: CommercialAgentGateway | None = None,
         conversation_service: CommercialConversationService | None = None,
         ai_provider=None,
+        transcription_provider=None,
     ):
         self.settings = settings or CommercialAgentSettings.from_env()
         self.gateway = gateway or CommercialAgentGateway(self.settings)
@@ -223,6 +225,7 @@ class CommercialMessagingService:
             self.settings
         )
         self.ai_provider = ai_provider
+        self.transcription_provider = transcription_provider
 
     # -- auditoría ------------------------------------------------------
 
@@ -781,6 +784,7 @@ class CommercialMessagingService:
             "escaladas": 0,
             "opt_out": 0,
             "duplicados": 0,
+            "acuses_audio": 0,
             "procesaria": [],
             "omitidos": [],
             "errores": [],
@@ -816,8 +820,27 @@ class CommercialMessagingService:
                 continue
             raw_text = item.get("message")
             text = raw_text.strip() if isinstance(raw_text, str) else ""
-            if not text:
-                result["omitidos"].append({"id": item_id, "motivo": "sin_texto"})
+            media_type = str(item.get("mediaType") or "").strip().lower()
+            raw_caption = item.get("caption")
+            caption = raw_caption.strip() if isinstance(raw_caption, str) else ""
+            inbound_meta: dict | None = None
+            if not text and caption:
+                # Imagen/documento con epígrafe: el caption es texto del cliente.
+                text = caption
+                inbound_meta = {
+                    "tipo": "multimedia",
+                    "media_type": media_type or None,
+                    "origen_texto": "caption",
+                }
+            is_audio = not text and media_type == "audio"
+            if not text and not is_audio:
+                entry = {
+                    "id": item_id,
+                    "motivo": "multimedia_sin_texto" if media_type else "sin_texto",
+                }
+                if media_type:
+                    entry["media_type"] = media_type
+                result["omitidos"].append(entry)
                 _advance(item_id, created_at)
                 continue
             dedupe_key = f"gw:{item_id}"
@@ -872,24 +895,35 @@ class CommercialMessagingService:
                 _advance(item_id, created_at)
                 continue
             if dry_run:
-                result["procesaria"].append(
-                    {
-                        "id": item_id,
-                        "cliente_id": client.id,
-                        "conversacion_id": conversation.id,
-                    }
-                )
+                entry = {
+                    "id": item_id,
+                    "cliente_id": client.id,
+                    "conversacion_id": conversation.id,
+                }
+                if is_audio:
+                    entry["tipo"] = "audio"
+                result["procesaria"].append(entry)
                 continue
             try:
-                reply = self.conversations.reply_to_inbound(
-                    text=text,
-                    client_id=client.id,
-                    conversation_id=conversation.id,
-                    save=True,
-                    provider=self.ai_provider,
-                    gateway_message_id=item_id,
-                    now=created_at,
-                )
+                if is_audio:
+                    reply = self._handle_inbound_audio(
+                        item=item,
+                        item_id=item_id,
+                        client=client,
+                        conversation=conversation,
+                        created_at=created_at,
+                    )
+                else:
+                    reply = self.conversations.reply_to_inbound(
+                        text=text,
+                        client_id=client.id,
+                        conversation_id=conversation.id,
+                        save=True,
+                        provider=self.ai_provider,
+                        gateway_message_id=item_id,
+                        now=created_at,
+                        inbound_meta=inbound_meta,
+                    )
             except Exception as exc:  # noqa: BLE001 - no avanzar sobre el fallo
                 logger.warning(
                     "commercial_agent_poll_error mensaje=%s tipo=%s",
@@ -901,6 +935,14 @@ class CommercialMessagingService:
                 )
                 break
             estado = reply.get("estado")
+            if reply.get("transcripcion_error"):
+                result["errores"].append(
+                    {
+                        "id": item_id,
+                        "error": "transcripcion_fallida",
+                        "detalle": reply["transcripcion_error"],
+                    }
+                )
             if estado == "omitida":
                 result["omitidos"].append(
                     {"id": item_id, "motivo": reply.get("motivo")}
@@ -913,6 +955,9 @@ class CommercialMessagingService:
             elif estado == "ok":
                 result["procesados"] += 1
                 result["respuestas"] += 1
+            elif estado == "acuse_audio":
+                result["procesados"] += 1
+                result["acuses_audio"] += 1
             elif estado in {"escalar", "invalida"}:
                 result["procesados"] += 1
                 result["escaladas"] += 1
@@ -951,6 +996,144 @@ class CommercialMessagingService:
             and (advance_to != previous_to or advance_id != previous_id)
         )
         return result
+
+    def _transcription_provider(self):
+        if self.transcription_provider is not None:
+            return self.transcription_provider
+        return build_transcription_provider(self.settings)
+
+    def _handle_inbound_audio(
+        self,
+        *,
+        item: dict,
+        item_id: str,
+        client: Client,
+        conversation: CommercialConversation,
+        created_at: datetime,
+    ) -> dict:
+        """Procesa una nota de voz: transcribe y responde o deja acuse corto.
+
+        Con proveedor de transcripción configurado descarga el audio del
+        gateway y pasa el texto por el mismo contrato que un mensaje escrito.
+        Si no hay proveedor, o la descarga/transcripción falla, responde el
+        acuse corto sin IA (una vez por día) y deja el motivo en
+        ``transcripcion_error`` para que el polling lo informe en ``errores``.
+        """
+
+        mime_type = item.get("mimeType")
+        meta = {
+            "tipo": "audio",
+            "media_type": "audio",
+            "mime_type": mime_type,
+        }
+        provider = self._transcription_provider()
+        enabled = bool(getattr(provider, "enabled", False))
+        transcript = ""
+        transcription_error: str | None = None
+
+        if enabled:
+            audio: bytes = b""
+            try:
+                audio, content_type = self.gateway.download_media(item_id)
+            except WhatsAppApiError as exc:
+                transcription_error = f"descarga:{str(exc)[:120]}"
+                logger.warning(
+                    "commercial_agent_audio_download_error mensaje=%s tipo=%s",
+                    item_id,
+                    type(exc).__name__,
+                )
+            else:
+                if not audio:
+                    transcription_error = "audio_vacio"
+                elif len(audio) > self.settings.transcribe_max_bytes:
+                    transcription_error = "audio_grande"
+                else:
+                    try:
+                        result = provider.transcribe(
+                            audio,
+                            mimetype=(
+                                content_type
+                                or mime_type
+                                or "application/octet-stream"
+                            ),
+                            timeout=self.settings.transcribe_timeout_seconds,
+                        )
+                        transcript = (
+                            getattr(result, "text", "") or ""
+                        ).strip()
+                        if not transcript:
+                            transcription_error = "transcripcion_vacia"
+                    except Exception as exc:  # noqa: BLE001 - el audio no se pierde
+                        transcription_error = getattr(
+                            exc, "code", type(exc).__name__
+                        )
+                        logger.warning(
+                            "commercial_agent_audio_transcribe_error "
+                            "mensaje=%s tipo=%s",
+                            item_id,
+                            type(exc).__name__,
+                        )
+
+        if transcript:
+            meta["transcripcion"] = {
+                "proveedor": getattr(provider, "name", ""),
+                "modelo": getattr(provider, "model", ""),
+                "caracteres": len(transcript),
+            }
+            reply = self.conversations.reply_to_inbound(
+                text=transcript,
+                client_id=client.id,
+                conversation_id=conversation.id,
+                save=True,
+                provider=self.ai_provider,
+                gateway_message_id=item_id,
+                now=created_at,
+                inbound_meta=meta,
+            )
+            if reply.get("estado") == "omitida" and reply.get("motivo") in {
+                "mensaje_vacio",
+                "mensaje_largo",
+            }:
+                # La transcripción no cumple el contrato de texto: va acuse.
+                meta["transcripcion"] = {
+                    "proveedor": getattr(provider, "name", ""),
+                    "modelo": getattr(provider, "model", ""),
+                    "estado": "rechazada",
+                    "motivo": reply.get("motivo"),
+                }
+                ack = self.conversations.acknowledge_audio_inbound(
+                    client_id=client.id,
+                    conversation_id=conversation.id,
+                    save=True,
+                    gateway_message_id=item_id,
+                    now=created_at,
+                    inbound_meta=meta,
+                    reason=f"transcripcion_rechazada:{reply.get('motivo')}",
+                )
+                ack["transcripcion_error"] = "transcripcion_rechazada"
+                return ack
+            return reply
+
+        meta["transcripcion"] = {
+            "estado": "deshabilitada" if not enabled else "error",
+            "error": transcription_error,
+        }
+        ack = self.conversations.acknowledge_audio_inbound(
+            client_id=client.id,
+            conversation_id=conversation.id,
+            save=True,
+            gateway_message_id=item_id,
+            now=created_at,
+            inbound_meta=meta,
+            reason=(
+                "transcripcion_deshabilitada"
+                if not enabled
+                else f"transcripcion_fallida:{transcription_error}"
+            ),
+        )
+        if transcription_error:
+            ack["transcripcion_error"] = transcription_error
+        return ack
 
     # -- pausa humana -----------------------------------------------------
 

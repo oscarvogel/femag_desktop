@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.models.commercial_agent import (
     CommercialConversation,
@@ -51,6 +51,14 @@ DEFAULT_ACTOR = "agente_comercial"
 AI_FEATURE = "comercial_whatsapp"
 AI_WORKSTATION = "agente-comercial"
 MAX_INBOUND_CHARS = 4000
+#: Cuerpo guardado para un entrante de audio que no se pudo transcribir. Deja
+#: constancia en el historial sin inventar contenido.
+AUDIO_UNTRANSCRIBED_BODY = "[nota de voz sin transcribir]"
+#: Acuse corto (sin IA) cuando el audio no se puede transcribir.
+AUDIO_ACK_TEXT = (
+    "Por ahora no puedo escuchar notas de voz. ¿Me escribís el mensaje?"
+)
+ACUSE_AUDIO_OBJETIVO = "acuse_audio"
 
 _OPT_OUT_PATTERNS = (
     re.compile(
@@ -858,8 +866,14 @@ class CommercialConversationService:
         provider=None,
         gateway_message_id: str | None = None,
         now: datetime | None = None,
+        inbound_meta: dict | None = None,
     ) -> dict:
-        """Procesa un mensaje entrante del cliente y redacta la respuesta."""
+        """Procesa un mensaje entrante del cliente y redacta la respuesta.
+
+        ``inbound_meta`` se guarda en el ``payload`` del entrante (por ejemplo
+        el ``mediaType`` y la transcripción de una nota de voz); no se le pasa
+        a la IA como hechos, sólo explica el origen del texto.
+        """
 
         if not isinstance(text, str) or not text.strip():
             return {"estado": "omitida", "motivo": "mensaje_vacio"}
@@ -950,6 +964,7 @@ class CommercialConversationService:
                     inbound = self._persist_inbound(
                         conversation, text, gateway_message_id=gateway_message_id,
                         now=now, seq=self._next_seq(conversation),
+                        payload=inbound_meta,
                     )
                     conversation.status = CommercialConversation.STATUS_OPT_OUT
                     conversation.closed_reason = "opt_out"
@@ -1020,6 +1035,7 @@ class CommercialConversationService:
                     gateway_message_id=gateway_message_id,
                     now=now,
                     seq=self._next_seq(conversation),
+                    payload=inbound_meta,
                 )
 
         ai = self._complete(
@@ -1125,6 +1141,183 @@ class CommercialConversationService:
                 result["senales_guardadas"] = []
         return result
 
+    # -- audio entrante sin transcripción (#1145) ------------------------
+
+    @staticmethod
+    def _acuse_audio_ya_creado(
+        conversation: CommercialConversation, now: datetime
+    ) -> bool:
+        """¿Ya se creó hoy un acuse de audio en esta conversación?"""
+
+        local = argentina_now(now)
+        start_local = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        start_utc = start_local.astimezone(timezone.utc)
+        end_utc = (start_local + timedelta(days=1)).astimezone(timezone.utc)
+        rows = CommercialMessage.select().where(
+            (CommercialMessage.conversation == conversation)
+            & (CommercialMessage.direction == CommercialMessage.DIRECTION_OUTBOUND)
+            & (CommercialMessage.created_at >= start_utc)
+            & (CommercialMessage.created_at < end_utc)
+        )
+        for row in rows:
+            payload = row.payload if isinstance(row.payload, dict) else {}
+            if payload.get("objetivo") == ACUSE_AUDIO_OBJETIVO:
+                return True
+        return False
+
+    def acknowledge_audio_inbound(
+        self,
+        *,
+        client_id: int | None = None,
+        conversation_id: int | None = None,
+        save: bool = False,
+        gateway_message_id: str | None = None,
+        now: datetime | None = None,
+        inbound_meta: dict | None = None,
+        reason: str = "transcripcion_deshabilitada",
+    ) -> dict:
+        """Registra un audio que no se pudo transcribir y redacta un acuse.
+
+        No consulta a la IA: crea un borrador con el texto fijo y el outbox
+        lo envía con las mismas reglas (modo, allowlist, horario y topes).
+        Máximo un acuse por conversación y día (hora de Argentina); los audios
+        siguientes se persisten como entrantes sin generar otro borrador.
+        """
+
+        mode = "guardado" if save else "simulacion"
+        conversation = None
+        if conversation_id is not None:
+            conversation = CommercialConversation.get_or_none(
+                CommercialConversation.id == conversation_id
+            )
+            if conversation is None:
+                raise ValueError(f"Conversación inexistente: {conversation_id}")
+            if client_id is not None and conversation.client_id != client_id:
+                raise ValueError("La conversación no pertenece al cliente indicado.")
+            client_id = conversation.client_id
+        if client_id is None:
+            raise ValueError("Falta client_id o conversation_id.")
+
+        client = Client.get_or_none(Client.id == client_id)
+        if client is None:
+            raise ValueError(f"Cliente inexistente: {client_id}")
+        base = {
+            "modo": mode,
+            "objetivo": ACUSE_AUDIO_OBJETIVO,
+            "cliente_id": client.id,
+            "cliente_nombre": client.name,
+            "conversacion_id": conversation.id if conversation else None,
+            "motivo": reason,
+        }
+        if not client.active:
+            return {**base, "estado": "omitida", "motivo": "cliente_inactivo"}
+
+        if conversation is None:
+            conversation = (
+                CommercialConversation.select()
+                .where(CommercialConversation.client_id == client.id)
+                .order_by(CommercialConversation.id.desc())
+                .first()
+            )
+            if conversation is not None and conversation.client_id != client.id:
+                conversation = None
+            else:
+                base["conversacion_id"] = (
+                    conversation.id if conversation else None
+                )
+
+        if conversation is not None and conversation.status in CommercialConversation.BLOCKED_STATUSES:
+            return {
+                **base,
+                "estado": "omitida",
+                "motivo": f"conversacion_{conversation.status}",
+            }
+        if (
+            conversation is not None
+            and conversation.status == CommercialConversation.STATUS_DRAFT
+            and save
+        ):
+            return {**base, "estado": "omitida", "motivo": "conversacion_borrador"}
+        if save and conversation is None:
+            return {**base, "estado": "omitida", "motivo": "sin_conversacion"}
+
+        if conversation is not None and gateway_message_id:
+            dedupe = f"gw:{gateway_message_id}"
+            if (
+                CommercialMessage.select()
+                .where(CommercialMessage.dedupe_key == dedupe)
+                .first()
+                is not None
+            ):
+                return {
+                    **base,
+                    "estado": "duplicado",
+                    "motivo": "mensaje_ya_procesado",
+                }
+
+        if not save or conversation is None:
+            return {
+                **base,
+                "estado": "acuse_audio",
+                "accion": "responder",
+                "mensaje": AUDIO_ACK_TEXT,
+            }
+
+        reference = _as_utc(now) or datetime.now(timezone.utc)
+        with _atomic():
+            seq = self._next_seq(conversation)
+            inbound = self._persist_inbound(
+                conversation,
+                AUDIO_UNTRANSCRIBED_BODY,
+                gateway_message_id=gateway_message_id,
+                now=now,
+                seq=seq,
+                payload=inbound_meta,
+            )
+            conversation.last_inbound_at = inbound.created_at
+            if self._acuse_audio_ya_creado(conversation, reference):
+                conversation.save()
+                return {
+                    **base,
+                    "estado": "omitida",
+                    "motivo": "acuse_audio_ya_creado",
+                    "mensaje_id": inbound.id,
+                }
+            outbound_extra = {"created_at": now} if now is not None else {}
+            outbound = CommercialMessage.create(
+                conversation=conversation,
+                direction=CommercialMessage.DIRECTION_OUTBOUND,
+                role=CommercialMessage.ROLE_ASSISTANT,
+                body=AUDIO_ACK_TEXT,
+                seq=seq + 1,
+                status=CommercialMessage.STATUS_DRAFT,
+                dedupe_key=f"out:{conversation.conversation_key}:{seq + 1}",
+                payload={
+                    "objetivo": ACUSE_AUDIO_OBJETIVO,
+                    "motivo": reason,
+                    "gateway_message_id": gateway_message_id,
+                },
+                **outbound_extra,
+            )
+            conversation.save()
+            self._audit(
+                "acuse de audio",
+                conversation.conversation_key,
+                new_value={
+                    "mensaje_id": inbound.id,
+                    "respuesta_id": outbound.id,
+                    "motivo": reason,
+                },
+            )
+        return {
+            **base,
+            "estado": "acuse_audio",
+            "accion": "responder",
+            "mensaje": AUDIO_ACK_TEXT,
+            "mensaje_id": inbound.id,
+            "respuesta_id": outbound.id,
+        }
+
     def _persist_inbound(
         self,
         conversation: CommercialConversation,
@@ -1133,6 +1326,7 @@ class CommercialConversationService:
         gateway_message_id: str | None,
         now: datetime | None,
         seq: int,
+        payload: dict | None = None,
     ) -> CommercialMessage:
         dedupe = (
             f"gw:{gateway_message_id}"
@@ -1149,7 +1343,7 @@ class CommercialConversationService:
             status=CommercialMessage.STATUS_RECEIVED,
             dedupe_key=dedupe,
             gateway_message_id=gateway_message_id,
-            payload={},
+            payload=dict(payload or {}),
             **extra,
         )
 
