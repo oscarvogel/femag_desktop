@@ -242,9 +242,10 @@ El polling interpreta cada entrante así:
      descarga el adjunto con
      `GET /api/v1/instances/:instanceId/messages/:messageId/media` (scope
      `logs:read`, tope `TRANSCRIBE_MAX_MB`), lo transcribe con el proveedor
-     compatible OpenAI (`POST /audio/transcriptions`, `language=es` por
-     defecto) y pasa el texto por el mismo contrato que un mensaje escrito
-     (`reply_to_inbound`), con `payload` del entrante:
+     configurado —compatible OpenAI (`POST /audio/transcriptions`) o MiniMax
+     ASR (`provider=minimax`, `POST /speech_to_text`, modelo `asr-1.0`)— con
+     `language=es` por defecto y pasa el texto por el mismo contrato que un
+     mensaje escrito (`reply_to_inbound`), con `payload` del entrante:
      `{"tipo": "audio", "media_type": "audio", "mime_type": ..., "transcripcion": {"proveedor", "modelo", "caracteres"}}`.
      La respuesta sigue el circuito de siempre: borrador → outbox
      (modo/allowlist/horario/topes) → envío en `pilot`.
@@ -385,9 +386,9 @@ python -m app.jobs.commercial_agent metrics --days 30
 | `FEMAG_COMMERCIAL_AGENT_AI_MODEL` | `MiniMax-M3.1-Flash` | Modelo |
 | `FEMAG_COMMERCIAL_AGENT_AI_BASE_URL` | `https://api.minimax.io/v1` | Endpoint compatible OpenAI |
 | `FEMAG_COMMERCIAL_AGENT_AI_TIMEOUT_SECONDS` | 30 | Tiempo máximo de la llamada |
-| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER` | `disabled` | Transcripción de notas de voz: `disabled` u `openai_compatible` (`/audio/transcriptions`) |
-| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL` | `https://api.openai.com/v1` | Endpoint compatible OpenAI del proveedor de transcripción |
-| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL` | `whisper-1` | Modelo de transcripción |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER` | `disabled` | Transcripción de notas de voz: `disabled`, `openai_compatible` (`/audio/transcriptions`) o `minimax` (`/speech_to_text`) |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL` | `https://api.openai.com/v1` (`https://api.minimax.io/v1` con `provider=minimax`) | Endpoint del proveedor de transcripción |
+| `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL` | `whisper-1` (`asr-1.0` con `provider=minimax`) | Modelo de transcripción |
 | `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY` | (vacía) | Clave del proveedor de transcripción; sin clave queda apagada y se responde el acuse |
 | `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_LANGUAGE` | `es` | Idioma que se envía al proveedor |
 | `FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_TIMEOUT_SECONDS` | 60 | Tiempo máximo de la transcripción |
@@ -473,12 +474,16 @@ proveedor simulados):
 - `sync-status` actualiza entregado y fallido; métricas y listado de
   escalaciones; parser de los comandos CLI nuevos.
 
-`tests/test_issue_1145_transcripcion_audio.py` (18 tests): puerto y adaptador
+`tests/test_issue_1145_transcripcion_audio.py` (23 tests): puerto y adaptador
 compatible OpenAI (URL, headers, campos, archivo, timeout, respuesta sin texto,
 audio vacío, multipart, errores HTTP 401/500, conexión, timeout y JSON
-inválido), parseo de `TRANSCRIBE_*` y `build_transcription_provider`, y
-`WhatsAppApiClient.download_media` (URL con id escapado, headers, tope de
-tamaño por `Content-Length` y por bytes leídos, archivo vacío y 404).
+inválido), adaptador MiniMax ASR (#1147: URL `/speech_to_text`, campos
+`model`/`language`/`response_format`, texto vacío, error `base_resp` con HTTP
+200 y con HTTP 401, defaults `https://api.minimax.io/v1` + `asr-1.0` y
+selección del proveedor), parseo de `TRANSCRIBE_*` y
+`build_transcription_provider`, y `WhatsAppApiClient.download_media` (URL con
+id escapado, headers, tope de tamaño por `Content-Length` y por bytes leídos,
+archivo vacío y 404).
 
 ## Pruebas de la agenda de seguimientos
 

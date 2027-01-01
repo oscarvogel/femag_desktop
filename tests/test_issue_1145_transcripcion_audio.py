@@ -1,9 +1,10 @@
-"""Transcripción de notas de voz del agente comercial — #1145.
+"""Transcripción de notas de voz del agente comercial — #1145 / #1147.
 
 Cubre el puerto ``TranscriptionProvider``, el adaptador compatible OpenAI
-(``/audio/transcriptions``), el parseo de configuración, la descarga de
-multimedia entrante del gateway y el fake reutilizable por los tests de
-polling. Sin red real: transporte y ``urlopen`` se reemplazan.
+(``/audio/transcriptions``), el adaptador MiniMax ASR (``/speech_to_text``),
+el parseo de configuración, la descarga de multimedia entrante del gateway y
+el fake reutilizable por los tests de polling. Sin red real: transporte y
+``urlopen`` se reemplazan.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import pytest
 
 from app.services.audio_transcription import (
     DisabledTranscriptionProvider,
+    MinimaxTranscriptionProvider,
     OpenAICompatibleTranscriptionProvider,
     TranscriptionConfig,
     TranscriptionConnectionError,
@@ -201,6 +203,123 @@ def test_openai_compatible_audio_vacio_no_llama_transport():
 
 
 # ---------------------------------------------------------------------------
+# Adaptador MiniMax ASR (/speech_to_text) — #1147
+# ---------------------------------------------------------------------------
+
+
+def _minimax_provider(transport=None, **config_overrides):
+    base = dict(
+        model="asr-1.0",
+        base_url="https://api.minimax.test/v1",
+        api_key="SECRETO_CLAVE",
+        language="es",
+    )
+    base.update(config_overrides)
+    config = TranscriptionConfig(**base)
+    if transport is None:
+        return MinimaxTranscriptionProvider(config)
+    return MinimaxTranscriptionProvider(config, transport=transport)
+
+
+def test_minimax_arma_url_headers_campos_y_archivo():
+    captured = {}
+
+    def transport(
+        url, headers, fields, file_field, filename, content_type, audio, timeout
+    ):
+        captured.update(
+            {
+                "url": url,
+                "headers": headers,
+                "fields": fields,
+                "file_field": file_field,
+                "filename": filename,
+                "content_type": content_type,
+                "audio": audio,
+                "timeout": timeout,
+            }
+        )
+        return {
+            "text": "  Ese camión está en el taller.  ",
+            "duration": 2.6865,
+            "trace_id": "0786dc9e96d0ededc62905ceda2ccc2f",
+        }
+
+    provider = _minimax_provider(
+        transport=transport, base_url="https://api.minimax.test/v1/"
+    )
+    result = provider.transcribe(
+        b"OggS-audio", mimetype="audio/ogg; codecs=opus", timeout=30.0
+    )
+
+    assert provider.name == "minimax"
+    assert provider.endpoint_path == "/speech_to_text"
+    assert provider.model == "asr-1.0"
+    assert result.text == "Ese camión está en el taller."
+    assert result.model == "asr-1.0"
+    assert captured["url"] == "https://api.minimax.test/v1/speech_to_text"
+    assert captured["headers"] == {
+        "Authorization": "Bearer SECRETO_CLAVE",
+        "Accept": "application/json",
+    }
+    assert captured["fields"] == {
+        "model": "asr-1.0",
+        "language": "es",
+        "response_format": "json",
+    }
+    assert captured["file_field"] == "file"
+    assert captured["filename"] == "audio.ogg"
+    assert captured["content_type"] == "audio/ogg; codecs=opus"
+    assert captured["audio"] == b"OggS-audio"
+    assert captured["timeout"] == 30.0
+
+
+def test_minimax_texto_vacio_es_error_tipado():
+    def transport(*args):
+        return {"text": "   ", "duration": 2.4865, "trace_id": "x"}
+
+    provider = _minimax_provider(transport=transport)
+    with pytest.raises(TranscriptionInvalidResponseError) as excinfo:
+        provider.transcribe(b"OggS-audio", mimetype="audio/ogg", timeout=5.0)
+    assert "vacía" in str(excinfo.value)
+
+
+def test_minimax_error_base_resp_con_http_200_es_rechazado():
+    def transport(*args):
+        return {
+            "base_resp": {
+                "status_code": 1008,
+                "status_msg": "insufficient balance",
+            }
+        }
+
+    provider = _minimax_provider(transport=transport)
+    with pytest.raises(TranscriptionRejectedError) as excinfo:
+        provider.transcribe(b"OggS-audio", mimetype="audio/ogg", timeout=5.0)
+    assert excinfo.value.code == "rechazado"
+    assert "insufficient balance" in str(excinfo.value)
+
+
+def test_minimax_http_error_con_base_resp_incluye_detalle(monkeypatch):
+    def fake_urlopen(http_request, timeout):
+        raise urllib.error.HTTPError(
+            http_request.full_url,
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(
+                b'{"base_resp": {"status_code": 1004, "status_msg": "invalid api key"}}'
+            ),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    provider = _minimax_provider()
+    with pytest.raises(TranscriptionRejectedError) as excinfo:
+        provider.transcribe(b"OggS-audio", mimetype="audio/ogg", timeout=5.0)
+    assert "invalid api key" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
 # Transporte multipart y errores
 # ---------------------------------------------------------------------------
 
@@ -352,6 +471,55 @@ def test_settings_transcripcion_apagada_por_defecto_y_parseo():
         }
     )
     assert isinstance(build_transcription_provider(unknown), DisabledTranscriptionProvider)
+
+
+def test_settings_minimax_defaults_y_seleccion():
+    from app.services.commercial_agent_context import (
+        CommercialAgentSettings,
+        build_transcription_provider,
+    )
+
+    minimax = CommercialAgentSettings.from_env(
+        {
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "MiniMax",
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY": "clave-minimax",
+        }
+    )
+    assert minimax.transcribe_provider == "minimax"
+    assert minimax.transcribe_base_url == "https://api.minimax.io/v1"
+    assert minimax.transcribe_model == "asr-1.0"
+    assert minimax.transcribe_enabled is True
+    provider = build_transcription_provider(minimax)
+    assert type(provider) is MinimaxTranscriptionProvider
+    assert provider.name == "minimax"
+    assert provider.model == "asr-1.0"
+    assert provider.enabled is True
+    assert provider.config.base_url == "https://api.minimax.io/v1"
+    assert provider.config.language == "es"
+
+    custom = CommercialAgentSettings.from_env(
+        {
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "minimax",
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL": "https://api.minimax.test/v1/",
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL": "asr-2.0",
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY": "clave-minimax",
+            "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_LANGUAGE": "en",
+        }
+    )
+    custom_provider = build_transcription_provider(custom)
+    assert type(custom_provider) is MinimaxTranscriptionProvider
+    assert custom_provider.config.base_url == "https://api.minimax.test/v1"
+    assert custom_provider.model == "asr-2.0"
+    assert custom_provider.config.language == "en"
+
+    # Sin clave, aunque el proveedor sea minimax, queda apagado.
+    sin_clave = CommercialAgentSettings.from_env(
+        {"FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER": "minimax"}
+    )
+    assert sin_clave.transcribe_enabled is False
+    assert isinstance(
+        build_transcription_provider(sin_clave), DisabledTranscriptionProvider
+    )
 
 
 # ---------------------------------------------------------------------------

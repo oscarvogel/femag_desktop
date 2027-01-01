@@ -170,6 +170,14 @@ class CommercialAgentSettings:
             "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_PROVIDER", "disabled"
         ).lower()
         transcribe_api_key = text("FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_API_KEY", "")
+        transcribe_default_base = (
+            "https://api.minimax.io/v1"
+            if transcribe_provider == "minimax"
+            else "https://api.openai.com/v1"
+        )
+        transcribe_default_model = (
+            "asr-1.0" if transcribe_provider == "minimax" else "whisper-1"
+        )
         instance_id = text("FEMAG_COMMERCIAL_AGENT_INSTANCE_ID", "") or None
         kill_switch = boolean("FEMAG_COMMERCIAL_AGENT_KILL_SWITCH")
         raw_mode = text("FEMAG_COMMERCIAL_AGENT_SEND_MODE", "off").lower()
@@ -204,11 +212,12 @@ class CommercialAgentSettings:
             ai_enabled=enabled,
             transcribe_provider=transcribe_provider or "disabled",
             transcribe_model=text(
-                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL", "whisper-1"
+                "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_MODEL",
+                transcribe_default_model,
             ),
             transcribe_base_url=text(
                 "FEMAG_COMMERCIAL_AGENT_TRANSCRIBE_BASE_URL",
-                "https://api.openai.com/v1",
+                transcribe_default_base,
             ).rstrip("/"),
             transcribe_api_key=transcribe_api_key,
             transcribe_language=text(
@@ -312,15 +321,20 @@ def build_transcription_provider(settings: CommercialAgentSettings):
 
     from app.services.audio_transcription import (
         DisabledTranscriptionProvider,
+        MinimaxTranscriptionProvider,
         OpenAICompatibleTranscriptionProvider,
         TranscriptionConfig,
     )
 
     if not settings.transcribe_enabled:
         return DisabledTranscriptionProvider()
-    if settings.transcribe_provider != "openai_compatible":
+    provider_cls = {
+        "openai_compatible": OpenAICompatibleTranscriptionProvider,
+        "minimax": MinimaxTranscriptionProvider,
+    }.get(settings.transcribe_provider)
+    if provider_cls is None:
         return DisabledTranscriptionProvider()
-    return OpenAICompatibleTranscriptionProvider(
+    return provider_cls(
         TranscriptionConfig(
             model=settings.transcribe_model,
             base_url=settings.transcribe_base_url,

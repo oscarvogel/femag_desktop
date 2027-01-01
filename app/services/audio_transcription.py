@@ -1,11 +1,11 @@
 """Transcripción de notas de voz para el agente comercial (#1125 / #1145).
 
 Puerto ``TranscriptionProvider`` para convertir en texto el audio entrante de
-WhatsApp antes de pasarlo por el mismo contrato que un mensaje escrito. El
-adaptador incluido habla con un endpoint compatible OpenAI
-(``POST /audio/transcriptions`` con multipart) y el valor por defecto es
-``DisabledTranscriptionProvider``: sin proveedor configurado la transcripción
-no se intenta y el agente responde un acuse corto.
+WhatsApp antes de pasarlo por el mismo contrato que un mensaje escrito. Hay
+dos adaptadores: compatible OpenAI (``POST /audio/transcriptions`` con
+multipart) y MiniMax ASR (``POST /speech_to_text``, modelo ``asr-1.0``). El
+valor por defecto es ``DisabledTranscriptionProvider``: sin proveedor
+configurado la transcripción no se intenta y el agente responde un acuse corto.
 
 Igual que ``ai_provider.py``, el puerto no importa PyQt, Flask, Peewee ni
 dependencias HTTP externas: sólo la biblioteca estándar.
@@ -130,6 +130,9 @@ def _error_detail(body: bytes) -> str:
             return str(provider_error["message"])[:_MAX_ERROR_DETAIL]
         if isinstance(provider_error, str) and provider_error.strip():
             return provider_error[:_MAX_ERROR_DETAIL]
+        base_resp = payload.get("base_resp")
+        if isinstance(base_resp, dict) and base_resp.get("status_msg"):
+            return str(base_resp["status_msg"])[:_MAX_ERROR_DETAIL]
         if payload.get("message"):
             return str(payload["message"])[:_MAX_ERROR_DETAIL]
     return detail[:_MAX_ERROR_DETAIL]
@@ -227,6 +230,7 @@ class OpenAICompatibleTranscriptionProvider:
     """Proveedor compatible OpenAI (``/audio/transcriptions``)."""
 
     name = "openai_compatible"
+    endpoint_path = "/audio/transcriptions"
 
     def __init__(self, config: TranscriptionConfig, transport=post_multipart):
         self.config = config
@@ -238,6 +242,23 @@ class OpenAICompatibleTranscriptionProvider:
         """Verdadero solo si el proveedor tiene una clave cargada."""
 
         return bool((self.config.api_key or "").strip())
+
+    @staticmethod
+    def _raise_provider_error(payload) -> None:
+        """Error de negocio con HTTP 200 (formato MiniMax ``base_resp``)."""
+
+        if not isinstance(payload, dict):
+            return
+        base_resp = payload.get("base_resp")
+        if not isinstance(base_resp, dict):
+            return
+        code = base_resp.get("status_code")
+        if code in (None, 0, "0"):
+            return
+        detail = str(base_resp.get("status_msg") or code)[:_MAX_ERROR_DETAIL]
+        raise TranscriptionRejectedError(
+            f"El proveedor de transcripción rechazó el audio: {detail}"
+        )
 
     def transcribe(
         self, audio: bytes, *, mimetype: str, timeout: float
@@ -251,7 +272,7 @@ class OpenAICompatibleTranscriptionProvider:
                 "El audio recibido está vacío."
             )
         base_url = (self.config.base_url or "").rstrip("/")
-        url = f"{base_url}/audio/transcriptions"
+        url = f"{base_url}{self.endpoint_path}"
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
             "Accept": "application/json",
@@ -272,6 +293,7 @@ class OpenAICompatibleTranscriptionProvider:
             audio,
             timeout,
         )
+        self._raise_provider_error(payload)
         text = payload.get("text") if isinstance(payload, dict) else None
         if not isinstance(text, str):
             raise TranscriptionInvalidResponseError(
@@ -283,3 +305,17 @@ class OpenAICompatibleTranscriptionProvider:
                 "El proveedor de transcripción devolvió una transcripción vacía."
             )
         return TranscriptionResult(text=text, model=self.model)
+
+
+class MinimaxTranscriptionProvider(OpenAICompatibleTranscriptionProvider):
+    """Proveedor MiniMax ASR (``POST /speech_to_text``, modelo ``asr-1.0``).
+
+    MiniMax no expone ``/audio/transcriptions`` (responde 404): su API de
+    transcripción es ``/v1/speech_to_text`` con el mismo multipart
+    (``file``, ``model``, ``language``, ``response_format=json``) y respuesta
+    ``{"text": ..., "duration": ...}``. Comparte transporte y validaciones con
+    el adaptador OpenAI-compatible.
+    """
+
+    name = "minimax"
+    endpoint_path = "/speech_to_text"
