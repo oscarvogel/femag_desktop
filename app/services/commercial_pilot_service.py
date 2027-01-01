@@ -44,6 +44,8 @@ def _iso(value) -> str | None:
 
 
 def _active_pilot_ids() -> list[int]:
+    if not CommercialPilotClient.table_exists():
+        return []
     return [
         row.client_id
         for row in (
@@ -89,7 +91,7 @@ class CommercialPilotService:
 
     # -- clientes piloto ------------------------------------------------
 
-    def search_clients(self, query: str = "", limit: int = 50) -> list[dict]:
+    def search_clients(self, query: str = "", limit: int = 50, *, include_without_phone=False) -> list[dict]:
         text = (query or "").strip()
         size = max(1, int(limit or 50))
         selected = set(_active_pilot_ids())
@@ -105,7 +107,7 @@ class CommercialPilotService:
         result: list[dict] = []
         for client in rows:
             phone = _send_phone(client)
-            if not phone:
+            if not phone and not include_without_phone:
                 continue
             result.append(
                 {
@@ -120,7 +122,13 @@ class CommercialPilotService:
                 break
         return result
 
+    @staticmethod
+    def pilots_available():
+        return CommercialPilotClient.table_exists()
+
     def list_pilot_clients(self) -> list[dict]:
+        if not self.pilots_available():
+            return []
         rows = (
             CommercialPilotClient.select()
             .where(CommercialPilotClient.status == CommercialPilotClient.STATUS_ACTIVE)

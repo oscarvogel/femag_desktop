@@ -38,6 +38,36 @@ deben usar la misma contraseña. Si difieren o se rota, volver a cargarlas desde
 una conexión compatible. No se muestran en la pantalla ni en la auditoría.
 Al cambiar de proveedor o URL se debe reingresar la clave correspondiente.
 
+## Probar la conversación en FEMAG (#1153)
+
+En Informes → Agente comercial, configurar la IA y dejar el envío apagado.
+OpenCode usa la API por saldo. Para el ensayo interactivo de la integración
+se puede marcar «Usar OpenCode Go en Probar conversación» y guardar en la BD.
+El chat identifica FEMAG y mantiene una sesión por prueba. No cambia de plan
+automáticamente. La suscripción [Go](https://opencode.ai/docs/go/) está orientada
+a herramientas de desarrollo y no se aplica a campañas ni al job automático.
+
+Buscar un cliente activo y seleccionar su fila en los resultados de búsqueda.
+El botón Probar conversación funciona sin teléfono y sin dar de alta un piloto.
+
+1. Revisar los productos de compras recientes y sus precios netos al abrir la prueba.
+2. Leer la pregunta mensual y pulsar Simular envío al cliente. La apertura se
+   puede ensayar aunque no correspondiera iniciar ese contacto en el ciclo real.
+3. Escribir como comprador y pulsar Responder como cliente. Se consulta al
+   modelo configurado con productos, precios e historial de esta sesión. Se
+   omiten identificación personal, CUIT y teléfono del cliente. Evitar incluir
+   datos personales al escribir. Se puede generar consumo de IA.
+4. Revisar las señales y el borrador antes de continuar. Si se necesita una
+   persona, la IA se pausa en el mismo chat del vendedor. Un pedido de baja
+   termina la prueba sin consultar al modelo. Cerrar y volver a abrir para reiniciar.
+
+El servicio CommercialTrial comparte el contexto, el texto de apertura, el
+prompt y la validación del motor. Requiere ver y modificar Pendientes. La sesión
+es transitoria y sólo se registra la métrica técnica de consumo cuando está
+disponible. No escribe conversaciones, agenda, pedidos, pilotos ni outbox.
+No accede al gateway ni prueba recepción, horarios o entrega de WhatsApp.
+Queda pendiente exponer el ensayo como herramienta del orquestador agentico.
+
 ## Planificación mensual
 
 El ciclo evalúa los pilotos activos con WhatsApp válido. Se excluyen pedidos

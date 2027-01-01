@@ -45,6 +45,15 @@ def _settings(values, *, metadata=False):
                    ai_model=values.get("ai_model") or default_model, ai_base_url=url)
 
 
+def load_trial_settings():
+    """Go se elige sólo para ensayos interactivos. Sin cambio automático de facturación."""
+    values = load_values()
+    settings = _settings(values)
+    if settings.ai_provider == "opencode" and values.get("opencode_go_trial") is True:
+        return replace(settings, ai_base_url="https://opencode.ai/inference/go/openai/v1")
+    return settings
+
+
 def load_agent_settings():
     return _settings(load_values())
 
@@ -63,7 +72,7 @@ def save_configuration(changes, *, user, administrator, original):
             and administrator.profile.name.lower() == "administrador"
             and PermissionService().has_permission(user, "Inicio", "modificar", "Pendientes")):
         raise PermissionError("Se requiere permiso de modificación y autorización administrativa.")
-    allowed = {"send_mode", "monthly_enabled", "approval_required", "kill_switch",
+    allowed = {"opencode_go_trial", "send_mode", "monthly_enabled", "approval_required", "kill_switch",
                "schedule_start", "schedule_end", "max_outbound_per_day",
                "max_outbound_per_conversation_per_day", "instance_id", "gateway_base_url",
                "ai_provider", "ai_model", "transcribe_provider", "transcribe_model",

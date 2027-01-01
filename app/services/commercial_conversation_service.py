@@ -181,7 +181,7 @@ class CommercialConversationService:
     # -- IA -------------------------------------------------------------
 
     def _complete(self, provider, *, messages: list[dict], client_text: str,
-                  facts: dict, history_texts=()) -> dict:
+                  facts: dict, history_texts=(), usage_callback=None) -> dict:
         """Llama a la IA, valida el contrato y devuelve un resultado común."""
 
         if getattr(provider, "enabled", True) is False:
@@ -191,6 +191,7 @@ class CommercialConversationService:
             }
 
         request = AIRequest(messages=messages, json_marker='"schema_version"')
+        record_usage = usage_callback or self._record_usage
         recorded: list = []
 
         def _on_record(record) -> None:
@@ -205,17 +206,21 @@ class CommercialConversationService:
                 on_record=_on_record,
             )
         except AIProviderError as exc:
-            self._record_usage(recorded)
+            record_usage(recorded)
             logger.info("commercial_agent_ai_error codigo=%s", exc.code)
-            return {"estado": "proveedor_no_disponible", "problemas": [exc.code]}
+            problem = exc.code
+            status = getattr(exc.__cause__, "code", None)
+            if getattr(provider, "name", "") == "opencode" and isinstance(status, int):
+                problem = f"opencode_http_{status}"
+            return {"estado": "proveedor_no_disponible", "problemas": [problem]}
         except Exception as exc:  # noqa: BLE001 - nunca tapa el flujo
-            self._record_usage(recorded)
+            record_usage(recorded)
             logger.warning(
                 "commercial_agent_ai_error tipo=%s", type(exc).__name__
             )
             return {"estado": "proveedor_no_disponible", "problemas": ["error"]}
 
-        self._record_usage(recorded)
+        record_usage(recorded)
         reply = parse_agent_reply(
             response.text,
             facts=facts,
