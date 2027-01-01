@@ -41,6 +41,12 @@ Al cambiar de proveedor o URL se debe reingresar la clave correspondiente.
 ## Probar la conversación en FEMAG (#1153)
 
 En Informes → Agente comercial, configurar la IA y dejar el envío apagado.
+OpenCode usa la API por saldo. Para el ensayo interactivo de la integración
+se puede marcar «Usar OpenCode Go en Probar conversación» y guardar en la BD.
+El chat identifica FEMAG y mantiene una sesión por prueba. No cambia de plan
+automáticamente. La suscripción [Go](https://opencode.ai/docs/go/) está orientada
+a herramientas de desarrollo y no se aplica a campañas ni al job automático.
+
 Buscar un cliente activo y seleccionar su fila en los resultados de búsqueda.
 El botón Probar conversación funciona sin teléfono y sin dar de alta un piloto.
 

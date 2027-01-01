@@ -5,6 +5,7 @@ from app.services.commercial_agent_contract import PROMPT_VERSION, build_agent_m
 from app.services.commercial_conversation_service import (
     CommercialConversationService, MAX_INBOUND_CHARS, detect_opt_out, _serialize_ai_signal,
 )
+from app.services.commercial_configuration import load_trial_settings
 from app.services.commercial_monthly import monthly_opening
 from app.services.permission_service import PermissionService
 
@@ -13,11 +14,12 @@ class CommercialTrial:
     def __init__(self, user, client_id, *, engine=None, provider=None):
         self.user = user
         self._authorize()
-        self.engine = engine or CommercialConversationService()
+        self.engine = engine or CommercialConversationService(load_trial_settings())
         settings = self.engine.settings
         self.provider = provider or build_ai_provider(settings)
         self.client_id = client_id
-        self.provider_name = settings.ai_provider
+        self.provider_name = ("OpenCode Go" if "/inference/go/" in settings.ai_base_url
+                              else settings.ai_provider)
         self.model = settings.ai_model
         self.today = argentina_today()
         self.facts = self.engine.context.build(client_id=client_id, as_of=self.today)

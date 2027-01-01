@@ -10,6 +10,17 @@ from app.services.commercial_conversation_service import MAX_INBOUND_CHARS
 from app.ui.form_feedback import FormFeedback
 
 
+PROBLEMS = {
+    "opencode_http_400": "OpenCode no aceptó la solicitud. Comprobá la compatibilidad del modelo.",
+    "opencode_http_401": "La clave de OpenCode no es válida o venció.",
+    "opencode_http_402": "Saldo de API insuficiente. Si tenés Go, activalo para la prueba en Configurar agente.",
+    "opencode_http_403": "OpenCode denegó el acceso. Revisá permisos del modelo y región.",
+    "opencode_http_404": "OpenCode no encontró el modelo. Revisá su identificador.",
+    "opencode_http_429": "OpenCode alcanzó el límite de uso. Esperá antes de reintentar.",
+    "timeout": "El modelo tardó demasiado. Podés reintentar sin perder la conversación.",
+}
+
+
 class _Call(QThread):
     result = None
 
@@ -133,7 +144,9 @@ class CommercialTrialDialog(QDialog):
         state = result["estado"]
         if state == "proveedor_no_disponible":
             detail = ", ".join(result.get("problemas", []))
-            self.feedback.show_error(f"No se obtuvo respuesta de IA. Revisá clave, modelo y conexión. {detail}")
+            self.feedback.show_error(PROBLEMS.get(
+                detail, f"No se obtuvo respuesta de IA. Revisá clave, modelo y conexión. {detail}"
+            ))
             self.input.setEnabled(True)
             self.send.setEnabled(True)
             self.input.setFocus()

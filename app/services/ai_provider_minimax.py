@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+from uuid import uuid4
 from dataclasses import dataclass, field
 from urllib import error, request
 
@@ -144,6 +145,9 @@ class MinimaxProvider:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+        if self.name == "opencode":
+            headers["User-Agent"] = "FEMAG-Desktop/1.0 (commercial-agent; Python urllib)"
+            headers["x-opencode-session"] = self.session_id
         response = self._transport(url, headers, payload, timeout)
 
         base_resp = response.get("base_resp") if isinstance(response, dict) else None
@@ -211,3 +215,7 @@ class OpenCodeProvider(MinimaxProvider):
     """OpenCode Console con modelos de Chat Completions."""
 
     name = "opencode"
+
+    def __init__(self, config, transport=post_json):
+        super().__init__(config, transport)
+        self.session_id = uuid4().hex

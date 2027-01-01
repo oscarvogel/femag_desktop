@@ -110,3 +110,33 @@ def test_denied_and_inactive(db):
     with pytest.raises(ValueError):
         CommercialTrial(_user(db, "test"), client.id)
     assert_isolated()
+
+
+def test_opencode_go_trial_headers_and_errors(db, monkeypatch):
+    from urllib.error import HTTPError
+    from app.services.commercial_configuration import load_agent_settings, save_configuration
+    from app.services.ai_provider import AIProviderRejectedError
+
+    monkeypatch.setenv("FEMAG_DB_ENGINE", "sqlite")
+    user = _user(db, "operador")
+    client = account()
+    save_configuration(dict(ai_provider="opencode", ai_model="deepseek-v4.1-flash",
+                            ai_api_key="test-only", opencode_go_trial=True),
+                       user=user, administrator=user, original={})
+    assert "/go/" not in load_agent_settings().ai_base_url
+    trial = CommercialTrial(user, client.id)
+    sessions = []
+
+    def transport(url, headers, payload, timeout):
+        assert url == "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        assert headers["User-Agent"].startswith("FEMAG-Desktop/")
+        sessions.append(headers["x-opencode-session"])
+        raise AIProviderRejectedError("no mostrar") from HTTPError(url, 402, "balance", {}, None)
+
+    trial.provider._transport = transport
+    for _ in range(2):
+        result = trial.finish("Hola", trial.prepare("Hola")())
+        assert result["problemas"] == ["opencode_http_402"]
+    assert sessions[0] == sessions[1] and sessions[0]
+    assert len(trial.history) == 1
+    assert_isolated()

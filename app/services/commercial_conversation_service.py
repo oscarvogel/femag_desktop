@@ -208,7 +208,11 @@ class CommercialConversationService:
         except AIProviderError as exc:
             record_usage(recorded)
             logger.info("commercial_agent_ai_error codigo=%s", exc.code)
-            return {"estado": "proveedor_no_disponible", "problemas": [exc.code]}
+            problem = exc.code
+            status = getattr(exc.__cause__, "code", None)
+            if getattr(provider, "name", "") == "opencode" and isinstance(status, int):
+                problem = f"opencode_http_{status}"
+            return {"estado": "proveedor_no_disponible", "problemas": [problem]}
         except Exception as exc:  # noqa: BLE001 - nunca tapa el flujo
             record_usage(recorded)
             logger.warning(
