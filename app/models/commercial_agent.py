@@ -148,7 +148,8 @@ class CommercialMessage(BaseModel):
     ROLE_SYSTEM = "sistema"
     ROLE_HUMAN = "humano"
 
-    # Saliente. ``borrador`` es un mensaje que todavía no se envió ni encoló.
+    # Saliente. ``borrador`` es un mensaje que todavía no se envió ni encoló;
+    # ``pendiente`` es un saliente aprobado listo para la próxima corrida.
     STATUS_DRAFT = "borrador"
     STATUS_PENDING = "pendiente"
     STATUS_QUEUED = "encolado"
@@ -156,6 +157,7 @@ class CommercialMessage(BaseModel):
     STATUS_DELIVERED = "entregado"
     STATUS_READ = "leido"
     STATUS_FAILED = "fallido"
+    STATUS_DISCARDED = "descartado"
     # Entrante / interno.
     STATUS_RECEIVED = "recibido"
     STATUS_INTERNAL = "interno"
@@ -167,6 +169,7 @@ class CommercialMessage(BaseModel):
         STATUS_DELIVERED,
         STATUS_READ,
         STATUS_FAILED,
+        STATUS_DISCARDED,
     )
     #: Estado del gateway equivalente a los estados propios.
     GATEWAY_STATUS_MAP = {
@@ -272,6 +275,25 @@ class CommercialSignal(BaseModel):
             (("client_id", "kind"), False),
             (("opportunity_id", "kind"), False),
         )
+
+
+class CommercialPilotClient(BaseModel):
+    """Cliente seleccionado para el piloto del agente comercial (#1149)."""
+
+    STATUS_ACTIVE = "activo"
+    STATUS_REMOVED = "baja"
+    STATUSES = (STATUS_ACTIVE, STATUS_REMOVED)
+
+    client_id = IntegerField(unique=True, index=True)
+    client_name = CharField()
+    status = CharField(default=STATUS_ACTIVE, index=True)
+    added_by = CharField(null=True)
+    removed_by = CharField(null=True)
+    removed_at = DateTimeField(null=True)
+
+    class Meta:
+        table_name = "commercial_pilot_client"
+        indexes = ((("status",), False),)
 
 
 class CommercialGatewayCheckpoint(BaseModel):

@@ -103,6 +103,12 @@ class CommercialAgentSettings:
     # Envío controlado por WhatsApp (tramo B2). Por defecto apagado.
     send_mode: str = "off"
     allowlist: tuple[str, ...] = ()
+    # Origen de la allowlist: ``env`` (lista del env) o ``db`` (clientes
+    # seleccionados en la pantalla "Agente comercial" de FEMAG).
+    pilot_source: str = "env"
+    # Con True (default) un borrador no se envía hasta que un humano lo aprueba
+    # y pasa a ``pendiente``; con False se mantiene el envío automático.
+    approval_required: bool = True
     gateway_base_url: str = ""
     gateway_api_key: str = ""
     gateway_timeout_seconds: float = 15.0
@@ -184,6 +190,11 @@ class CommercialAgentSettings:
         send_mode = raw_mode if raw_mode in SEND_MODES else "off"
         if kill_switch:
             send_mode = "off"
+        raw_pilot_source = text("FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE", "env").lower()
+        pilot_source = raw_pilot_source if raw_pilot_source in {"env", "db"} else "env"
+        approval_required = boolean(
+            "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED", True
+        )
         max_retry = max(
             1, integer("FEMAG_COMMERCIAL_AGENT_MAX_RETRY_BACKOFF_SECONDS", 3600)
         )
@@ -234,6 +245,8 @@ class CommercialAgentSettings:
             * 1024,
             send_mode=send_mode,
             allowlist=items("FEMAG_COMMERCIAL_AGENT_ALLOWLIST"),
+            pilot_source=pilot_source,
+            approval_required=approval_required,
             gateway_base_url=text(
                 "FEMAG_COMMERCIAL_AGENT_GATEWAY_BASE_URL", ""
             ).rstrip("/"),

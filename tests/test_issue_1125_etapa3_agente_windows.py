@@ -526,6 +526,67 @@ def test_install_script_requires_https_gateway(tmp_path):
 
 
 @WINDOWS_ONLY
+def test_install_script_allows_empty_allowlist_with_pilot_source_db(tmp_path):
+    completed = _run_installer(
+        tmp_path,
+        agent_env={
+            "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "db",
+            "FEMAG_COMMERCIAL_AGENT_ALLOWLIST": "",
+        },
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    config = (tmp_path / "commercial_agent.env").read_text(encoding="utf-8")
+    assert "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE=db" in config
+    assert "FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED=true" in config
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize(
+    "agent_env",
+    (
+        {
+            "FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "env",
+            "FEMAG_COMMERCIAL_AGENT_ALLOWLIST": "",
+        },
+        {"FEMAG_COMMERCIAL_AGENT_ALLOWLIST": ""},
+    ),
+)
+def test_install_script_requires_allowlist_when_pilot_source_is_env(
+    tmp_path, agent_env
+):
+    completed = _run_installer(tmp_path, agent_env=agent_env)
+
+    assert completed.returncode != 0
+    assert "FEMAG_COMMERCIAL_AGENT_ALLOWLIST" in completed.stdout + completed.stderr
+    assert not (tmp_path / "commercial_agent.env").exists()
+
+
+@WINDOWS_ONLY
+def test_install_script_rejects_invalid_pilot_source(tmp_path):
+    completed = _run_installer(
+        tmp_path,
+        agent_env={"FEMAG_COMMERCIAL_AGENT_PILOT_SOURCE": "otro"},
+    )
+
+    assert completed.returncode != 0
+    assert "PILOT_SOURCE" in completed.stdout + completed.stderr
+    assert not (tmp_path / "commercial_agent.env").exists()
+
+
+@WINDOWS_ONLY
+def test_install_script_rejects_invalid_approval_required(tmp_path):
+    completed = _run_installer(
+        tmp_path,
+        agent_env={"FEMAG_COMMERCIAL_AGENT_APPROVAL_REQUIRED": "quizas"},
+    )
+
+    assert completed.returncode != 0
+    assert "APPROVAL_REQUIRED" in completed.stdout + completed.stderr
+    assert not (tmp_path / "commercial_agent.env").exists()
+
+
+@WINDOWS_ONLY
 def test_install_script_requires_the_webapp_env(tmp_path):
     completed = _run_installer(tmp_path, webapp=False)
 

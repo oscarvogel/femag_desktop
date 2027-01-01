@@ -266,6 +266,7 @@ def test_sidebar_places_customer_ledger_after_managerial_block(db):
             "Devoluciones y reclamos",
             "Ventas por producto",
             "Seguimiento de recompra",
+            "Agente comercial",
             "Centro de avisos",
         ]
         assert [child.route_key for child in informes.children[6:]] == [
@@ -275,6 +276,7 @@ def test_sidebar_places_customer_ledger_after_managerial_block(db):
             "returns_report",
             "operational_product_sales",
             "repurchase_followup",
+            "commercial_agent_pilot",
             "avisos",
         ]
         pending = next(child for child in informes.children if child.title == "Órdenes pendientes")
