@@ -51,6 +51,12 @@ def expire_previous_months(period):
                 ).execute()
 
 
+def monthly_opening(today):
+    return ("¡Hola! Soy la asistente comercial de Gabriela en FEMAG. "
+            f"¿Ya tenés previsto el pedido de compra de {MONTHS[today.month - 1]}? "
+            "Si querés, contame qué productos y cantidades necesitás.")
+
+
 def plan_month(service, today, *, limit=None, dry_run=False):
     settings = service.settings
     preview = dry_run or settings.send_mode == "dry_run"
@@ -60,9 +66,7 @@ def plan_month(service, today, *, limit=None, dry_run=False):
     period = today.strftime("%Y-%m")
     if not preview:
         expire_previous_months(period)
-    body = ("¡Hola! Soy la asistente comercial de Gabriela en FEMAG. "
-            f"¿Ya tenés previsto el pedido de compra de {MONTHS[today.month - 1]}? "
-            "Si querés, contame qué productos y cantidades necesitás.")
+    body = monthly_opening(today)
     pilots = Pilot.select(Pilot.client_id).where(Pilot.status == Pilot.STATUS_ACTIVE)
     clients = Client.select().where(Client.active & Client.id.in_(pilots)).order_by(Client.id)
     for client in clients:

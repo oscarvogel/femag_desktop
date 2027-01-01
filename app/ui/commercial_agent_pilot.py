@@ -70,6 +70,7 @@ class CommercialAgentPilotPage(QWidget):
         self.actor = getattr(user, "username", None) or "humano"
         self._can_view = False
         self._can_modify = False
+        self._pilots_available = False
         self._candidates: list[dict] = []
         self._outbox: list[dict] = []
         self._conversations: list[dict] = []
@@ -142,6 +143,10 @@ class CommercialAgentPilotPage(QWidget):
         self.add_button.setObjectName("pilotAddButton")
         self.remove_button = QPushButton("Quitar del piloto")
         self.remove_button.setObjectName("pilotRemoveButton")
+        self.trial_button = QPushButton("Probar conversación…")
+        self.trial_button.setObjectName("commercialTrialButton")
+        self.trial_button.clicked.connect(self._try_conversation)
+        buttons_row.addWidget(self.trial_button)
         buttons_row.addStretch(1)
         buttons_row.addWidget(self.remove_button)
         buttons_row.addWidget(self.add_button)
@@ -288,6 +293,29 @@ class CommercialAgentPilotPage(QWidget):
 
         self.settings_button.setEnabled(self._can_modify)
 
+    def _try_conversation(self):
+        candidate = self._selected_candidate()
+        if not candidate or not self._can_modify:
+            return
+        from app.services.commercial_trial import CommercialTrial
+        from app.ui.commercial_trial import CommercialTrialDialog
+
+        try:
+            trial = CommercialTrial(self.user, candidate["client_id"])
+        except (PermissionError, ValueError) as exc:
+            self._show_warning(str(exc))
+            return
+        except Exception:
+            self._show_warning("No se pudo iniciar la prueba. Revisá la conexión y las claves del agente.")
+            return
+        if not getattr(trial.provider, "enabled", True):
+            self._show_warning("Primero elegí el proveedor y el modelo y guardá la clave en "
+                               "Configurar agente → Inteligencia artificial.")
+            return
+        dialog = CommercialTrialDialog(trial, self)
+        dialog.exec_()
+        dialog.deleteLater()
+
     def _configure(self):
         if not self._can_modify:
             return
@@ -349,12 +377,13 @@ class CommercialAgentPilotPage(QWidget):
             self.permission_label.setVisible(True)
 
         try:
+            self._pilots_available = self.service.pilots_available()
             summary = self.service.status_summary()
             pilots = self.service.list_pilot_clients()
             outbox = self.service.list_outbox()
             conversations = self.service.list_conversations()
             candidates = self.service.search_clients(
-                self.client_search.text().strip()
+                self.client_search.text().strip(), include_without_phone=True
             )
         except Exception as exc:  # noqa: BLE001 - no tumbar la ventana
             if show_errors:
@@ -363,6 +392,9 @@ class CommercialAgentPilotPage(QWidget):
             return
 
         self._render_status(summary)
+        if not self._pilots_available:
+            self.status_label.setText(self.status_label.text() +
+                                      " · Piloto sin instalar. Podés probar conversaciones sin WhatsApp.")
         self._candidates = candidates
         self._render_candidates()
         self._render_pilots(pilots)
@@ -377,7 +409,7 @@ class CommercialAgentPilotPage(QWidget):
             return
         try:
             self._candidates = self.service.search_clients(
-                self.client_search.text().strip()
+                self.client_search.text().strip(), include_without_phone=True
             )
         except Exception as exc:  # noqa: BLE001
             self._show_warning(f"No se pudo buscar clientes: {exc}")
@@ -530,8 +562,9 @@ class CommercialAgentPilotPage(QWidget):
         can_modify = self._can_modify
         candidate = self._selected_candidate()
         selected = bool(candidate and candidate.get("selected"))
+        self.trial_button.setEnabled(bool(can_modify and candidate))
         self.add_button.setEnabled(
-            bool(can_modify and candidate is not None and not selected)
+            bool(can_modify and self._pilots_available and candidate and candidate.get("phone") and not selected)
         )
         self.remove_button.setEnabled(
             bool(can_modify and candidate is not None and selected)
