@@ -65,8 +65,47 @@ El servicio CommercialTrial comparte el contexto, el texto de apertura, el
 prompt y la validación del motor. Requiere ver y modificar Pendientes. La sesión
 es transitoria y sólo se registra la métrica técnica de consumo cuando está
 disponible. No escribe conversaciones, agenda, pedidos, pilotos ni outbox.
-No accede al gateway ni prueba recepción, horarios o entrega de WhatsApp.
-Queda pendiente exponer el ensayo como herramienta del orquestador agentico.
+
+### WhatsApp de prueba real (#1155)
+
+En la misma ventana se puede cargar un número de celular de prueba para que la
+apertura y las respuestas del bot se envíen de verdad por WhatsApp desde la
+línea del agente, usando el gateway y la instancia configurados en
+Configurar agente → WhatsApp.
+
+1. Escribir el celular con código de área (por ejemplo `5491153088679` o
+   `+54 9 11 5308-8679`) y pulsar Probar por WhatsApp. Se exige un celular
+   válido (`clasificar_canonico`, estado `ESTADO_CELULAR`) y no se precarga el
+   teléfono del cliente seleccionado.
+2. Confirmar en el diálogo, que muestra el número destino normalizado y advierte
+   que se enviarán mensajes reales y que, si el número pertenece a un piloto, el
+   agente automático del servidor también podría responderle.
+3. Al iniciar se envía la apertura al número cargado. Cada borrador del bot se
+   envía automáticamente con una referencia idempotente
+   `commercial:trial:<token>:<secuencia>`; un reintento manual reutiliza la
+   misma referencia.
+4. Mientras la ventana esté abierta se consultan los entrantes del gateway cada
+   4 segundos (`list_inbound` desde el inicio de la prueba, límite 50). Se
+   procesan sólo mensajes de texto del número de prueba, fuera de grupos, no
+   salientes, posteriores al inicio y sin duplicados por id. Los mensajes
+   multimedia se informan en el chat y no se procesan.
+5. También se puede seguir escribiendo como cliente en la ventana: la respuesta
+   del bot se envía al número de prueba. Estado `opt_out`, escalamiento o
+   respuesta inválida cierran la prueba y detienen el envío y la escucha.
+6. Detener WhatsApp vuelve al modo de simulación sin borrar la conversación.
+   Si un envío falla, se muestra el error y se ofrece Reintentar envío por
+   WhatsApp o detener la prueba.
+
+Al iniciar y en cada envío real se registra auditoría en el módulo Agente
+comercial (`iniciar prueba WhatsApp`, `envío WhatsApp de prueba`,
+`envío WhatsApp de prueba fallido`). La ventana y la sesión siguen siendo
+transitorias: no escriben conversaciones, agenda, pedidos, pilotos ni outbox.
+No se prueba horario comercial, entrega ni acuse de lectura del gateway.
+
+Deuda Agentic First: el ensayo sin WhatsApp y el ensayo con WhatsApp real quedan
+pendientes de exponer como herramientas del orquestador agéntico. El envío real
+externo es R3/R4 y requiere doble control y confirmación mostrando el número
+destino; no debe habilitarse hasta disponer de esa infraestructura (#1125).
 
 ## Planificación mensual
 
